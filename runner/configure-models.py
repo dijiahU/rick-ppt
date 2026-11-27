@@ -66,6 +66,8 @@ def main():
                         help='read an API key hidden and save it to keys/<slot>.key (private)')
     parser.add_argument('--test', metavar='SLOT', action='append', default=[],
                         help='make one real call through the slot and print the model that answered')
+    parser.add_argument('--image', action='append', default=[], metavar='PATH',
+                        help='with --test: also send this picture and check the reply actually mentions it')
     parser.add_argument('--clear', metavar='SLOT', action='append', default=[])
     args = parser.parse_args()
     settings = load(args.settings)
@@ -101,12 +103,19 @@ def main():
     for slot in args.test:
         import claude_vision
         cfg = load(args.settings)
+        images = [Path(p) for p in args.image]
+        prompt = ('Describe what is in this picture in one short sentence.' if images
+                  else 'Answer with the single word: ok')
         try:
-            answer = claude_vision.ask(cfg, 'Answer with the single word: ok', slot=slot, timeout=120)
+            answer = claude_vision.ask(cfg, prompt, images, slot=slot, timeout=180)
         except claude_vision.ClaudeUnavailable as error:
             print(f'{slot}: unavailable — {error}')
             continue
+        text = ' '.join(str(answer.get('text') or '').split())[:300]
         print(f'{slot}: {answer.get("adapter")} answered with {answer.get("model")} in {answer.get("seconds")}s')
+        print(f'{slot}: reply — {text or "(empty)"}')
+        if images:
+            print(f'{slot}: vision — {"the reply describes the picture" if text and len(text) > 25 else "NO reading: this model may not accept images"}')
 
 
 if __name__ == '__main__':
