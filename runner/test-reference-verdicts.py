@@ -65,5 +65,17 @@ class ReferenceVerdictSchemaTest(unittest.TestCase):
                              'punctuation and spacing differences are not a paraphrase')
 
 
+
+    def test_the_requirement_survives_the_completion_wrapper(self):
+        """completion_schema rebuilds from VISUAL_REPORT_SCHEMA; the verdicts must be applied after it."""
+        import design_completion
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'design-references.json').write_text(json.dumps({'references': [{'id': 'R1'}]}))
+            wrapped = design_completion.schema(workflow.VISUAL_REPORT_SCHEMA, None)
+            self.assertNotIn('reference_verdicts', wrapped['required'])
+            final = workflow.reference_verdict_schema(wrapped, Path(root))
+        self.assertIn('reference_verdicts', final['required'])
+        self.assertIn('design_assessment', final['required'])
+
 if __name__ == '__main__':
     unittest.main()

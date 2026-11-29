@@ -1050,10 +1050,12 @@ class Execution:
         attempt=ledger.begin(root)
         try:
             schema=LEGACY_VISUAL_REPORT_SCHEMA if require_design else REPORT_SCHEMA
-            schema=reference_verdict_schema(schema,root) if role=='visual' and require_design else schema
             if completion:schema=completion_schema(VISUAL_REPORT_SCHEMA,comparison,craft=craft,coverage=coverage,generated_look=generated_look,reading_order=reading_order)
             if presentation:schema=presentation_schema(schema)
             if prior_ids is not None:schema=carried_schema(schema)
+            # Last, after every schema wrapper: completion_schema rebuilds from VISUAL_REPORT_SCHEMA
+            # and silently dropped this requirement, so no round produced a borrowing verdict.
+            if role=='visual' and require_design:schema=reference_verdict_schema(schema,root)
             format_prompt=prompt;format_thread=None;result=None
             # A second model's eye (2026-11-21): a review pass may run as one call to the
             # model configured for its slot (content_review / visual_review), with the same
