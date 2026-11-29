@@ -784,6 +784,8 @@ class Execution:
             route=getattr(self,'correction_recovery',None)
             if not route or route.findings!=review:
                 raise ReviewSessionError('Repair lacks the matching host review authority')
+            if route.reason=='unfinished_correction_with_revision':
+                revision=review['input_revision']
             stages=sorted(self.journal.state['completed_stages'].values(),key=lambda value:value['completed_at'],reverse=True)
             for stage in stages:
                 if stage['input_revision']!=revision or stage['plugin_version']!=version:continue
@@ -898,7 +900,8 @@ class Execution:
         if self.conversation:self.conversation.poll(force=True)
         if not self.journal:return False
         self.correction_recovery=recovery_route(self.journal,self.job,
-            records=getattr(self,'records',None),task_id=getattr(self,'task',{}).get('id'))
+            records=getattr(self,'records',None),task_id=getattr(self,'task',{}).get('id'),
+            allow_revised_base=bool(self.cfg.get('_local_author_slot')))
         if self.correction_recovery.author_thread:self.author_thread=self.correction_recovery.author_thread
         if self.correction_recovery.block_author:return False
         candidates=sorted(self.journal.state['completed_stages'].items(),key=lambda item:item[1]['completed_at'],reverse=True)
@@ -925,9 +928,9 @@ class Execution:
         usage=answer.get('usage') or {}
         stage={'name':name,'seconds':answer['seconds'],'transport':answer.get('adapter') or 'claude-cli','model':answer['model'],
                'usage':{'input_tokens':(usage.get('input_tokens') or 0)+(usage.get('cache_read_input_tokens') or 0)+(usage.get('cache_creation_input_tokens') or 0),
-                        'cached_input_tokens':usage.get('cache_read_input_tokens') or 0,
+                        'cached_input_tokens':usage.get('cached_input_tokens',usage.get('cache_read_input_tokens')) or 0,
                         'output_tokens':usage.get('output_tokens') or 0,
-                        'reasoning_output_tokens':((usage.get('output_tokens_details') or {}).get('thinking_tokens') or 0)},'cost_usd':answer.get('cost_usd'),
+                        'reasoning_output_tokens':usage.get('reasoning_output_tokens',(usage.get('output_tokens_details') or {}).get('thinking_tokens')) or 0},'cost_usd':answer.get('cost_usd'),
                'thread':ident,'turn':turn,'content_work':False}
         self.stages.append(stage);self.threads.append({'stage':name,'thread':ident,'turn':turn})
         self.trace.emit('phase',name+' reviewed by '+str(answer['model'])+' ('+str(answer.get('adapter') or 'claude-cli')+')',state='completed',detail=stage)
@@ -1030,8 +1033,10 @@ class Execution:
             # model configured for its slot (content_review / visual_review), with the same
             # prompt, images and schema; the author backend remains the fallback.
             import claude_vision
+            from model_slots import second_model
             slot=('visual_review' if role=='visual' else 'content_review')
-            use_claude=claude_vision.available(self.cfg,slot) if role in ('visual','content') else False
+            external_role=role in ('visual','content') or role in ('content-first','content-evidence') and second_model(self.cfg,slot)
+            use_claude=external_role and claude_vision.available(self.cfg,slot)
             for formatting in range(2):
                 try:
                     reviewed=None
@@ -1049,7 +1054,7 @@ class Execution:
                                             **({'images':model_images} if model_images and not formatting else {}))
                     if role=='visual' and completion:
                         from design_completion import normalize_derived
-                        result=normalize_derived(result)
+                        result=normalize_derived(result,route_generated_tells=bool(self.cfg.get('_local_author_slot')))
                     checker(result)
                     break
                 except ValueError as error:
@@ -1392,7 +1397,11 @@ def _repair_candidate(run,base,author,findings,number,*,content_required=True,re
     repair_name='repair-'+str(number)
     thread=repair_thread or run.author_thread
     plan=getattr(run,'recovery_plan',{})
-    if plan.get('next_phase')==repair_name and plan.get('preferred_thread_id'):
+    if plan.get('next_phase')==repair_name and run.cfg.get('_local_author_slot'):
+        plan['preferred_thread_id']=None
+        run.author_thread=thread=None
+        author+=' Continue the verified partial edits in the host repair workspace from this fresh context. Read the current revision context and the actionable findings. Check existing changes once, finish the remaining affected objects in native batches, and save the full candidate before optional polish. Do not replay old commands or repeatedly patch removed shape IDs.'
+    elif plan.get('next_phase')==repair_name and plan.get('preferred_thread_id'):
         # Let phase consume the recovery plan instead of resuming the older
         # author thread merely because its unchanged export is still reusable.
         thread=None
@@ -1478,6 +1487,52 @@ def validated_planning(run,cfg,job,task,payload,base,*,required,require_variatio
             run.phase('research',prompt,content=True,thread=thread,timeout=300)
 
 
+def recover_local_api_planning(run,cfg,job,task,payload,*,required,require_variation):
+    """Use an interrupted API author's saved plan only after normal validation."""
+    if not cfg.get('_local_author_slot') or not cfg.get('_model_profile') or not run.recovery_plan.get('file_bytes_verified'):
+        return False
+    state=run.journal.state
+    phase=state.get('phase') or {}
+    revision=state['input_revision']
+    name=phase.get('name')
+    if name not in ('research','author') or phase.get('status')!='interrupted' or phase.get('input_revision')!=revision:
+        return False
+    if name=='author' and (state['completed_stages'].get('research') or {}).get('input_revision')!=revision:
+        return False
+    run.review_tick()
+    if run.journal.state['input_revision']!=revision or not inbox_clear(run.journal):
+        return False
+    try:
+        if not read_scoped(job,'source-notes.md',2*1024*1024).strip():return False
+        outline=validate_outline(read_json(job,'outline.json',MAX_OUTLINE_BYTES),task.get('pages'))
+        validation=check_decisions(cfg,job,outline,stage='planning',required=required,mode=payload.get('mode','create'),require_variation=require_variation)
+    except (OSError,ValueError):
+        return False
+    run.review_tick()
+    if run.journal.state['input_revision']!=revision or not inbox_clear(run.journal):
+        return False
+    run.journal.begin_phase('research',job)
+    artifacts=['outline.json','source-notes.md']+(['decision-plan.json'] if validation else [])
+    run.complete_phase('research',artifacts,'author')
+    if name=='research':run.recovery_plan={}
+    record(run.trajectory,'emit','host.planning_handoff',{'input_revision':revision,'validation':validation})
+    return True
+
+
+def recovered_local_api_export(run, phase, *, replaced_sha=None):
+    plan=getattr(run,'recovery_plan',{})
+    if not (run.cfg.get('_local_author_slot') and plan.get('file_bytes_verified') and plan.get('next_phase')==phase):
+        return None
+    run.review_tick()
+    state=run.journal.state
+    if plan.get('workspace_revision')!=state['input_revision'] or not inbox_clear(run.journal):
+        return None
+    output=declared_output(run.job,list(state['recoveries'].values()))
+    if output and output['sha256']!=replaced_sha:
+        return output
+    return None
+
+
 def rollback_reason(kind,error):
     """Short public cause; a deadline is reported separately from other failures."""
     if isinstance(error,(StageDeadline,TimeoutError)):return 'repair_timeout' if kind=='repair_failed' else kind+':timeout'
@@ -1548,6 +1603,8 @@ def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
     recovery=getattr(run,'correction_recovery',RecoveryRoute())
     decisions_required=policy is not None and ((job/'decision-plan.json').exists() or not author_reusable and recovery.repair_round is None)
     research_reusable=author_reusable or recovery.repair_round is not None or run.reusable('research') and (not policy or (job/'decision-plan.json').is_file())
+    if not research_reusable:
+        research_reusable=recover_local_api_planning(run,cfg,job,task,payload,required=decisions_required,require_variation=require_variation)
     if (cfg.get('_reuse_planning_for_author_resume') and recovery.reason=='unfinished_author'
             and run.journal.state['phase'].get('input_revision')==run.journal.state['input_revision']):
         try:
@@ -1584,9 +1641,26 @@ def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
     elif recovery.repair_round is not None:
         findings=job/recovery.findings_path if recovery.findings_path else job/('review-findings-'+str(recovery.repair_round)+'-'+uuid.uuid4().hex[:8]+'.json')
         if recovery.findings_path is None:write_json(findings,recovery.findings)
+        repair_phase='repair-'+str(recovery.repair_round)
+        recovered=recovered_local_api_export(run,repair_phase,replaced_sha=recovery.findings['artifact_sha256'])
         try:
-            _repair_candidate(run,base,author,findings,recovery.repair_round,
-                              content_required=recovery.content_required,repair_thread=recovery.repair_thread)
+            if recovered:
+                relative=Path(recovered['path']).relative_to(job).as_posix()
+                candidate=read_scoped(job,relative,80*1024*1024)
+                if hashlib.sha256(candidate).hexdigest()!=recovered['sha256']:
+                    raise ValueError('Declared repair candidate changed during recovery')
+                if decisions_required:
+                    outline=validate_outline(read_json(job,'outline.json',MAX_OUTLINE_BYTES),task.get('pages'))
+                    check_decisions(cfg,job,outline,stage='authored',artifact=candidate,mode=payload.get('mode','create'),require_variation=require_variation)
+                artifacts=['delivery.json',relative,findings.name]
+                artifacts+=[name for name in ('decision-plan.json','outline.json','source-notes.md') if (job/name).is_file()]
+                run.journal.begin_phase(repair_phase,job)
+                run.complete_phase(repair_phase,artifacts,'review')
+                record(run.trajectory,'emit','host.author_handoff',{'artifact_sha256':recovered['sha256'],'source':'verified_checkpoint','stage':repair_phase})
+                run.recovery_plan={}
+            else:
+                _repair_candidate(run,base,author,findings,recovery.repair_round,
+                                  content_required=recovery.content_required,repair_thread=recovery.repair_thread)
         except (TaskPaused,RevisionPending,HeartbeatLost,WorkerHTTPError,JournalError,ReviewSessionError):
             raise
         except Exception as error:
@@ -1595,13 +1669,22 @@ def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
     elif not author_reusable:
         # Long decks need longer authoring (2026-11-22: ~2 min per page measured; 15 pages took 33 min).
         pages=task.get('pages') if type(task.get('pages')) is int else 0
-        run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(2700,min(9000,150*pages)))
+        restored=recovered_local_api_export(run,'author') if recovery.reason=='unfinished_author' else None
+        if not restored:
+            run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(2700,min(9000,150*pages)))
         authored=run.delivery()
         source=Path(authored['path']);relative=source.relative_to(job).as_posix() if source.is_absolute() else source.as_posix()
+        artifact=read_scoped(job,relative,80*1024*1024) if decisions_required or restored else None
         if decisions_required:
             check_decisions(cfg,job,validate_outline(read_json(job,'outline.json',MAX_OUTLINE_BYTES),task.get('pages')),
-                            stage='authored',artifact=read_scoped(job,relative,80*1024*1024),
+                            stage='authored',artifact=artifact,
                             mode=payload.get('mode','create'),require_variation=require_variation)
+        if restored:
+            if hashlib.sha256(artifact).hexdigest()!=restored['sha256']:
+                raise ValueError('Declared candidate changed during recovery')
+            run.journal.begin_phase('author',job)
+            record(run.trajectory,'emit','host.author_handoff',{'artifact_sha256':restored['sha256'],'source':'verified_checkpoint'})
+            run.recovery_plan={}
         run.complete_phase('author',['delivery.json',relative]+(['decision-plan.json'] if policy else []),'review')
     receipt=None;artifact=None;rendered=None;frozen=None
     if retained is not None:artifact,frozen,rendered,receipt=retained

@@ -315,14 +315,15 @@ def validate_generated_look(report, pages):
             raise ValueError('Deck-wide generated look needs an actionable primary finding and needs_revision')
 
 
-def normalize_derived(report):
+def normalize_derived(report, *, route_generated_tells=False):
     """Fill fields that follow from the reviewer's own judgments (2026-11-21).
 
     A low craft score, a missing demonstration or a serious generated-look tell that the
     reviewer already linked to actionable findings implies those findings are primary and
     the deck needs revision. Reviewers (GPT and Claude alike) often forget to copy the links;
-    the host derives them instead of failing the report. Judgments are never changed: a
-    low score linked only to retained suggestions still goes back for a format correction.
+    the host derives them instead of failing the report. An enabled generated-look
+    route also schedules the linked existing remedies without changing their severity.
+    A low score otherwise linked only to retained suggestions still needs correction.
     """
     if not isinstance(report, dict) or not isinstance(report.get('design_assessment'), dict):
         return report
@@ -353,7 +354,14 @@ def normalize_derived(report):
                 expression['finding_ids'] = linked + [i for i in ids if i not in linked]
     for tell in a.get('generated_tells') or []:
         if isinstance(tell, dict) and (tell.get('scope') == 'deck' or a.get('generated_look') == 'pronounced'):
-            implied += actionable(tell.get('finding_ids'))
+            ids=tell.get('finding_ids')
+            if route_generated_tells and isinstance(ids,list) and not actionable(ids):
+                for ident in ids:
+                    finding=findings.get(ident) or {}
+                    if (finding.get('route')=='retain_suggestion' and finding.get('recommendation')
+                            and set(finding.get('pages') or []) & set(tell.get('pages') or [])):
+                        finding['route']='native_repair'
+            implied += actionable(ids)
     implied += [i for i, f in findings.items() if f.get('severity') == 'required' and f.get('route') != 'retain_suggestion']
     if implied:
         primary = list(a.get('primary_findings') or [])

@@ -519,6 +519,15 @@ class GeneratedLookTests(unittest.TestCase):
         self.value['design_assessment']['generated_look'] = 'some_tells'
         with self.assertRaisesRegex(ValueError, 'level'):self.check()
 
+    def test_local_review_routes_an_existing_deck_wide_remedy(self):
+        self.value['design_assessment']['generated_tells'][0]['scope']='deck'
+        original=next(f for f in self.value['findings'] if f['id']=='F1')
+        routed=normalize_derived(self.value,route_generated_tells=True)
+        result=next(f for f in routed['findings'] if f['id']=='F1')
+        self.assertEqual(result,{**original,'route':'native_repair'})
+        self.assertEqual(routed['design_assessment']['primary_findings'],['F1'])
+        self.check(routed)
+
     def test_each_tell_is_located_and_carried_by_a_real_finding(self):
         tell = self.value['design_assessment']['generated_tells'][0]
         for key, bad in (('pages', [3]), ('finding_ids', []), ('finding_ids', ['missing']),

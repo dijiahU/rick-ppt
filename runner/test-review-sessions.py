@@ -842,6 +842,18 @@ review._publish(Path(sys.argv[2]),'00000000-'+review.digest(body)+'.json',body)
             self.review()
         self.assertTrue(any(c[0].startswith('visual') for c in self.calls))
 
+    def test_configured_content_slot_gets_both_independent_content_passes(self):
+        import claude_vision
+        self.run.cfg['model_slots']={'content_review':{
+            'adapter':'openai_api','preset':'deepseek','model':'deepseek-flash','api_key':'fixture'}}
+        response={'text':'','structured':report(),'usage':{'input_tokens':10,'output_tokens':5},
+                  'cost_usd':None,'seconds':1,'model':'deepseek-flash','adapter':'openai_api'}
+        with patch.object(claude_vision,'ask',return_value=response) as ask:
+            self.review()
+        self.assertEqual([call.kwargs['slot'] for call in ask.call_args_list],['content_review','content_review'])
+        self.assertEqual([stage['name'] for stage in self.run.stages if stage['transport']=='openai_api'],
+                         ['content-first-1','content-evidence-1'])
+
     def test_progress_sentence_cannot_be_saved_as_completed_report(self):
         original=self.phase
         def progress(*args,**kwargs):

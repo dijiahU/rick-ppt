@@ -17,6 +17,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -91,8 +92,12 @@ def _payload(value, prompt, images, schema):
                 content.append({'type': 'input_image', 'image_url': part['image_url']['url']})
         return {'model': model, 'input': [{'role': 'user', 'content': content}],
                 'max_output_tokens': max_tokens, 'store': False}
-    return {'model': model, 'messages': [{'role': 'user', 'content': parts}],
-            'max_tokens': max_tokens, 'temperature': float(value.get('temperature', 0.2))}
+    payload = {'model': model, 'messages': [{'role': 'user', 'content': parts}],
+               'max_tokens': max_tokens, 'temperature': float(value.get('temperature', 0.2))}
+    if schema is not None and urllib.parse.urlsplit(value.get('base_url', '')).hostname == 'api.deepseek.com':
+        payload['thinking'] = {'type': 'disabled'}
+        payload['response_format'] = {'type': 'json_object'}
+    return payload
 
 
 def _text_and_usage(value, data):
@@ -116,7 +121,14 @@ def _text_and_usage(value, data):
     if isinstance(text, list):
         text = ''.join(part.get('text', '') for part in text if isinstance(part, dict))
     usage = data.get('usage') or {}
-    return text or '', {'input_tokens': usage.get('prompt_tokens'), 'output_tokens': usage.get('completion_tokens')}
+    counts = {'input_tokens': usage.get('prompt_tokens'), 'output_tokens': usage.get('completion_tokens')}
+    cached = (usage.get('prompt_tokens_details') or {}).get('cached_tokens', usage.get('prompt_cache_hit_tokens'))
+    reasoning = (usage.get('completion_tokens_details') or {}).get('reasoning_tokens')
+    if isinstance(cached, int):
+        counts['cached_input_tokens'] = cached
+    if isinstance(reasoning, int):
+        counts['reasoning_output_tokens'] = reasoning
+    return text or '', counts
 
 
 def ask(value, prompt, images=(), schema=None, *, timeout=300):
@@ -134,7 +146,7 @@ def ask(value, prompt, images=(), schema=None, *, timeout=300):
         with opener.open(request, timeout=timeout) as response:
             raw = response.read(MAX_BODY + 1)
     except urllib.error.HTTPError as error:
-        detail = error.read(2048).decode('utf-8', 'replace')
+        detail = error.read(2048).decode('utf-8', 'replace').replace(value['api_key'], '[credential redacted]')
         raise ApiUnavailable(f'{value.get("preset") or "api"} HTTP {error.code}: {detail[:300]}') from None
     except (urllib.error.URLError, TimeoutError) as error:
         raise ApiUnavailable(f'{value.get("preset") or "api"} unreachable: {error}') from None
@@ -148,10 +160,11 @@ def ask(value, prompt, images=(), schema=None, *, timeout=300):
     structured = _extract_json(text) if schema is not None else None
     if schema is not None and structured is None:
         # Several compatible endpoints wrap or truncate JSON; one repair turn is cheaper than failing.
-        raise ApiUnavailable('The reply contained no JSON object (' + text[:120].replace('\n', ' ') + ')')
+        detail = text.replace(value['api_key'], '[credential redacted]')
+        raise ApiUnavailable('The reply contained no JSON object (' + detail[:120].replace('\n', ' ') + ')')
     return {'text': text, 'structured': structured, 'usage': usage, 'cost_usd': None,
             'seconds': round(time.monotonic() - started, 1),
-            'model': value['model'], 'adapter': 'openai_api'}
+            'model': data.get('model') or value['model'], 'adapter': 'openai_api'}
 
 
 def _proxy(value):

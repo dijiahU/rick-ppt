@@ -31,6 +31,12 @@ def check_decisions(cfg, job, outline, *, stage, artifact=None, required=True, m
     plan=json.loads(raw)
     profile = cfg.get('_model_profile')
     from model_backend import retained_tools
+    search_enabled=not profile or retained_tools(profile) or profile.get('web_search','disabled')!='disabled'
+    if not search_enabled and cfg.get('_local_author_slot'):
+        # Operator-authorized host search still works behind a text API profile.
+        from asset_libraries import enabled as open_images_enabled
+        from browser_sources import mode as browser_mode
+        search_enabled=open_images_enabled(cfg) or browser_mode(cfg) in ('cdp','helper')
     extra={}
     version=policy.load_catalog()['version']
     if version>=3:
@@ -43,7 +49,7 @@ def check_decisions(cfg, job, outline, *, stage, artifact=None, required=True, m
                                   artifact=artifact, mode=mode,
                                   require_variation=require_variation,
                                   generation_enabled=not profile or retained_tools(profile) or profile.get('image_generation', False),
-                                  search_enabled=not profile or retained_tools(profile) or profile.get('web_search', 'disabled') != 'disabled',**extra)
+                                  search_enabled=search_enabled,**extra)
     return {**result, 'decision_plan_sha256': hashlib.sha256(raw).hexdigest()}
 
 

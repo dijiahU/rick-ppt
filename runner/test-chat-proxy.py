@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from chat_proxy import ChatProxy, MAX_BODY, UpstreamError, provider_session, safe_api_calls
+from chat_proxy import ChatProxy, MAX_REQUEST_BODY, UpstreamError, provider_session, safe_api_calls
 from model_backend import KEY_ENV
 
 PROFILE = {'model': 'test-flash', 'base_url': 'https://provider.invalid/v1',
@@ -21,14 +21,23 @@ def completed():
 
 
 class ProxyTests(unittest.TestCase):
+    def test_official_deepseek_disables_thinking_for_default_profiles(self):
+        model='deepseek-flash'
+        profile={**PROFILE,'model':model,'base_url':'https://api.deepseek.com/v1'}
+        reply=SimpleNamespace(returncode=0,stdout=json.dumps({**completed(),'model':model})+'\n200',stderr='')
+        with patch('chat_proxy.ChatProxy._upstream',return_value=reply) as upstream:
+            ChatProxy(profile).complete({'model':model,'input':'hello'})
+        sent=json.loads(upstream.call_args.kwargs['body'])
+        self.assertEqual(sent['thinking'],{'type':'disabled'})
+        self.assertNotIn('enable_thinking',sent)
+
     def test_current_claude_uses_adaptive_native_effort_without_legacy_flags(self):
         for model in ('claude-opus-5-5','claude-sonnet-5-5'):
             with self.subTest(model=model):
                 response=SimpleNamespace(returncode=0,stdout=json.dumps({**completed(),'model':model})+'\n200',stderr='')
                 with patch('chat_proxy.ChatProxy._upstream',return_value=response) as run:
                     ChatProxy({**PROFILE,'model':model,'reasoning_effort':'high'}).complete({'model':model,'input':'hello'})
-                data_line=next(x for x in run.call_args.kwargs['input'].splitlines() if x.startswith('data = '))
-                sent=json.loads(json.loads(data_line[len('data = '):]))
+                sent=json.loads(run.call_args.kwargs['body'])
                 self.assertEqual(sent['thinking'],{'type':'adaptive'});self.assertEqual(sent['output_config'],{'effort':'high'})
                 self.assertNotIn('enable_thinking',sent);self.assertNotIn('reasoning_effort',sent)
     def test_requested_fast_is_forwarded_and_default_fallback_is_recorded(self):
@@ -37,8 +46,7 @@ class ProxyTests(unittest.TestCase):
         proxy=ChatProxy({**PROFILE,'service_tier':'fast','reasoning_effort':'high'})
         with patch('chat_proxy.ChatProxy._upstream',return_value=response) as run:
             proxy.complete({'model':'test-flash','input':'hello','service_tier':'default'})
-        line=next(x for x in run.call_args.kwargs['input'].splitlines() if x.startswith('data = '))
-        sent=json.loads(json.loads(line[len('data = '):]))
+        sent=json.loads(run.call_args.kwargs['body'])
         self.assertEqual(sent['service_tier'],'priority');self.assertEqual(sent['reasoning_effort'],'high')
         safe=safe_api_calls(proxy.calls)[0]
         self.assertEqual(safe['requested_service_tier'],'priority');self.assertEqual(safe['actual_service_tier'],'default')
@@ -72,8 +80,9 @@ class ProxyTests(unittest.TestCase):
         self.assertNotIn(PROFILE['api_key'], repr(args))
         self.assertNotIn('private test prompt', repr(args))
         self.assertIn(PROFILE['api_key'], kwargs['input'])
-        data_line = next(line for line in kwargs['input'].splitlines() if line.startswith('data = '))
-        sent = json.loads(json.loads(data_line[len('data = '):]))
+        self.assertNotIn(PROFILE['api_key'], kwargs['body'])
+        self.assertNotIn('private test prompt', kwargs['input'])
+        sent = json.loads(kwargs['body'])
         self.assertFalse(sent['enable_thinking'])
         self.assertFalse(sent['stream'])
         self.assertEqual(sent['max_tokens'], 100000)
@@ -89,9 +98,7 @@ class ProxyTests(unittest.TestCase):
                 with patch('chat_proxy.ChatProxy._upstream', return_value=response) as run:
                     ChatProxy(profile).complete({'model': 'test-flash', 'input': 'hello',
                                                  'reasoning': {'effort': 'xhigh'}})
-                config = run.call_args.kwargs['input']
-                data_line = next(line for line in config.splitlines() if line.startswith('data = '))
-                sent = json.loads(json.loads(data_line[len('data = '):]))
+                sent = json.loads(run.call_args.kwargs['body'])
                 self.assertEqual(sent['enable_thinking'], bool(effort))
                 if effort:
                     self.assertEqual(sent['reasoning_effort'], effort)
@@ -232,7 +239,7 @@ class ProxyTests(unittest.TestCase):
 
     def test_route_and_limits_before_upstream(self):
         for options, status in [({'path': '/v1/chat/completions'}, 404),
-                                ({'headers': {'Content-Length': str(MAX_BODY + 1)}}, 400),
+                                ({'headers': {'Content-Length': str(MAX_REQUEST_BODY + 1)}}, 400),
                                 ({'headers': {'Content-Encoding': 'gzip'}}, 400)]:
             with self.subTest(options=options):
                 proxy, handler, result = self.handler(**options)

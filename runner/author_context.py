@@ -7,8 +7,13 @@ MODES = ('continuous', 'split')
 
 
 def supported(cfg):
-    # Retained API/DSH tools use model-backed helpers. Keep their verified route.
-    return not cfg.get('_model_profile') and cfg.get('_harness_transport', 'app-server') == 'app-server'
+    if cfg.get('_harness_transport', 'app-server') != 'app-server':
+        return False
+    if not cfg.get('_model_profile'):
+        return True
+    # An operator-selected API slot in the isolated local worker can run the
+    # continuous App Server path. Legacy and customer API profiles stay as-is.
+    return cfg.get('deployment_environment') == 'local' and cfg.get('_local_author_slot') is True
 
 
 def new_task_mode(cfg):

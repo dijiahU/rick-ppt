@@ -52,7 +52,7 @@ def run(worker,credentials,argv=None):
 def write_runtime_receipt(root,cfg,status):
     """Proof of the configuration loaded by this process, rather than the file."""
     from model_backend import DEFAULT_TASK_MODEL,DEFAULT_TASK_REASONING_EFFORT
-    from model_backend import public_identity,available_backends
+    from model_backend import public_identity,available_backends,local_author_slot_available
     plugin=Path(cfg['plugin']).resolve()
     body={'pid':os.getpid(),'status':status,'plugin':str(plugin),
           'deployment_environment':cfg.get('deployment_environment','legacy'),
@@ -69,8 +69,7 @@ def write_runtime_receipt(root,cfg,status):
     local_cfg=dict(cfg);local_cfg.pop('_model_profile',None)
     body['author_context_by_backend']={'codex':new_task_mode(local_cfg)}
     if 'api' in body['execution_backends']:
-        # Split author is resume-only; new API admissions are rejected in pin_mode.
-        body['author_context_by_backend']['api']='resume_only'
+        body['author_context_by_backend']['api']=('continuous' if local_author_slot_available(cfg) else 'resume_only')
     catalog=plugin/'skills/pptx/assets/workflow-choices.json'
     body['decision_contract_version']=json.loads(catalog.read_text()).get('version') if catalog.is_file() else None
     body['new_deck_click_reveal_required']=bool(catalog.is_file() and json.loads(catalog.read_text()).get('requirements',{}).get('new_deck_click_reveal'))

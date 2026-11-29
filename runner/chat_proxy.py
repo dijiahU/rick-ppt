@@ -1,10 +1,11 @@
 """Authenticated loopback Responses adapter; upstream key stays in host memory."""
-import contextlib,hashlib,json,math,re,secrets,subprocess,threading,time,urllib.parse
+import contextlib,hashlib,json,math,re,secrets,subprocess,tempfile,threading,time,urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from model_backend import overrides,KEY_ENV
 
 MAX_BODY=16*1024*1024
+MAX_REQUEST_BODY=64*1024*1024  # Full multimodal history is sent on each turn.
 SAFE_SSE_EVENT_TYPES=frozenset(('error','response.created','response.in_progress','response.completed','response.failed','response.incomplete',
  'response.output_item.added','response.output_item.done','response.content_part.added','response.content_part.done',
  'response.output_text.delta','response.output_text.done','response.refusal.delta','response.refusal.done',
@@ -53,7 +54,7 @@ class ChatProxy:
     if not secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+outer.token):return self.answer(401,{'error':{'message':'Invalid local adapter token','type':'authentication_error'}})
     try:
      length=int(self.headers.get('Content-Length','0'))
-     if not 0<length<=MAX_BODY:raise ValueError('Request body size limit')
+     if not 0<length<=MAX_REQUEST_BODY:raise ValueError('Request body size limit')
      if self.headers.get('Content-Encoding','identity')!='identity':raise ValueError('Compressed requests are unsupported')
      body=json.loads(self.rfile.read(length));result=outer.complete(body)
      if body.get('stream'):
@@ -84,20 +85,28 @@ class ChatProxy:
   for process in processes:
    if process.poll() is None:process.kill()
   self.server.shutdown();self.server.server_close();self.thread.join(timeout=2)
- def _upstream(self,command,*,input,text,capture_output,timeout):
-  process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-  with self.active_lock:
-   self.active.add(process)
-   if self.stopping.is_set():process.kill()
-  try:
+ def _upstream(self,command,*,input,text,capture_output,timeout,body=None):
+  # Keep credentials in curl's stdin config. Image history can exceed curl's
+  # per-line config limit, so send JSON as binary data from an anonymous file.
+  with tempfile.TemporaryFile() if body is not None else contextlib.nullcontext() as payload:
+   descriptors=()
+   if payload is not None:
+    payload.write(body.encode());payload.seek(0)
+    descriptors=(payload.fileno(),)
+    input+='data-binary = '+json.dumps('@/dev/fd/'+str(payload.fileno()))+'\n'
+   process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,pass_fds=descriptors)
+   with self.active_lock:
+    self.active.add(process)
+    if self.stopping.is_set():process.kill()
    try:
-    stdout,stderr=process.communicate(input=input,timeout=timeout)
-    return subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
-   except subprocess.TimeoutExpired:
-    process.kill();stdout,stderr=process.communicate()
-    return subprocess.CompletedProcess(command,28,stdout,stderr)
-  finally:
-   with self.active_lock:self.active.discard(process)
+    try:
+     stdout,stderr=process.communicate(input=input,timeout=timeout)
+     return subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
+    except subprocess.TimeoutExpired:
+     process.kill();stdout,stderr=process.communicate()
+     return subprocess.CompletedProcess(command,28,stdout,stderr)
+   finally:
+    with self.active_lock:self.active.discard(process)
  def complete(self,body):
   if body.get('model')!=self.profile['model']:raise ValueError('Model does not match selected profile')
   digest=self._digest(body)
@@ -119,13 +128,17 @@ class ChatProxy:
    request.pop('enable_thinking',None);request.pop('reasoning_effort',None)
    request['thinking']={'type':'adaptive'}
    if self.profile.get('reasoning_effort'):request['output_config']={'effort':self.profile['reasoning_effort']}
+  elif urllib.parse.urlsplit(self.profile['base_url']).hostname=='api.deepseek.com' and not self.profile.get('reasoning_effort'):
+   # DeepSeek enables thinking by default and ignores the legacy boolean.
+   request['thinking']={'type':'disabled'}
   else:
    request['enable_thinking']=bool(self.profile.get('reasoning_effort'))
    if self.profile.get('reasoning_effort'):request['reasoning_effort']=self.profile['reasoning_effort']
   if self.profile.get('service_tier') is not None:request['service_tier']='priority' if self.profile['service_tier']=='fast' else self.profile['service_tier']
   request.setdefault('max_tokens',8192)
   if type(request['max_tokens']) is not int or request['max_tokens']<=0:raise ValueError('Invalid output token limit')
-  config='header = '+json.dumps('Authorization: Bearer '+self.profile['api_key'])+'\nheader = "Content-Type: application/json"\n'+ 'data = '+json.dumps(json.dumps(request))+'\n'
+  config='header = '+json.dumps('Authorization: Bearer '+self.profile['api_key'])+'\nheader = "Content-Type: application/json"\n'
+  body=json.dumps(request,ensure_ascii=False)
   started=time.monotonic()
   request_timeout=600 if self.profile.get('reasoning_effort') else 180
   transport_retries=0;upstream_requests=0
@@ -135,7 +148,7 @@ class ChatProxy:
     if self.stopping.is_set():raise UpstreamError(499,'Model request interrupted')
     remaining=max(1,math.ceil(deadline-time.monotonic()))
     upstream_requests+=1
-    process=self._upstream(['curl','--disable','--config','-','--silent','--show-error','--max-time',str(remaining),'--max-filesize',str(MAX_BODY),'--write-out','\n%{http_code}\n%header{x-request-id}\n%header{request-id}',self.profile['base_url']+'/chat/completions'],input=config,text=True,capture_output=True,timeout=remaining+10)
+    process=self._upstream(['curl','--disable','--config','-','--silent','--show-error','--max-time',str(remaining),'--max-filesize',str(MAX_BODY),'--write-out','\n%{http_code}\n%header{x-request-id}\n%header{request-id}',self.profile['base_url']+'/chat/completions'],input=config,text=True,capture_output=True,timeout=remaining+10,body=body)
     if upstream_requests<3 and transport_retries==0 and process.returncode in (7,28,35,52,55,56) and process.stdout.strip() in ('','000') and time.monotonic()<deadline and not self.stopping.is_set():
      transport_retries+=1;self.record_call({'ok':False,'attempt':attempt,'transport_code':process.returncode,'retry_delay_seconds':0});continue
     break

@@ -127,7 +127,14 @@ def retained_tools(profile):return bool(profile and profile.get('auxiliary_tools
 
 def available_backends(cfg):
     """Advertise actual host routes; a configured API never replaces Codex."""
-    return ['api','codex'] if cfg.get('_model_profile') else ['codex']
+    return ['api','codex'] if cfg.get('_model_profile') or local_author_slot_available(cfg) else ['codex']
+
+
+def local_author_slot_available(cfg):
+    if cfg.get('deployment_environment') != 'local':
+        return False
+    from model_slots import available, slot_config
+    return slot_config(cfg, 'author').get('adapter') == 'openai_api' and available(cfg, 'author')
 
 
 def profile_for_task(state_root,task_id,profile,existing,*,execution_backend=None):

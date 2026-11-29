@@ -92,7 +92,7 @@ def _trusted_findings(journal, job, records, task_id, phase, baseline, number, d
         paths = [name for name, item in restored if item == value]
         explicit = 'input_revision' in value or 'plugin_version' in value
         if explicit:
-            if not _matching_identity(value, journal.state):
+            if not _matching_identity(value, {**journal.state,'input_revision':phase['input_revision']}):
                 continue
         elif not paths:
             continue
@@ -102,7 +102,7 @@ def _trusted_findings(journal, job, records, task_id, phase, baseline, number, d
     return matches[0] if len(matches) == 1 else None
 
 
-def recovery_route(journal, job, *, records=None, task_id=None):
+def recovery_route(journal, job, *, records=None, task_id=None, allow_revised_base=False):
     """Return a plan without changing files, journal state, or input revision."""
     if journal is None:
         return RecoveryRoute()
@@ -115,8 +115,11 @@ def recovery_route(journal, job, *, records=None, task_id=None):
             return RecoveryRoute(block_author=True, reason='unfinished_author')
         return RecoveryRoute()
     blocked = RecoveryRoute(block_author=True, reason='unverified_correction')
-    if phase.get('input_revision') != state['input_revision']:
+    revised=phase.get('input_revision')!=state['input_revision']
+    if revised and not (allow_revised_base and phase.get('status')=='interrupted'
+                        and phase.get('input_revision',state['input_revision'])<state['input_revision']):
         return blocked
+    baseline_state={**state,'input_revision':phase['input_revision']}
     kind, number = correction[1], int(correction[2])
     if kind == 'repair' and phase.get('status') == 'completed':
         if not journal.can_reuse(name, job):
@@ -129,7 +132,7 @@ def recovery_route(journal, job, *, records=None, task_id=None):
     if kind == 'content-revision' and phase.get('status') == 'completed' and state.get('next_phase') != f'repair-{number}':
         return blocked
     candidates = [receipt for stage, receipt in state['completed_stages'].items()
-                  if PRODUCER.fullmatch(stage) and _matching_identity(receipt, state) and
+                  if PRODUCER.fullmatch(stage) and _matching_identity(receipt, baseline_state) and
                   receipt['completed_at'] < phase['started_at']]
     if not candidates:
         return blocked
@@ -155,4 +158,4 @@ def recovery_route(journal, job, *, records=None, task_id=None):
                          content_required=content_required, findings_path=found[0], findings=found[1],
                          author_thread=baseline.get('thread_id'),
                          repair_thread=phase.get('thread_id') if kind == 'repair' else None,
-                         reason='unfinished_correction')
+                         reason='unfinished_correction_with_revision' if revised else 'unfinished_correction')

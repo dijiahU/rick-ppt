@@ -534,7 +534,9 @@ def _run_job(cfg,task,lease):
         # customer-funded task still wins, and an unset slot keeps Codex's default.
         from model_slots import author_profile
         chosen=author_profile(cfg)
-        if chosen is not None:cfg['_model_profile']=chosen
+        if chosen is not None:
+            cfg['_model_profile']=chosen
+            if cfg.get('deployment_environment')=='local':cfg['_local_author_slot']=True
     selected=profile_for_task(state_root,task['id'],cfg.get('_model_profile'),existing,
                               execution_backend=task.get('execution_backend'))
     if selected is None:cfg.pop('_model_profile',None)

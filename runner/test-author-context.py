@@ -15,12 +15,60 @@ from browser_sources import capability
 from design_inputs import TOOL
 from durable import RPCError
 from material_prefetch import MaterialPrefetchBroker
+from model_backend import available_backends, bind_task, profile_for_task
+from model_slots import author_profile
 from runner import prefetch_capability
 
 REPO = Path(__file__).resolve().parents[1]
 
 
 class Admission(unittest.TestCase):
+    def test_recovered_api_plan_must_match_revision_and_pass_validation(self):
+        phase={'name':'research','status':'interrupted','input_revision':0}
+        journal=Mock(state={'phase':phase,'input_revision':0,'inbox':{}})
+        run=Mock(journal=journal,recovery_plan={'next_phase':'research','file_bytes_verified':True},trajectory=None)
+        cfg={'_local_author_slot':True,'_model_profile':{'model':'deepseek-flash'}}
+        options={'required':True,'require_variation':True}
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'source-notes.md').write_text('Saved sources')
+            (root/'outline.json').write_text(json.dumps({'title':'Outline','purpose':'Example',
+                'slides':[{'id':'one','title':'First slide','summary':'Explains the scope.'}]}))
+            with patch.object(workflow,'check_decisions',side_effect=[ValueError('bad plan'),{'version':4}]) as check:
+                self.assertFalse(workflow.recover_local_api_planning(run,cfg,root,{'pages':1},{},**options))
+                run.complete_phase.assert_not_called()
+                journal.state['input_revision']=1
+                self.assertFalse(workflow.recover_local_api_planning(run,cfg,root,{'pages':1},{},**options))
+                self.assertEqual(check.call_count,1)
+                journal.state['input_revision']=0
+                self.assertTrue(workflow.recover_local_api_planning(run,cfg,root,{'pages':1},{},**options))
+                run.complete_phase.assert_called_once_with('research',['outline.json','source-notes.md','decision-plan.json'],'author')
+
+            phase['name']='author'
+            journal.state['completed_stages']={'research':{'input_revision':0}}
+            previous={'next_phase':'author','preferred_thread_id':'saved-author','file_bytes_verified':True}
+            run.recovery_plan=previous
+            with patch.object(workflow,'check_decisions',return_value={'version':4}):
+                self.assertTrue(workflow.recover_local_api_planning(run,cfg,root,{'pages':1},{},**options))
+                self.assertEqual(run.recovery_plan,previous)
+
+    def test_local_api_author_slot_can_pin_and_resume_a_continuous_task(self):
+        settings={'deployment_environment':'local','model_slots':{'author':{
+            'adapter':'openai_api','preset':'deepseek','model':'deepseek-flash','api_key':'fixture'}}}
+        self.assertEqual(available_backends(settings),['api','codex'])
+        self.assertEqual(available_backends({**settings,'deployment_environment':'server'}),['codex'])
+        profile=author_profile(settings)
+        cfg={**settings,'_model_profile':profile,'_local_author_slot':True}
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            selected=profile_for_task(root,'new',profile,False,execution_backend='api')
+            self.assertEqual(selected,profile)
+            bind_task(root,'new',selected,False,execution_backend='api')
+            self.assertEqual(pin_mode(cfg,root,'new',False),'continuous')
+            self.assertEqual(profile_for_task(root,'new',profile,True,execution_backend='api'),profile)
+            self.assertEqual(pin_mode(cfg,root,'new',True),'continuous')
+            self.assertIsNone(profile_for_task(root,'codex',profile,False,execution_backend='codex'))
+
     def test_new_tasks_are_continuous_and_split_is_resume_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
