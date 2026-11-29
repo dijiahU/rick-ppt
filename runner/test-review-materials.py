@@ -27,6 +27,20 @@ class ReviewMaterialsTests(unittest.TestCase):
         (self.root / 'source-notes.md').write_text('PRIVATE AUTHOR REASONING')
         (self.root / 'design-references.json').write_text('{"private":"AUTHOR DESIGN"}')
 
+    def test_visual_pass_receives_the_reference_image_itself(self):
+        (self.root / 'design-reference-images').mkdir()
+        (self.root / 'design-reference-images/R1.jpg').write_bytes(b'ref')
+        (self.root / 'design-references.json').write_text(json.dumps({'references': [
+            {'id': 'R1', 'review_image': 'design-reference-images/R1.jpg',
+             'principle': 'the band is the same colour as the sky', 'borrowed': 'AUTHOR SUMMARY'}]}))
+        prompt, images = prepare_review_materials(self.root, 'visual')
+        self.assertIn('design-reference-images/R1.jpg', images)
+        self.assertIn('reference_verdicts', prompt)
+        self.assertIn('the band is the same colour as the sky', prompt)
+        self.assertNotIn('AUTHOR SUMMARY', prompt, 'the author summary must not reach the reviewer')
+        _, blind = prepare_review_materials(self.root, 'content-first')
+        self.assertNotIn('design-reference-images/R1.jpg', blind)
+
     def save(self):
         (self.root / 'review-index.json').write_text(json.dumps(self.index))
 

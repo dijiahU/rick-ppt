@@ -131,6 +131,21 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
         if len(body) != receipt.get('bytes') or hashlib.sha256(body).hexdigest() != receipt.get('sha256'):
             raise ReviewSessionError('Prepared review image checksum changed')
         images.append(name)
+    # 2026-11-30: the visual pass received the advisor's sentence but not the picture, and four of
+    # five reviews answered "could not open the reference". A single-pass reviewer has no tools, so
+    # an unattached reference is invisible evidence.
+    references = []
+    if role == 'visual' and (root / 'design-references.json').is_file():
+        try:
+            packet = json.loads(read_scoped(root, 'design-references.json', 4 * 1024 * 1024))
+        except (OSError, ValueError):
+            packet = {}
+        for entry in packet.get('references') or []:
+            name = entry.get('review_image') if isinstance(entry, dict) else None
+            if isinstance(name, str) and (root / name).is_file() and name not in images:
+                images.append(name)
+                references.append({'id': entry.get('id'), 'image': name,
+                                   'principle': entry.get('principle'), 'decision': entry.get('decision')})
     compact = [{key: slide[key] for key in ('page', 'text', 'object_counts', 'native_reveal', 'formula_inventory') if key in slide}
                for slide in slides]
     instruction = (
@@ -148,6 +163,17 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
         'Use its hashes and page positions to compare authorized changes; verify correspondence instead of assuming '
         'equal page numbers prove the same content. Unavailable comparison evidence remains unavailable. '
     )
+    if references:
+        instruction += ('DESIGN REFERENCE IMAGES (attached last, in this order): '
+                        + json.dumps([r['image'] for r in references], ensure_ascii=False) + '. '
+                        'Each is a work the author applied, with the advisor\'s own reading: '
+                        + json.dumps(references, ensure_ascii=False) + '. '
+                        'Compare each picture with the page it is applied to and give reference_verdicts: '
+                        'transferred (the decision is visible on the page in a form this content needed), partial, '
+                        'copied (the source\'s subject, arrangement or palette reproduced where the content did not '
+                        'call for it) or generic (what the page took would fit any page, so none of the source\'s '
+                        'decision arrived). Name the region, what was kept and what was lost. '
+                        'The advisor\'s sentence is evidence of intent, not proof: judge the render. ')
     if role == 'visual' and refinement_path.is_file() and refinement.get('status') == 'prepared':
         instruction += (
             'REFINEMENT RECHECK: refinement-comparison/index.json contains the prior presentation/design observations '
