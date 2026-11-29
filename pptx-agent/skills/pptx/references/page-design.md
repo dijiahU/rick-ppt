@@ -19,7 +19,7 @@ For a page with real material or a non-obvious visual task, write one fenced blo
 ```
 
 `poster_move` states the page's single design decision as a sentence a viewer could
-point to (see [poster thinking](poster-thinking.md)). Required for the cover, section,
+point to (see [borrowing](borrowing.md)). Required for the cover, section,
 statement and closing pages; optional but encouraged elsewhere. Naming it in the page
 task gives the visual reviewer the intended move to check against the render.
 

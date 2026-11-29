@@ -7,16 +7,12 @@ study sheet (original with thirds grid and focal mark, three-value map, quiet-sp
 map, palette strip) so the reading is concrete and transferable to a slide.
 """
 import base64
-import hashlib
 import io
 import json
 import math
-import random
 from pathlib import Path
-from statistics import median
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
-from design_roles import reference_transfer_enabled
 
 TOOL = 'pptx_study_reference'
 GRID = 12  # analysis cells per side
@@ -280,213 +276,53 @@ def compare(reference, page):
     return buffer.getvalue()
 
 
-def strip(paths):
-    """The deck in order, each page over its mass study: a colour script for judging rhythm."""
-    cell_w, cell_h = 240, 135
-    out = Image.new('RGB', (cell_w * len(paths) + 10 * (len(paths) - 1), cell_h * 2 + 34), 'white')
-    draw = ImageDraw.Draw(out)
-    for i, path in enumerate(paths):
-        im = _load(path).resize((cell_w, cell_h))
-        x = i * (cell_w + 10)
-        out.paste(im, (x, 18)); out.paste(notan(im.convert('L'), (cell_w, cell_h)), (x, 18 + cell_h + 6))
-        draw.text((x + 2, 2), str(i + 1), fill=(200, 0, 0))
-    buffer = io.BytesIO()
-    out.save(buffer, 'JPEG', quality=82)
-    return buffer.getvalue()
-
-
-def _font(size):
-    """A CJK-capable label font (Chinese names and labels), falling back to the default bitmap font."""
-    from PIL import ImageFont
-    for candidate in sorted((Path(__file__).resolve().parent / 'font-cache.local' / 'fonts').glob('simsun*.tt[fc]')):
-        return ImageFont.truetype(str(candidate), size)
-    return ImageFont.load_default()
-
-
-def crops(path, aspects=(16 / 9, 3 / 1, 2 / 3, 1.0)):
-    """Crop candidates around the focal point: whole, tight, strip, tall, and off-centre placements.
-
-    Returns (candidates, sheet); each candidate's crop is [left, top, right, bottom] as fractions to trim."""
-    reading, _ = study(path)
-    im = _load(path)
-    W, H = im.size
-    fx, fy = reading['focal_point']['centre']
-    out_list = [{'name': 'whole', 'crop': [0, 0, 0, 0]}]
-
-    def window(aspect, scale, cx, cy):
-        w = min(W, H * aspect) * scale; h = w / aspect
-        if h > H:
-            h = H; w = h * aspect
-        x = min(max(cx * W - w / 2, 0), W - w); y = min(max(cy * H - h / 2, 0), H - h)
-        return [round(x / W, 3), round(y / H, 3), round(1 - (x + w) / W, 3), round(1 - (y + h) / H, 3)]
-
-    out_list += [{'name': '16:9 tight on focus', 'crop': window(16 / 9, .6, fx, fy)},
-                 {'name': '3:1 strip through focus', 'crop': window(3, 1, fx, fy)},
-                 {'name': '2:3 tall on focus', 'crop': window(2 / 3, 1, fx, fy)},
-                 {'name': '16:9 focus on left third', 'crop': window(16 / 9, .75, fx + .25, fy)},
-                 {'name': '16:9 focus on right third', 'crop': window(16 / 9, .75, fx - .25, fy)}]
-    cell = 300
-    sheet = Image.new('RGB', (3 * (cell + 12), 2 * (cell * 2 // 3 + 34)), 'white')
-    draw = ImageDraw.Draw(sheet)
-    for n, item in enumerate(out_list):
-        l, t, r, b = item['crop']
-        part = im.crop((round(l * W), round(t * H), round(W - r * W), round(H - b * H)))
-        part.thumbnail((cell, cell * 2 // 3))
-        x, y = (n % 3) * (cell + 12), (n // 3) * (cell * 2 // 3 + 34) + 18
-        draw.text((x, y - 16), f"{n + 1}. {item['name']}", fill=(200, 0, 0), font=_font(13))
-        sheet.paste(part, (x, y))
-    buffer = io.BytesIO()
-    sheet.save(buffer, 'JPEG', quality=82)
-    return out_list, buffer.getvalue()
-
-
-TONES = {'dark': (40, 40, 44), 'mid': (150, 150, 152), 'light': (226, 226, 228), 'accent': (200, 70, 50)}
-GROUNDS = {'light': (255, 255, 255), 'dark': (28, 28, 30), 'mid': (170, 170, 172)}
-
-
-def sketch(arrangements):
-    """Grey-block thumbnails of several arrangements (or of a reference's structure) side by side.
-
-    Each arrangement: {"name": "...", "ground": "light|dark|mid", "blocks": [[x, y, w, h, tone, label], ...]}
-    with x, y, w, h in slide inches (13.333 x 7.5) and tone dark|mid|light|accent.
-    """
-    w, h = 320, 180
-    scale = w / 13.333
-    cols = min(3, len(arrangements))
-    rows = (len(arrangements) + cols - 1) // cols
-    anchored = any(item.get('_anchor_path') for item in arrangements)
-    top = (h // 2 + 22) if anchored else 0  # room for the anchor's mass study above each sketch
-    out = Image.new('RGB', (cols * (w + 16), rows * (h + 30 + top)), 'white')
-    draw = ImageDraw.Draw(out)
-    for n, item in enumerate(arrangements):
-        x0, y0 = (n % cols) * (w + 16), (n // cols) * (h + 30 + top) + 18
-        label = f"{n + 1}. {str(item.get('name', ''))[:30]}"
-        if item.get('task_fit') is not None:
-            label += f"  表达 {item['task_fit']}/5"
-        elif item.get('typicality') is not None:
-            label += f"  典型度 {item['typicality']}"
-        draw.text((x0, y0 - 17), label, fill=(200, 0, 0), font=_font(14))
-        if item.get('_anchor_path'):
-            ref = _load(item['_anchor_path'])
-            rw = round((h // 2) * ref.width / ref.height)
-            out.paste(notan(ref.convert('L'), (min(rw, w), h // 2)), (x0, y0))
-            draw.text((x0 + min(rw, w) + 6, y0 + 2), '参照结构', fill=(120, 120, 120), font=_font(12))
-            y0 += h // 2 + 6
-        elif item.get('concept'):
-            draw.text((x0, y0 + 2), '概念：' + str(item['concept'])[:34], fill=(80, 80, 80), font=_font(12))
-            y0 += h // 2 + 6 if anchored else 0
-        page = Image.new('RGB', (w, h), GROUNDS.get(item.get('ground', 'light'), GROUNDS['light']))
-        pd = ImageDraw.Draw(page)
-        for block in item.get('blocks', []):
-            x, y, bw, bh, tone = block[:5]
-            box = [x * scale, y * scale, (x + bw) * scale, (y + bh) * scale]
-            pd.rectangle(box, fill=TONES.get(tone, TONES['mid']))
-            if len(block) > 5 and block[5]:
-                pd.text((box[0] + 3, box[1] + 2), str(block[5])[:18], font=_font(12),
-                        fill=(255, 255, 255) if tone in ('dark', 'accent') else (60, 60, 60))
-        out.paste(page, (x0, y0))
-        draw.rectangle([x0 - 1, y0 - 1, x0 + w, y0 + h], outline=(180, 180, 180))
-    buffer = io.BytesIO()
-    out.save(buffer, 'JPEG', quality=85)
-    return buffer.getvalue()
-
-
-def fresh_eyes(path):
-    """See your own page as a stranger would: blurred, stamp-sized, mirrored, and as masses."""
-    im = _load(path)
-    w, h = 400, round(400 * im.height / im.width)
-    base = im.resize((w, h))
-    views = [('blur', base.filter(ImageFilter.GaussianBlur(6))),
-             ('stamp', im.resize((96, round(96 * h / w))).resize((w, h), Image.NEAREST)),
-             ('mirror', base.transpose(Image.FLIP_LEFT_RIGHT)),
-             ('masses', notan(base.convert('L'), (w, h)))]
-    out = Image.new('RGB', (w * 2 + 10, (h + 18) * 2), 'white')
-    draw = ImageDraw.Draw(out)
-    for i, (label, view) in enumerate(views):
-        x, y = (i % 2) * (w + 10), (i // 2) * (h + 18)
-        draw.text((x, y), label, fill=(200, 0, 0)); out.paste(view, (x, y + 16))
-    buffer = io.BytesIO()
-    out.save(buffer, 'JPEG', quality=82)
-    return buffer.getvalue()
-
-
 class DesignStudy:
     def __init__(self, cfg, job, *, trajectory=None):
         self.cfg = cfg; self.job = Path(job).resolve(); self.trajectory = trajectory
-        self.audience_first = reference_transfer_enabled(cfg)
-        self._sketch_draws = {}
 
     def specs(self):
-        spec = {'type': 'function', 'name': TOOL, 'description': (
-            'Study a reference image you saved in this task (a slide, poster, painting, film still, photograph, editorial '
-            'page) the way designers do: a mass study (light/mid/dark shapes with texture removed) shows the composition '
-            'underneath the content, plus thirds grid, a rough focal mark, quiet space and the palette with area shares. '
-            'Read it yourself: where the eye lands first and where it goes next, how the big shapes balance or pull, what '
-            'is grouped, what is left empty and why the whole works; then decide what this page takes from it. With '
-            'compare (a rendered page) it shows reference and page side by side with both mass studies, so you can see '
-            'whether the page has the structure you meant to borrow and what to change.'),
+        return [{'type': 'function', 'name': TOOL, 'description': (
+            'Read a reference picture as composition, not adjectives. On its own it returns a mass study: '
+            'light/mid/dark shapes with texture removed, thirds grid, a rough focal mark, the quiet space and the '
+            'palette with area shares, so what the eye meets first is something you can point at. With compare (a '
+            'task-relative render) reference and page sit side by side with both mass studies. '
+            'With migrate it is the borrowing step: a second model reads the picture, names the decision (what an '
+            'ordinary version of the same thing would not do), strips it to a principle with no subject left in it, '
+            'and returns near, middle and far versions of YOUR page with the roles mapped. Every reference you '
+            'apply on a new deck needs a migrate record; save_candidate refuses the deck otherwise. '
+            'asset_check shows a picture at placement size and reports whether the detail it must demonstrate is '
+            'visible; realism=true asks a second model whether a generated picture reads as a photograph.'),
             'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
                 'file': {'type': 'string', 'description': 'Task-relative image path, e.g. references/pinterest/2.jpg'},
                 'compare': {'type': 'string', 'description': 'Optional task-relative render of your page to set beside it.'},
-                'sketch': {'type': 'array', 'maxItems': 9, 'items': {'type': 'object'},
-                           'description': 'Instead of a reference: grey-block thumbnails before building. Each item '
-                                          '{"name", "ground": light|dark|mid, "blocks": [[x, y, w, h, tone, label]], and for three or '
-                                          'more options "anchor": a saved reference image whose structure it carries over, or '
-                                          '"concept": one sentence, plus "typicality": 0-1} in slide '
-                                          'inches (13.333 x 7.5), tone dark|mid|light|accent. Sketch options anchored outside your habits '
-                                          '(a master\'s structure, another field\'s structure, a one-sentence concept) that differ in '
-                                          'focus, title bar and figure-ground, or rebuild a reference\'s structure in blocks (a '
-                                          'master copy) before translating it to your content.'},
-                'crops': {'type': 'string', 'description': 'Instead of a reference: a picture you will place; returns '
-                                                           'numbered crop candidates around its focal point (tight, strip, '
-                                                           'tall, off-centre) with their crop fractions for edit_objects crop.'},
-                'fresh_eyes': {'type': 'string', 'description': 'Instead of a reference: your rendered page shown blurred, '
-                                                                 'stamp-sized, mirrored and as masses, to see it as a stranger '
-                                                                 'would: is there one focal point, does the structure hold?'},
-                'sequence': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 30,
-                             'description': 'Instead of a reference: your rendered pages in order, shown as a strip over their '
-                                            'mass studies to judge the rhythm of the deck (peaks, working pages, rests).'}}}}
-        if self.audience_first:
-            props = spec['inputSchema']['properties']
-            props['sketch']['description'] = (
-                'Show grey-block alternatives in slide inches, each with name, ground, blocks '
-                '[[x,y,w,h,tone,label]], an optional anchor (saved reference path), and distance '
-                '(near = keeps the source\'s kind of object, middle = swaps it for one of your own, '
-                'far = keeps only the principle). For a key page draw three at different distances, '
-                'each naming the principle it carries. After looking, pass audience_task and rate how '
-                'directly each sketch shows it with task_fit (integer 1–5), a short fit_evidence '
-                'naming a visible feature or omission, and typicality (0–1, the chance a generic deck '
-                'would produce it). No rating is needed just to see the sketches.')
-            props['audience_task'] = {
-                'type': 'string', 'description': 'With sketch: what a viewer should be able to see or compare.'}
-            props['migrate'] = {
-                'type': 'object', 'additionalProperties': False, 'required': ['file', 'page_job'],
-                'properties': {
-                    'file': {'type': 'string', 'description': 'Saved reference image in this task.'},
-                    'page_job': {'type': 'string', 'description': 'What this page must let the audience see or compare.'},
-                    'content': {'type': 'string', 'description': 'The page\'s actual facts, numbers or lines.'},
-                },
-                'description': 'A second model reads the reference and returns three migrations of its decision - '
-                               'near, middle, far - with the roles mapped onto this page. Use it before drawing the '
-                               'sketches on a key page (references/borrowing.md).'}
-            props['asset_check'] = {
-                'type': 'object', 'additionalProperties': False, 'required': ['file', 'detail'],
-                'properties': {
-                    'file': {'type': 'string', 'description': 'Task-relative candidate picture.'},
-                    'detail': {'type': 'string', 'description': 'Specific visible thing the asset needs to demonstrate.'},
-                    'crop': {'type': 'array', 'minItems': 4, 'maxItems': 4, 'items': {'type': 'number'},
-                             'description': 'Fractions to trim on left, top, right and bottom. Default: whole image.'},
-                    'width': {'type': 'integer', 'minimum': 1, 'maximum': 1200,
-                              'description': 'Placement width in pixels at intended reading size. Default: 600.'},
-                    'realism': {'type': 'boolean',
-                                'description': 'For a generated picture meant to look like a photograph: a second model '
-                                               'lists the tells that make it read as AI-generated, and what to change.'},
-                },
-                'description': 'Before committing a key asset, see its actual crop at placement scale and inspect the required detail. '
-                               'Use realism=true on every generated photographic picture before placing it.',
-            }
-        return [spec]
-
+                'migrate': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['file', 'page_job'],
+                    'properties': {
+                        'file': {'type': 'string', 'description': 'Saved reference image in this task.'},
+                        'page_job': {'type': 'string',
+                                     'description': 'What this page must let the audience see or compare.'},
+                        'content': {'type': 'string', 'description': "The page's actual facts, numbers or lines."},
+                    },
+                    'description': 'Required before applying a reference to a page: the decision, the principle, '
+                                   'and near / middle / far versions of this page (references/borrowing.md).'},
+                'asset_check': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['file', 'detail'],
+                    'properties': {
+                        'file': {'type': 'string', 'description': 'Task-relative candidate picture.'},
+                        'detail': {'type': 'string',
+                                   'description': 'Specific visible thing the asset needs to demonstrate.'},
+                        'crop': {'type': 'array', 'minItems': 4, 'maxItems': 4, 'items': {'type': 'number'},
+                                 'description': 'Fractions to trim on left, top, right and bottom. Default: whole image.'},
+                        'width': {'type': 'integer', 'minimum': 1, 'maximum': 1200,
+                                  'description': 'Placement width in pixels at intended reading size. Default: 600.'},
+                        'realism': {'type': 'boolean',
+                                    'description': 'For a generated picture meant to look like a photograph: a second '
+                                                   'model lists the tells that make it read as AI-generated, and what to change.'},
+                    },
+                    'description': 'Before committing a key asset, see its actual crop at placement scale and inspect '
+                                   'the required detail. Use realism=true on every generated photographic picture '
+                                   'before placing it.'},
+            }}}]
     def _asset_check(self, args):
         path = (self.job / str(args.get('file') or '')).resolve()
         if not path.is_relative_to(self.job) or not path.is_file():
@@ -569,6 +405,17 @@ class DesignStudy:
                              'description': 'The concrete page: what is where, at what scale, with what colour or crop.'},
                     'risk': {'type': 'string', 'maxLength': 200, 'description': 'What could make this unreadable.'}}}}}}
 
+    RECEIPTS = 'design-study/migrate.json'
+
+    def _record(self, path, value):
+        """Keep one row per reference so save_candidate can require that the advisor ran."""
+        folder = self.job / 'design-study'
+        folder.mkdir(exist_ok=True)
+        target = folder / 'migrate.json'
+        data = json.loads(target.read_text()) if target.exists() else {}
+        data[str(path.relative_to(self.job))] = value
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+
     def _migrate(self, args):
         """A second model's reading of the reference and three migrations of its decision (2026-11-26)."""
         path = (self.job / str(args.get('file') or '')).resolve()
@@ -583,6 +430,7 @@ class DesignStudy:
                     '(references/borrowing.md).')
         import claude_vision
         if not claude_vision.available(self.cfg, 'advisor'):
+            self._record(path, {'status': 'self_work', 'file': str(path.relative_to(self.job))})
             return self._reply(True, {'status': 'self_work', 'protocol': protocol,
                                       'prompt_to_answer_twice': ['What is the decision?', 'What principle?',
                                                                  'Who plays each role here?', 'Near / middle / far?']})
@@ -627,140 +475,17 @@ class DesignStudy:
                 result['partial'] = True
                 result['meaning'] = ('The advisor did not return three clean distances; use what is usable and work '
                                      'the missing distances yourself: ' + protocol)
+            self._record(path, {'status': 'reviewed' if rows else 'partial', **result})
             return self._reply(True, result)
         except claude_vision.ClaudeUnavailable as error:
             return self._reply(True, {'status': 'self_work', 'protocol': protocol, 'note': str(error)[:200]})
 
     def handle(self, params):
         args = params.get('arguments') or {}
-        if self.audience_first and isinstance(args.get('migrate'), dict):
+        if isinstance(args.get('migrate'), dict):
             return self._migrate(args['migrate'])
-        if self.audience_first and isinstance(args.get('asset_check'), dict):
+        if isinstance(args.get('asset_check'), dict):
             return self._asset_check(args['asset_check'])
-        if args.get('sketch'):
-            items = args['sketch']
-            if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get('blocks'), list) for i in items):
-                return self._reply(False, {'status': 'invalid', 'hint': 'sketch takes [{"name", "ground", "blocks": [[x, y, w, h, tone, label]]}]'})
-            if self.audience_first or len(items) >= 3:
-                problems = []; seen = set()
-                for item in items:
-                    name = item.get('name')
-                    if not isinstance(name, str) or not name.strip() or name in seen:
-                        problems.append('each sketch needs a unique non-empty name')
-                    else:
-                        seen.add(name)
-                    anchor = item.get('anchor')
-                    if anchor:
-                        path = (self.job / str(anchor)).resolve()
-                        if not path.is_relative_to(self.job) or not path.is_file():
-                            problems.append(f'{item.get("name")}: anchor {anchor} is not a saved reference image')
-                        else:
-                            item['_anchor_path'] = path
-                    elif not self.audience_first and not (isinstance(item.get('concept'), str) and item['concept'].strip()):
-                        problems.append(f'{item.get("name")}: needs an anchor (a saved reference whose structure it carries over) or a one-sentence concept')
-                    typical = item.get('typicality')
-                    if not self.audience_first and (type(typical) not in (int, float) or not 0 <= typical <= 1):
-                        problems.append(f'{item.get("name")}: needs typicality, the chance (0-1) a generic AI deck would produce it')
-                if not self.audience_first and (not any(i.get('anchor') for i in items) or not any(i.get('concept') for i in items)):
-                    problems.append('at least one option must carry over a saved reference (anchor) and one must be a concept')
-                if problems:
-                    return self._reply(False, {'status': 'invalid', 'problems': problems,
-                                               'hint': 'Anchor options to a master or another field (painting, photograph, poster) '
-                                                       'you saved, rebuild its structure in blocks, and add one concept option.'})
-            try:
-                image = sketch(items)
-            except (TypeError, ValueError) as error:
-                return self._reply(False, {'status': 'invalid', 'error': str(error)})
-            if self.audience_first:
-                audience_task = args.get('audience_task')
-                audience_task = audience_task.strip() if isinstance(audience_task, str) else ''
-                value = {'sketches': len(items), 'audience_task': audience_task,
-                         'meaning': 'Compare the visible alternatives against the audience task. Use the layout with '
-                                    'the clearest evidence and reading path; keep a direct solution when it works best.'}
-                rated = audience_task and all(
-                    type(i.get('task_fit')) is int and 1 <= i['task_fit'] <= 5
-                    and isinstance(i.get('fit_evidence'), str) and i['fit_evidence'].strip() for i in items)
-                if rated:
-                    order = sorted(items, key=lambda i: (-i['task_fit'], i['name']))
-                    highest = order[0]['task_fit']
-                    value['by_task_fit'] = [{k: i[k] for k in ('name', 'task_fit', 'fit_evidence')} for i in order]
-                    value['best_fit'] = [i['name'] for i in order if i['task_fit'] == highest]
-                    value['meaning'] += ' Rule out anything below 4 at the viewing distance first.'
-                    # Readable options only, then the least typical one: a borrowing that lands on an
-                    # arrangement a generic deck would also produce has not been carried across (2026-11-26).
-                    readable = [i for i in items if i['task_fit'] >= max(4, highest - 1)]
-                    typed = [i for i in readable if type(i.get('typicality')) in (int, float)]
-                    if typed:
-                        ranked = sorted(typed, key=lambda i: (i['typicality'], -i['task_fit'], i['name']))
-                        value['least_typical'] = [i['name'] for i in ranked if i['typicality'] == ranked[0]['typicality']]
-                    unlabelled = [i['name'] for i in items if i.get('anchor') and not
-                                  (isinstance(i.get('principle'), str) and i['principle'].strip())]
-                    if unlabelled:
-                        # 2026-11-27: the distances were drawn but never named, so the borrowing
-                        # could not be checked against the render. Ask for the principle now.
-                        value['name_the_principle'] = unlabelled
-                        value['meaning'] += (' Name the principle each anchored sketch carries (what relation it took '
-                                             'from the reference) and the distance (near/middle/far); the visual review '
-                                             'judges the borrowing from that record.')
-                        value['typicality_order'] = [{'name': i['name'], 'typicality': round(i['typicality'], 2),
-                                                      'distance': i.get('distance')} for i in ranked]
-                        if len({round(i['typicality'], 1) for i in typed}) == 1:
-                            value['meaning'] += (' All options are about equally typical: the borrowing distances '
-                                                 'were too close. Redraw, with one option that changes scale, '
-                                                 'material or count, not only arrangement.')
-                        else:
-                            value['meaning'] += (' Among the readable options prefer least_typical; say in the page '
-                                                 'notes what makes it less typical than the others.')
-                    if any(i.get('distance') for i in items):
-                        value['distances'] = {i.get('distance') or 'unspecified': [n['name'] for n in items
-                                                                                    if (n.get('distance') or 'unspecified') == (i.get('distance') or 'unspecified')]
-                                              for i in items}
-                        if len({i.get('distance') for i in items} & {'near', 'middle', 'far'}) < 3:
-                            value['meaning'] += (' Mark the three options near, middle and far; the far one is where '
-                                                 'a new page usually comes from.')
-                return self._reply(True, value, image)
-            order = sorted((i.get('typicality', 1), i.get('name')) for i in items)
-            value = {'sketches': len(items), 'by_typicality': [n for _, n in order],
-                     'meaning': 'Each anchored sketch sits under its reference\'s mass study: does it really carry '
-                                'that structure, or only the usual title bar over boxes? If the options share one '
-                                'skeleton, redo them. Choose the least typical option that carries the message.'}
-            if len(items) >= 3:
-                names = tuple(sorted(seen))
-                # Keep the first valid draw for these names even if the author rescores them.
-                if names not in self._sketch_draws:
-                    cutoff = median(t for t, _ in order)
-                    candidates = sorted(n for t, n in order if t <= cutoff)
-                    seed = hashlib.sha256(json.dumps([self.job.name, names]).encode()).digest()
-                    random.Random(seed).shuffle(candidates)
-                    self._sketch_draws[names] = candidates + [n for t, n in order if t > cutoff]
-                first, *fallback = self._sketch_draws[names]
-                value.update(try_first=first, fallback_order=fallback,
-                             meaning='Make a serious attempt to build try_first. If it cannot carry the message or cannot '
-                                     'be built with the available assets, take the next option in fallback_order and write '
-                                     'one sentence in your notes explaining the switch.')
-            return self._reply(True, value, image)
-        if args.get('crops'):
-            path = (self.job / str(args['crops'])).resolve()
-            if not path.is_relative_to(self.job) or not path.is_file():
-                return self._reply(False, {'status': 'not_found', 'hint': 'crops takes a task-relative picture.'})
-            candidates, image = crops(path)
-            return self._reply(True, {'candidates': candidates, 'meaning': 'A bold crop can make the page: pick the one '
-                                      'that serves its focal point and open space, then pass its crop to edit_objects '
-                                      'with a box of the same aspect.'}, image)
-        if args.get('fresh_eyes'):
-            path = (self.job / str(args['fresh_eyes'])).resolve()
-            if not path.is_relative_to(self.job) or not path.is_file():
-                return self._reply(False, {'status': 'not_found', 'hint': 'fresh_eyes takes a task-relative rendered page.'})
-            return self._reply(True, {'meaning': 'In the blurred and stamp views, where does the eye land first? If you cannot '
-                                      'point to one place, the page has no focal point. In the mirror, what looks wrong now?'},
-                               fresh_eyes(path))
-        if args.get('sequence'):
-            paths = [(self.job / str(p)).resolve() for p in args['sequence']]
-            if any(not p.is_relative_to(self.job) or not p.is_file() for p in paths):
-                return self._reply(False, {'status': 'not_found', 'hint': 'sequence takes task-relative rendered page images.'})
-            return self._reply(True, {'pages': len(paths), 'meaning': 'Read it like a colour script: do the planned peaks '
-                                      'stand out, do working pages share a system, is there rest, or do all pages weigh '
-                                      'the same?'}, strip(paths))
         path = (self.job / str(args.get('file') or '')).resolve()
         if not path.is_relative_to(self.job) or not path.is_file():
             return self._reply(False, {'status': 'not_found', 'hint': 'Pass a task-relative image path you saved or picked.'})
@@ -779,9 +504,8 @@ class DesignStudy:
         reading['file'] = str(path.relative_to(self.job))
         reading['meaning'] = ('The numbers are rough aids (fractions from the top left; blue cells are quiet space; '
                               'value_masses are absolute, the mass study splits at this picture\'s own darkest, middle '
-                              'and lightest groups). The '
-                              'composition is yours to read in the mass study: eye path, big shapes, grouping, tension, '
-                              'emptiness. Borrow that structure, never the picture or its content.')
+                              'and lightest groups). Read the composition in the mass study: eye path, big shapes, '
+                              'grouping, tension, emptiness. Then call migrate before you apply it.')
         return self._reply(True, reading, sheet)
 
     @staticmethod

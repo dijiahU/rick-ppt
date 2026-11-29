@@ -369,3 +369,19 @@ def test_generic_palette_and_library_only_references(tmp_path):
     assert tool.outside_reference_missing(library) is True
     library['references'].append({'source': 'https://museum.example/work', 'kind': 'artwork', 'applications': [{'pages': ['c']}]})
     assert tool.outside_reference_missing(library) is False
+
+def test_applied_references_need_an_advisor_record(tmp_path):
+    plan = {'references': [{'source': 'references/a.jpg', 'kind': 'design_work', 'applications': [{'pages': ['x']}]},
+                           {'source': 'references/b.jpg', 'kind': 'design_work', 'applications': [{'pages': ['y']}]},
+                           {'source': 'references/c.jpg', 'kind': 'design_work', 'applications': []}]}
+    assert tool.unreviewed_references(plan, tmp_path) == (['references/a.jpg', 'references/b.jpg'], [])
+    folder = tmp_path / 'design-study'; folder.mkdir()
+    (folder / 'migrate.json').write_text(json.dumps({
+        'references/a.jpg': {'status': 'reviewed', 'principle': 'no separate text surface'},
+        'references/b.jpg': {'status': 'self_work'}}))
+    assert tool.unreviewed_references(plan, tmp_path) == ([], ['references/b.jpg'])
+    (folder / 'migrate.json').write_text(json.dumps({'references/a.jpg': {'status': 'reviewed'},
+                                                     'references/b.jpg': {'status': 'partial'}}))
+    missing, fallback = tool.unreviewed_references(plan, tmp_path)
+    assert missing == [] and fallback == ['references/b.jpg']
+    assert tool.unreviewed_references({'references': []}, tmp_path) == ([], [])

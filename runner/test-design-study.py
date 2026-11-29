@@ -1,7 +1,9 @@
 import base64, io, json, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_vision
 import design_study
 
 
@@ -107,136 +109,12 @@ class DesignStudyTest(unittest.TestCase):
         sheet = Image.open(io.BytesIO(base64.b64decode(reply['contentItems'][1]['imageUrl'].split(',', 1)[1])))
         self.assertLessEqual(sheet.height, 700)  # a scroll or long poster stays a readable sheet
 
-    def test_sequence_shows_the_deck_as_a_strip(self):
-        for n in (1, 2):
-            Image.new('RGB', (1333, 750), (255, 255, 255) if n == 1 else (20, 20, 20)).save(self.job / f'p{n}.png')
-        reply = self.tool.handle({'arguments': {'sequence': ['p1.png', 'p2.png']}})
-        self.assertTrue(reply['success'])
-        self.assertEqual(json.loads(reply['contentItems'][0]['text'])['pages'], 2)
-
-    def test_sketch_and_fresh_eyes(self):
-        reply = self.tool.handle({'arguments': {'sketch': [
-            {'name': 'big number left', 'blocks': [[0.6, 0.5, 7, 1.2, 'dark', 'title'], [0.6, 2.5, 5, 3, 'accent', '+23']]},
-            {'name': 'statement', 'ground': 'dark', 'blocks': [[1, 3, 11, 1.5, 'light']]}]}})
-        self.assertTrue(reply['success'])
-        value = json.loads(reply['contentItems'][0]['text'])
-        self.assertEqual(value['sketches'], 2)
-        self.assertNotIn('try_first', value); self.assertNotIn('fallback_order', value)
-        self.assertFalse(self.tool.handle({'arguments': {'sketch': [{'name': 'x'}]}})['success'])
-        reply = self.tool.handle({'arguments': {'fresh_eyes': 'references/r.png'}})
-        self.assertTrue(reply['success']); self.assertEqual(reply['contentItems'][1]['type'], 'inputImage')
-
-    def test_crop_candidates_follow_the_focus(self):
-        reply = self.tool.handle({'arguments': {'crops': 'references/r.png'}})
-        self.assertTrue(reply['success'])
-        candidates = json.loads(reply['contentItems'][0]['text'])['candidates']
-        self.assertEqual(candidates[0]['crop'], [0, 0, 0, 0])
-        tight = candidates[1]['crop']  # the busy subject is on the right, so the left side is trimmed more
-        self.assertGreater(tight[0], tight[2])
-
-    def test_three_options_must_be_anchored_and_rated(self):
-        plain = [{'name': n, 'blocks': [[1, 1, 5, 1, 'dark']]} for n in 'ABC']
-        reply = self.tool.handle({'arguments': {'sketch': plain}})
-        self.assertFalse(reply['success']); self.assertIn('anchor', reply['contentItems'][0]['text'])
-        good = [{'name': 'A', 'anchor': 'references/r.png', 'typicality': .3, 'blocks': [[8, 1, 4, 5, 'dark']]},
-                {'name': 'B', 'concept': '+23 is the one figure going against the trend', 'typicality': .1, 'blocks': [[1, 2, 6, 3, 'accent']]},
-                {'name': 'C', 'concept': 'title bar over cards', 'typicality': .8, 'blocks': [[1, 1, 11, 1, 'dark']]}]
-        reply = self.tool.handle({'arguments': {'sketch': good}})
-        self.assertTrue(reply['success'])
-        value = json.loads(reply['contentItems'][0]['text'])
-        self.assertEqual(value['by_typicality'], ['B', 'A', 'C'])
-        for instruction in ('build try_first', 'available assets', 'fallback_order', 'your notes'):
-            self.assertIn(instruction, value['meaning'])
-
-    def sketch_options(self, scores=(.9, .4, .1, .4, .2, .7, .4, .8, .1)):
-        options = [{'name': n, 'concept': 'a single focal point', 'typicality': t, 'blocks': [[1, 1, 5, 1, 'dark']]}
-                   for n, t in zip('ABCDEFGHI', scores)]
-        options[0]['anchor'] = 'references/r.png'
-        return options
-
-    def sketch_result(self, options, tool=None):
-        reply = (tool or self.tool).handle({'arguments': {'sketch': options}})
-        self.assertTrue(reply['success'], reply['contentItems'][0]['text'])
-        return json.loads(reply['contentItems'][0]['text'])
-
-    def test_sketch_draw_replays_with_the_same_names(self):
-        options = self.sketch_options()
-        first = self.sketch_result(options)
-        self.assertEqual(self.sketch_result(options[::-1], design_study.DesignStudy({}, self.job)), first)
-        rescored = [{**item, 'typicality': 1} if item['name'] == first['try_first'] else item for item in options]
-        replay = self.sketch_result(rescored)
-        self.assertEqual(replay['try_first'], first['try_first'])
-        self.assertEqual(replay['fallback_order'], first['fallback_order'])
-        self.assertEqual(replay['by_typicality'][-1], first['try_first'])
-
-    def test_sketch_draw_varies_across_task_directories(self):
-        options = self.sketch_options()
-        picks = set()
-        for n in range(8):
-            job = self.job / f'job-{n}'
-            (job / 'references').mkdir(parents=True)
-            (job / 'references/r.png').write_bytes((self.job / 'references/r.png').read_bytes())
-            picks.add(self.sketch_result(options, design_study.DesignStudy({}, job))['try_first'])
-        self.assertGreater(len(picks), 1)
-
-    def test_sketch_draw_and_fallback_follow_the_median_cutoff(self):
-        cases = [((.9, .4, .1, .3, .2, .7, .6, .8), 'BCDE', 'GFHA'),
-                 ((.9, .4, .1, .4, .2, .7, .4, .8, .1), 'BCDEGI', 'FHA')]
-        for scores, candidates, tail in cases:
-            with self.subTest(scores=scores):
-                options = self.sketch_options(scores)
-                value = self.sketch_result(options)
-                first, fallback = value['try_first'], value['fallback_order']
-                self.assertIn(first, candidates)
-                self.assertCountEqual(fallback, [item['name'] for item in options if item['name'] != first])
-                self.assertCountEqual(fallback[:len(candidates) - 1], [n for n in candidates if n != first])
-                self.assertEqual(fallback[len(candidates) - 1:], list(tail))
-
-    def test_sketch_draw_requires_unique_non_empty_names(self):
-        for name in (None, ' ', 7, 'B'):
-            with self.subTest(name=name):
-                options = self.sketch_options()
-                options[0]['name'] = name
-                reply = self.tool.handle({'arguments': {'sketch': options}})
-                self.assertFalse(reply['success'])
-                self.assertIn('unique non-empty name', reply['contentItems'][0]['text'])
-
     def test_rejects_paths_outside_the_task(self):
         reply = self.tool.handle({'arguments': {'file': '../../etc/hosts'}})
         self.assertFalse(reply['success'])
 
-    def audience_first_tool(self):
-        plugin = self.job / 'plugin'
-        guide = plugin / 'skills/pptx/references/art-direction.md'
-        guide.parent.mkdir(parents=True)
-        guide.write_text('<!-- audience-first-reference/v1 -->')
-        return design_study.DesignStudy({'plugin': str(plugin)}, self.job)
-
-    def test_audience_fit_beats_novelty_and_allows_direct_layout(self):
-        tool = self.audience_first_tool()
-        items = self.sketch_options((.9, .1, .2))
-        items[0].pop('anchor')
-        items[1]['anchor'] = 'references/r.png'
-        for item, fit, evidence in zip(items, [5, 2, 3],
-                                       ['common scale', 'equal columns hide differences', 'read values individually']):
-            item.update(task_fit=fit, fit_evidence=evidence)
-        reply = tool.handle({'arguments': {'sketch': items, 'audience_task': 'Compare the step durations'}})
-        self.assertTrue(reply['success'])
-        value = json.loads(reply['contentItems'][0]['text'])
-        self.assertEqual(value['best_fit'], ['A'])
-        self.assertEqual([x['name'] for x in value['by_task_fit']], ['A', 'C', 'B'])
-        self.assertNotIn('try_first', value)
-
-    def test_audience_first_sketches_are_viewable_before_scoring(self):
-        tool = self.audience_first_tool()
-        items = [{'name': n, 'blocks': [[1, 1, 5, 1, 'dark']]} for n in 'AB']
-        value = self.sketch_result(items, tool)
-        self.assertEqual(value['sketches'], 2)
-        self.assertNotIn('best_fit', value)
-        self.assertNotIn('try_first', value)
-
     def test_asset_check_displays_the_actual_crop_at_the_intended_width(self):
-        tool = self.audience_first_tool()
+        tool = self.tool
         request = {'file': 'references/r.png', 'detail': 'the thin dark lines', 'crop': [.5, 0, 0, 0], 'width': 320}
         reply = tool.handle({'arguments': {'asset_check': request}})
         self.assertTrue(reply['success'])

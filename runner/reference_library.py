@@ -39,7 +39,7 @@ SYNONYMS = {
     '流程': 'process steps', '三步': 'process steps', '时间线': 'timeline', '时间轴': 'timeline', '里程碑': 'timeline',
     '引语': 'quote', '人物': 'team quote', '前后': 'comparison', '对比': 'comparison', '图文': 'image',
     '叠压': 'image', '满版': 'image cover', '章节': 'section', '结尾': 'closing', '收尾': 'closing',
-    # Style and treatment words (2026-11-24): used by mode=style/idea and as low-weight hints elsewhere.
+    # Style and treatment words (2026-11-24): the second channel of every inspire search.
     '雾化': '雾 褪色 渐变', '褪色': '褪色 雾 低对比', '留白': '负空间 空白', '负空间': '留白 空白 极简',
     '对角线': '对角线 斜线', '斜线': '对角线', '单色': '单色 明度', '明度': '单色 层次 深浅',
     '高对比': '高对比 硬光 黑白', '低对比': '低饱和 柔光 灰', '质感': '纹理 材质 纸 布 石',
@@ -69,7 +69,6 @@ STYLE_DEFAULTS = {
     'motif': ('一条路径', '重复', '孤点', '纹理', '框', '层叠', '网格', '空白'),
     'borrow_kind': ('structure', 'visual_grammar', 'treatment', 'motif', 'mood', 'idea'),
 }
-SEARCH_MODES = ('any', 'structure', 'style', 'idea')
 ROOT = Path.home() / '.rick-ppt' / 'reference-library'
 CJK = re.compile(r'[\u3400-\u9fff]+')
 CRAFT_MOVES = ('1', '2', '3', '4', '5', '6')
@@ -126,17 +125,13 @@ class ReferenceLibrary:
             '(action=template): it is faster than starting blank, and its masters, type and base pages can carry a deck even '
             'when its colours or pictures need replacing; pages from other templates can lend layouts, devices and type systems. '
             "Use the deck's own content and the palette the direction needs; never keep sample text or stock photos. "
-            'action=inspire is the inspiration mode for one page: say what the page needs to do, not its topic. '
-            'mode=any (the default; keep it unless only a pure layout question is left) returns layout matches '
-            'together with treatment and idea matches. mode=structure describes only the page\'s structural job '
-            '(e.g. "一个关键数字加两条说明", "三步流程", "人物照片加引语", "封面 品牌主视觉 大图") and returns well-rated pages '
-            '(3-rated only when they match closely) from any genre, one per template, each with what is worth borrowing '
-            'and its match share; a note says when the library has little for the job. '
-            'mode=style finds pages worth borrowing for treatment or atmosphere even when their structure does not fit '
-            '(雾化边缘, 单色明度, 对角线分区, 安静克制, 纸张纹理); mode=idea finds pages whose organizing idea transfers to '
-            'unrelated content (一条路径成为唯一清晰的东西; 秩序里的孤点); mode=any mixes both. Style/idea results name '
-            "borrow_kind and borrowable moves; a page can be useful without lending its layout. Pick one and study its "
-            "composition (pptx_study_reference) before sketching any page. "
+            'action=inspire is the inspiration mode for one page: say what the page needs to do, not its topic '
+            '(e.g. "一个关键数字加两条说明", "三步流程", "封面 品牌主视觉 大图"). It returns well-rated pages (3-rated only '
+            'when they match closely) from any genre, one per template, mixing layout fits with pages worth borrowing '
+            'for treatment or atmosphere even when their structure does not fit (雾化边缘, 单色明度, 对角线分区, '
+            '安静克制, 纸张纹理) and pages whose organizing idea transfers to unrelated content (一条路径成为唯一清晰的 '
+            '东西; 秩序里的孤点). Each result names what is worth borrowing and its match share; a page can be useful '
+            'without lending its layout. Pick one, read it (pptx_study_reference), and take its decision (borrowing.md). '
             'action=craft shows before/after pairs for quiet pages: a weak page GPT actually made (修改前) beside the same content redone (修改后) '
             'with one move: 第二个面、字即是图、反复标记、强网格、精确字重、现实锚定物 (6: concrete example data and a real-world object\'s form, first for text-only pages); pass move for one board at full size. '
             'Open it before designing or editing any simple or text-only page; '
@@ -153,9 +148,6 @@ class ReferenceLibrary:
                 'action': {'type': 'string', 'enum': ['inspire', 'templates', 'search', 'deck', 'browse', 'pick', 'template', 'craft']},
                 'move': {'type': 'string', 'enum': list(CRAFT_MOVES), 'description': 'For action=craft, omit for all five examples or select one by number.'},
                 'query': {'type': 'string', 'maxLength': 200},
-                'mode': {'type': 'string', 'enum': list(SEARCH_MODES),
-                         'description': 'For action=inspire: any (default, recommended), structure (layout job only), '
-                                        'style (treatment, palette, mood), or idea (organizing idea that transfers).'},
                 'page_type': {'type': 'string', 'enum': list(PAGE_TYPES)},
                 'category': {'type': 'string', 'maxLength': 40},
                 'deck': {'type': 'string', 'maxLength': 120},
@@ -500,7 +492,6 @@ class ReferenceLibrary:
         texts = {item['id']: tokens(' '.join(str(item.get(k) or '') for k in TEXT_KEYS)) for _, item in items}
         style_texts = {item['id']: tokens(' '.join(str(item.get(k) or '') for k in STYLE_KEYS)) for _, item in items}
         has_style = any(style_texts.values())
-        mode = args.get('mode') or 'any'
 
         def coverage_map(source):
             # Fragments the library never uses (越页, 的地) cannot be matched, so they do not count against a page.
@@ -513,12 +504,8 @@ class ReferenceLibrary:
         style = coverage_map(style_texts) if has_style else {}
 
         def score_of(s, t):
-            return {'structure': s, 'style': t, 'idea': 0.25 * s + 0.75 * t,
-                    'any': 0.65 * s + 0.35 * t}[mode]
-
-        if mode in ('style', 'idea') and not has_style:
-            return self.reply(False, {'status': 'no_style_tags',
-                                      'hint': 'This library has no style/idea tags yet; use mode=structure for now.'})
+            # Layout fit first; treatment and idea carry the rest (2026-11-29: one behavior, no mode switch).
+            return 0.65 * s + 0.35 * t
 
         # Pages rated 3 compete too, with a penalty, so a rare exact match (a map) beats a vague 4-rated one
         # (2026-11-21: a map query returned only big-title pages because every map page is rated 3).
@@ -530,17 +517,8 @@ class ReferenceLibrary:
             if quality < floor:
                 continue
             s, t = structure.get(item['id'], 0), style.get(item['id'], 0)
-            if mode == 'structure' or not has_style:
+            if not has_style:
                 if quality < 4 and s < 0.3:
-                    continue
-            elif mode == 'style':
-                # A page with no style match at all is not a style reference, however well rated.
-                if t <= 0 or (quality < 4 and t < 0.2):
-                    continue
-            elif mode == 'idea':
-                if t <= 0 and s <= 0:
-                    continue
-                if quality < 4 and max(t, 0.5 * s) < 0.2:
                     continue
             elif quality < 4 and max(s, t) < 0.25:
                 continue
@@ -556,9 +534,9 @@ class ReferenceLibrary:
                 break
         # Structure match weak: add pages matched by treatment, mood or idea, so a page that does
         # not share the layout can still be borrowed from (2026-11-24: three test decks never
-        # tried mode=style on their own, so the tool falls back instead of waiting to be asked).
+        # never searched by treatment on their own, so the tool falls back instead of waiting to be asked).
         supplemented = 0
-        if mode in ('structure', 'any') and has_style and words:
+        if has_style and words:
             if max((s for _, _, s, _ in chosen), default=0) < 0.3:
                 extras = sorted(((style.get(item['id'], 0), name, item) for name, item in items
                                  if (item.get('quality') or 3) >= 3 and style.get(item['id'], 0) >= 0.15),
@@ -581,7 +559,7 @@ class ReferenceLibrary:
                     'named move or relationship that truly applies, otherwise design from the content.')
         if not chosen:
             return self.reply(False, {'status': 'no_results', 'hint': 'Describe what the page must do (大数字, 图文叠压, '
-                                     '三步流程, 雾化边缘, 对角线分区) rather than the topic; try another mode.'})
+                                     '三步流程, 雾化边缘, 对角线分区) rather than the topic.'})
         # Three per row at 480 px (was four at 360): a composition is judged from these
         # thumbnails, and the sheet stays within the width the model sees unscaled.
         cols = 3
@@ -606,7 +584,7 @@ class ReferenceLibrary:
                 if it.get(key):
                     row[key] = it[key]
             pages.append({k: v for k, v in row.items() if v is not None or k in ('template', 'slide')})
-        return self.reply(True, {'status': 'results', 'mode': mode, 'pages': pages,
+        return self.reply(True, {'status': 'results', 'pages': pages,
             **({'note': note} if note else {}),
             'meaning': ('Choose by the visual job. A page may contribute composition, emphasis, crop, colour relationships, '
                         'a treatment, or the idea it embodies. Name what you borrow (borrow_kind) and where it applies; '

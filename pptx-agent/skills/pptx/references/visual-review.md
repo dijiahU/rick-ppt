@@ -104,19 +104,16 @@ native behavior. Do not request a redesign.
    entering with their objects, persistent context, readable final view. A wholly
    static new deck or title-only animation is a required finding. Static previews are
    not PowerPoint playback; say so.
-8. **References.** If design-references.json is supplied, compare each reference image with
-   the page it is applied to, side by side, and judge the borrowing, not merely whether the
-   palette matches. Three verdicts:
-   - **transferred** — the reference's distinctive decision is recognisable on the page in a
-     form this content needed; the page does not look like the source.
-   - **copied** — the page reproduces the source's arrangement, subject or palette where the
-     content did not call for it; a reader would recognise the template it came from.
-   - **generic** — what the page took is a relation that fits any page ("text beside a
-     picture", "a large number with a note"), so nothing of the source's decision reached the
-     page. `borrowed` describing its own work as a generic relation is a required finding:
-     name the decision the source actually makes and a page region where it could land.
-   Also check the record's honesty: a work claimed as applied whose relation cannot be
-   pointed to on the page is a required finding.
+8. **References.** If design-references.json is supplied, open each reference image and compare it with
+   the page it is applied to. Judge the borrowing, not the palette:
+   - **transferred** — the reference's distinctive decision is recognisable on the page in a form this
+     content needed; the page does not look like the source.
+   - **copied** — the page reproduces the source's arrangement, subject or palette where the content did
+     not call for it.
+   - **generic** — what the page took would fit any page ("text beside a picture", "a large number with
+     a note"), so none of the source's decision reached it. Report this as a required finding and name
+     the decision the source actually makes and a page region where it could land.
+   A work claimed as applied whose relation cannot be pointed to in the render is also required.
 
 ## Writing findings
 

@@ -94,14 +94,11 @@ Ordinary pages need items 1, 2 and 5, the device they use from the quiet system,
 anchor, form and average, and the reference they looked at (a library page id or
 craft-N) with `borrow_kind` and a named borrowed decision.
 
-**Every page is also a poster.** Read [poster thinking](poster-thinking.md) before
-designing a page, and at least for the cover, key, section and closing pages work out
-the page's one move and put it in the page task's `poster_move`: the single decision a
-viewer could name (a full-bleed picture meeting a shaped seam, a photograph turned into
-an ink plate, one word at half-page height). The deck stays a deck — order, rhythm and
-one visual grammar — while each page is designed by a poster designer rather than
-filled by a layout. A picture placed in a white field beside a text box is placement;
-a picture that runs to the edges and meets the type along a shaped boundary is a page.
+**Every page is also a poster.** At least for the cover, key, section and closing pages,
+name the page's one move in `poster_move`: the single decision a viewer could point to (a
+full-bleed picture meeting a shaped seam, one word at half-page height). The deck stays a
+deck — order, rhythm, one visual grammar — while each page is designed rather than filled
+by a layout. See [borrowing](borrowing.md) for placed versus made.
 
 **Density follows the audience and the viewing mode.** A lesson, an explainer, an
 art or history introduction, a study report or a deck read on a laptop explains on the
@@ -275,15 +272,11 @@ within authorized scope.
    `motif` (a path, a repeat, an isolated dot, a frame, empty space), `mood` (quiet,
    theatrical, cold, warm) or `idea` (the organizing thought, which can transfer to
    unrelated content). Within the brief's reference scope:
-   - For the page's structural job use action=inspire `mode=structure` ("一个关键数字加
-     两条说明", "图文叠压 标题跨图") or action=search. Its best pages come from any genre,
-     so a fashion or exhibition page may hold the right composition for a report.
-   - When the structure does not fit but the page needs an atmosphere, a picture
-     treatment or a stronger hand, use `mode=style` ("雾化边缘", "单色明度", "对角线分区",
-     "安静克制", "纸张纹理"). A photograph, poster or painting may contribute one
-     treatment even though nothing on it matches this page.
-   - When the content needs an organizing idea, use `mode=idea` ("一条路径成为唯一清晰的
-     东西，其余退后", "秩序里的一个孤点"). The subject may be entirely different.
+   - action=inspire takes what the page must do ("一个关键数字加两条说明", "图文叠压 标题跨图",
+     "雾化边缘", "对角线分区", "秩序里的一个孤点") and returns both layout fits and pages worth
+     borrowing for treatment or idea. Its best pages come from any genre, so a fashion or
+     exhibition page may hold the right composition for a report, and a photograph or painting
+     may contribute one treatment even though nothing on it matches this page.
    - For a quiet or text-only page, and whenever you revise a plain page, also open
      action=craft (second surface, type as image, recurring mark, strong grid, exact
      weights) and choose the move to use. Each board pairs a weak page GPT actually made
@@ -328,9 +321,7 @@ within authorized scope.
    feeling: an exhibition identity, poster, book or magazine spread, photo essay, film
    still, painting, a shop's or brand's real printed matter (web search, Pinterest,
    image_query, museum and design sites). A user's attached example counts as one
-   reference, not as the search. Use `mode=any` (the default) for library searches so
-   treatment and idea matches come back with layout matches; ask for `mode=structure`
-   only when a pure layout question remains.
+   reference, not as the search.
    Consider distinct solutions where
    useful: one work may organize comparable information and another show an
    object, action or detail. Use an actual inspected feature for each role.
@@ -338,16 +329,12 @@ within authorized scope.
    at reading size. A direct composition, one partial borrowing or a whole-page
    treatment can each suffice. Register each applied work, creator, source and
    concrete adaptation once.
-3. **Sketch.** For a key page, draw three options at near, middle and far borrowing
-   distance (borrowing.md), each naming the principle and the roles it assigns, as
-   simple blocks with the same audience task and facts. Pass `audience_task`, per-option
-   `task_fit`, `fit_evidence` and `distance`. Rule out any option that is not readable at
-   the viewing distance; among the readable ones prefer the least typical, not the
-   safest — a page that a generic deck would also produce has not used the borrowing.
-   If all three are typical, the distances were too close: redraw. An initial sketch
-   without scores is fine. Check that the chosen expression can be
-   achieved with actual available assets. Ordinary pages can reuse a working
-   relationship and graphic voice.
+3. **Distance.** Ask the advisor (`migrate`) for the decision, the principle and
+   near / middle / far versions of this page, then take one. Rule out anything that is
+   not readable at the viewing distance; among the readable versions prefer the farthest
+   one, not the safest — a page a generic deck would also produce has not used the
+   borrowing. Check the chosen version can be built with actual available assets.
+   Ordinary pages can reuse a working relationship and graphic voice.
 4. **Build.** Decide each element's size, position, crop and colour. Size follows
    the takeaway. Label hypotheses and keep supporting details secondary. Hold the craft in every register: decisive scale contrast, one alignment
    grid, labels attached to what they name, qualifiers and units kept, careful
@@ -413,6 +400,6 @@ whole picture; a longer message goes into the subtitle, not the title). Render t
 page and compare it with the previous version; if the page lost its hero or picture,
 restore them. For weak structure, choose a better-fitting source page for a template base
 page. For a plain or thin page, open action=craft and add the missing
-second surface, display type, mark or finishing details before anything else. For a newly composed page, return to step 2 and search, sketch and rebuild. Fix
+second surface, display type, mark or finishing details before anything else. For a newly composed page, return to step 2 and search, read and rebuild. Fix
 layout details locally. Note which suggestions you applied or kept and why. Never
 claim an unapplied change.

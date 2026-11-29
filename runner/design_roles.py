@@ -110,8 +110,8 @@ def style_context_instruction(cfg, stage):
         'author': ('Before page 1 follow art-direction.md "Deck direction" and write deck-style.json; use its @tokens for new designs. '
                    'For the cover, key pages and closing page fill the page design sheet and read worked-examples.md once; follow '
                    '"Every page" for search, '
-                   +('audience-first sketch comparison' if reference_transfer_enabled(cfg)
-                     else 'sketches (build the host\'s try_first)')+' and render checks. '),
+                   +('borrowing (migrate, then apply one distance)' if reference_transfer_enabled(cfg)
+                     else 'the reference reading')+' and render checks. '),
         'render': 'Does it match the chosen register and deck-style.json, look like a real example of this kind of deck, and stay coherent with earlier pages? ',
     }[stage]
 
@@ -206,8 +206,8 @@ def role_instruction(cfg,stage):
     return ('AUTHOR. You design and build the whole deck in page order and make later repairs. Use the planned page tasks as '
             'a starting point; improve a weak plan rather than executing it literally. Read art-direction.md once. '
             +style_context_instruction(cfg, 'author')+visual_presence_instruction(cfg, 'author')+
-            ('For an uncertain key page, compare a direct sketch and a reference-informed sketch on the same audience task. '
-             'Use audience_task and task_fit in pptx_study_reference after looking at the sketches. '
+            ('For a reference-informed key page, call pptx_study_reference migrate first: it returns the decision, the '
+             'principle and near / middle / far versions of your page. Apply one and record it. '
              'Before building around an essential photo or illustration, use asset_check or open the actual image at its intended '
              'crop and size; point to the detail the audience needs. If it is absent, change the view, asset or native explanation. '
              'Use the paired examples in art-direction.md to judge tradeoffs and the first render to verify them. '
@@ -227,7 +227,7 @@ def role_instruction(cfg,stage):
             'fill, delete, and poster properties rotate, vertical, tracking, leading, opacity, gradient scrim, picture shape, crop) '
             'instead of rebuilding a page for layout or text problems. When the critique or your own look says a key page is '
             'structurally weak (flat, empty, template-like, its main relationship not visible), search for a different structure '
-            '(pptx_reference_library action=inspire, a template page with that arrangement, a picture), sketch and rebuild that page once. '
+            '(pptx_reference_library action=inspire, a template page with that arrangement, a picture), read it and rebuild that page once. '
             'Search at the point of use: key pages get their own reference/template/picture search when you design them, and any page '
             'gets one when it needs a missing fact, picture or design idea. '
             'For a finished deck or repair use manifest save_candidate to export, check and declare the new file.\n')

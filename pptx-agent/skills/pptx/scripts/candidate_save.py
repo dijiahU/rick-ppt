@@ -416,6 +416,37 @@ def outside_reference_missing(plan):
     return not any(outside(r) for r in refs)
 
 
+RECEIPTS = 'design-study/migrate.json'
+
+
+def unreviewed_references(plan, root):
+    """Applied references with no advisor record (2026-11-29: migrate existed and was never called;
+    every recorded decision was a relation that would fit any page).
+
+    Returns (missing, fallback): references never sent to the advisor, and references whose
+    advisor record came back as the self-work fallback rather than a real reading."""
+    refs = [r for r in plan.get('references') or [] if isinstance(r, dict) and r.get('applications')]
+    if not refs:
+        return [], []
+    path = scoped(root, RECEIPTS)
+    try:
+        rows = json.loads(read(root, RECEIPTS, 400000)) if path.exists() else {}
+    except (OSError, ValueError):
+        rows = {}
+    def key(value):
+        return os.path.normpath(str(value or '').replace('\\', '/')).lstrip('./')
+    seen = {key(k): v for k, v in rows.items() if isinstance(v, dict)}
+    missing, fallback = [], []
+    for ref in refs:
+        source = key(ref.get('source') or ref.get('evidence') or ref.get('id'))
+        row = seen.get(source)
+        if row is None:
+            missing.append(source)
+        elif row.get('status') != 'reviewed':
+            fallback.append(source)
+    return missing, fallback
+
+
 def research_searches(plan):
     """Whether the plan says research was allowed to look outside the supplied material.
     Only then can an outside reference be required (2026-11-27)."""
@@ -526,6 +557,14 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                              'page, painting, photograph, film still, printed matter), inspect it, register it in '
                              'decision-plan.json with the decision you borrow, apply it where this content needs it, '
                              'then save again. For a supplied-only brief, set task.research to supplied_only.')
+        missing, self_worked = unreviewed_references(plan, root) if new_deck and has_plan else ([], [])
+        if missing:
+            raise ValueError('These applied references were never read by the borrowing advisor: '
+                             + ', '.join(missing) + '. Call pptx_study_reference with '
+                             'migrate={"file": "<that path>", "page_job": "<what the page must let the audience '
+                             'see>", "content": "<the page\'s actual facts>"}. It returns the decision (what an '
+                             'ordinary version of this page would not do), the principle, and near / middle / far '
+                             'versions of your page; apply one of them, then save again.')
         try:
             skeleton = skeleton_report(artifact) if new_deck else {'runs': [], 'same_opener': []}
         except (KeyError, ValueError, etree.XMLSyntaxError, zipfile.BadZipFile):
@@ -581,6 +620,10 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                 **({'palette_warning': {'colours': palette, 'meaning': (
                     '配色是"深海军蓝/深青 + 橙色/珊瑚色"，这是生成稿最常见的组合。如果主题本身有颜色（画作、产品、地方、材料），'
                     '从图片和主题里取色重定 deck-style.json；确实来自主题就保留，并在设计说明里写明来源。')}} if palette else {}),
+                **({'migrate_warning': {'references': self_worked, 'meaning': (
+                    '这些参考的借鉴顾问没有返回完整阅读（返回的是 self_work 兜底），所以页面上的一手很可能是自己想的，'
+                    '不是从参考里读出来的。审核会按"借到/照搬/平庸"判；有条件的话重跑一次 migrate。')}}
+                   if self_worked else {}),
                 **({'outside_reference_warning': {'meaning': (
                     '本套所有借鉴都来自模板库或用户附图。模板库是商业 PPT 模板，适合借结构，不适合作为工艺标准。'
                     '封面和关键页请自己再找至少一件库外的真实作品（展览视觉、海报、书刊版面、摄影、电影画面、品牌实物印刷品），'
