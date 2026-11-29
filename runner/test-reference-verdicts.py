@@ -77,5 +77,19 @@ class ReferenceVerdictSchemaTest(unittest.TestCase):
         self.assertIn('reference_verdicts', final['required'])
         self.assertIn('design_assessment', final['required'])
 
+
+    def test_the_host_accepts_the_verdicts_it_asked_for(self):
+        """The reviewer complied, then validate_report rejected the field as unknown: every job failed."""
+        report = {'summary': 'ok', 'pages_reviewed': [1], 'limitations': [], 'findings': [],
+                  'reference_verdicts': [{'reference_id': 'R1', 'verdict': 'generic',
+                                          'where': 'the title block', 'kept': 'the palette',
+                                          'lost': 'who carries the evidence'}]}
+        workflow.validate_report(report, 1)
+        bad = {**report, 'reference_verdicts': [{'reference_id': 'R1', 'verdict': 'nice'}]}
+        with self.assertRaises(ValueError):
+            workflow.validate_report(bad, 1)
+        with self.assertRaises(ValueError):
+            workflow.validate_report({**report, 'reference_verdicts': 'transferred'}, 1)
+
 if __name__ == '__main__':
     unittest.main()

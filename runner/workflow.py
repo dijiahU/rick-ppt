@@ -145,8 +145,17 @@ def validate_report(value,pages,*,require_design=False,completion=False,comparis
     if generated_look and not (require_design and completion):raise ValueError('Generated-look check requires substantive visual review')
     if reading_order and not (require_design and completion):raise ValueError('Reading-order check requires substantive visual review')
     if coverage and not craft:raise ValueError('Visual coverage requires substantive craft review')
-    extras={'design_assessment'}|({'design_comparison'} if comparison is not None else set())|({'presentation_findings'} if presentation else set())|({'carried_findings'} if prior_ids is not None else set())
+    extras={'design_assessment','reference_verdicts'}|({'design_comparison'} if comparison is not None else set())|({'presentation_findings'} if presentation else set())|({'carried_findings'} if prior_ids is not None else set())
     if not isinstance(value,dict) or not set(REPORT_SCHEMA['required'])<=set(value) or set(value)-set(REPORT_SCHEMA['required'])-extras:raise ValueError('Invalid reviewer report')
+    if 'reference_verdicts' in value:
+        rows=value['reference_verdicts']
+        if not isinstance(rows,list) or not rows:raise ValueError('reference_verdicts must list each supplied reference')
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!={'reference_id','verdict','where','kept','lost'}
+                    or not isinstance(row['reference_id'],str) or not row['reference_id'].strip()
+                    or row['verdict'] not in ('transferred','partial','copied','generic')
+                    or any(not isinstance(row[k],str) for k in ('where','kept','lost'))):
+                raise ValueError('Each reference_verdicts row needs reference_id, verdict, where, kept, lost')
     if prior_ids is not None and 'carried_findings' not in value:raise ValueError('Refinement re-review must state carried_findings (an empty list when none)')
     if require_design and 'design_assessment' not in value:raise ValueError('Visual review must assess audience fit, actual sequence and reference transfer')
     if 'design_assessment' in value:
