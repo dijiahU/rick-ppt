@@ -85,6 +85,31 @@ def deployment_font_instruction(platform=None):
             'Report actual font files, recipient availability and embedding accurately; static rendering does not verify PowerPoint/WPS playback. ')
 
 
+def reference_verdict_schema(schema, root):
+    """A review that was given references must judge the borrowing, as a required field.
+
+    2026-11-29: a checklist item asking for this produced zero verdicts in five rounds;
+    the same request as a required schema field produces one per reference."""
+    try:
+        supplied=(read_json(root,'design-references.json',4*1024*1024) or {}).get('references') or []
+    except (OSError,ValueError):
+        return schema
+    ids=[str(r.get('id')) for r in supplied if isinstance(r,dict) and r.get('id')]
+    if not ids:
+        return schema
+    schema=copy.deepcopy(schema)
+    schema['properties']['reference_verdicts']={'type':'array','minItems':len(ids),'items':{
+        'type':'object','additionalProperties':False,
+        'properties':{'reference_id':{'type':'string','enum':ids},
+                      'verdict':{'type':'string','enum':['transferred','partial','copied','generic']},
+                      'where':{'type':'string'},
+                      'kept':{'type':'string'},
+                      'lost':{'type':'string'}},
+        'required':['reference_id','verdict','where','kept','lost']}}
+    schema['required']=list(schema['required'])+['reference_verdicts']
+    return schema
+
+
 def read_json(root,name,limit=500000):
     return json.loads(read_scoped(root,Path(name),limit))
 
@@ -1025,25 +1050,7 @@ class Execution:
         attempt=ledger.begin(root)
         try:
             schema=LEGACY_VISUAL_REPORT_SCHEMA if require_design else REPORT_SCHEMA
-            if role=='visual' and require_design and (root/'design-references.json').is_file():
-                # A required field, not a checklist item: with references supplied, the pass
-                # cannot skip judging the borrowing (2026-11-29: it skipped all five).
-                try:
-                    supplied=json.loads(read_json(root,'design-references.json',4*1024*1024)).get('references') or []
-                except (OSError,ValueError):
-                    supplied=[]
-                if supplied:
-                    ids=[str(r.get('id')) for r in supplied if r.get('id')]
-                    schema=copy.deepcopy(schema)
-                    schema['properties']['reference_verdicts']={'type':'array','minItems':len(ids),'items':{
-                        'type':'object','additionalProperties':False,
-                        'properties':{'reference_id':{'type':'string','enum':ids},
-                                      'verdict':{'type':'string','enum':['transferred','partial','copied','generic']},
-                                      'where':{'type':'string'},
-                                      'kept':{'type':'string'},
-                                      'lost':{'type':'string'}},
-                        'required':['reference_id','verdict','where','kept','lost']}}
-                    schema['required']=list(schema['required'])+['reference_verdicts']
+            schema=reference_verdict_schema(schema,root) if role=='visual' and require_design else schema
             if completion:schema=completion_schema(VISUAL_REPORT_SCHEMA,comparison,craft=craft,coverage=coverage,generated_look=generated_look,reading_order=reading_order)
             if presentation:schema=presentation_schema(schema)
             if prior_ids is not None:schema=carried_schema(schema)
