@@ -67,6 +67,7 @@ def test_brief_projects_only_current_tasks_without_promoting_author_verdicts(tas
                'evidence': [{'source': 'references/data.txt', 'claim': 'Measured input; retain units.'}],
                'materials': [{'file': 'assets/not-yet-present.png', 'role': 'Unviewed candidate'}],
                'preserve': ['Measured units'], 'uncertainties': ['Image not obtained'],
+               'principle': 'One measured value at half-page height, the rest in a narrow column',
                'poster_move': 'One measured value enlarged to half the page height, the rest in a narrow column',
                'visual_opportunity': 'Trace the actual input to output; finish when the mapping is visible.',
                'readiness': 'PRIVATE AUTHOR PASS', 'design_direction': 'PRIVATE STYLE VERDICT'}
@@ -172,7 +173,8 @@ def test_only_explicit_current_page_reference_applications_are_projected(task):
     Image.new('RGB', (37, 19), 'gold').save(root/'reference.png')
     common = {'kind':'design_work', 'creator':'Fixture designer', 'source':'https://example.test/work',
               'inspection':'local_image', 'evidence':'reference.png',
-              'observed':'Unequal subject scale', 'borrowed':'Focus through scale'}
+              'observed':'Unequal subject scale', 'borrowed':'Focus through scale',
+              'principle':'One object at extreme scale carries the argument', 'distance':'near'}
     plan = {'version':4, 'pages':[], 'references':[
         {**common, 'id':'shared', 'title':'Shared work', 'applications':[
             {'pages':['mechanism', 'closing'], 'action':'Enlarge the actual relationship'}]},

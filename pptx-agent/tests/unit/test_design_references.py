@@ -20,6 +20,8 @@ def reference_task(tmp_path, deck):
                             'source': 'https://museum.example/study', 'inspection': 'hosted_visual',
                             'evidence': 'Inspected the work on the museum page.',
                             'observed': 'One strong focal object.', 'borrowed': 'Contrast in scale.',
+                            'principle': 'One object at extreme scale against a quiet field carries the argument.',
+                            'distance': 'middle',
                             'applications': [{'pages': ['opening', 'result'], 'action': 'Scale up the focal object.'}]}],
             'pages': [{'id': ident, 'behavior': 'static', 'assets': [{'route': 'none'}]} for ident in ids]}
     (tmp_path / 'decision-plan.json').write_text(json.dumps(plan))

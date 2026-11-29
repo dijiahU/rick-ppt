@@ -1025,6 +1025,25 @@ class Execution:
         attempt=ledger.begin(root)
         try:
             schema=LEGACY_VISUAL_REPORT_SCHEMA if require_design else REPORT_SCHEMA
+            if role=='visual' and require_design and (root/'design-references.json').is_file():
+                # A required field, not a checklist item: with references supplied, the pass
+                # cannot skip judging the borrowing (2026-11-29: it skipped all five).
+                try:
+                    supplied=json.loads(read_json(root,'design-references.json',4*1024*1024)).get('references') or []
+                except (OSError,ValueError):
+                    supplied=[]
+                if supplied:
+                    ids=[str(r.get('id')) for r in supplied if r.get('id')]
+                    schema=copy.deepcopy(schema)
+                    schema['properties']['reference_verdicts']={'type':'array','minItems':len(ids),'items':{
+                        'type':'object','additionalProperties':False,
+                        'properties':{'reference_id':{'type':'string','enum':ids},
+                                      'verdict':{'type':'string','enum':['transferred','partial','copied','generic']},
+                                      'where':{'type':'string'},
+                                      'kept':{'type':'string'},
+                                      'lost':{'type':'string'}},
+                        'required':['reference_id','verdict','where','kept','lost']}}
+                    schema['required']=list(schema['required'])+['reference_verdicts']
             if completion:schema=completion_schema(VISUAL_REPORT_SCHEMA,comparison,craft=craft,coverage=coverage,generated_look=generated_look,reading_order=reading_order)
             if presentation:schema=presentation_schema(schema)
             if prior_ids is not None:schema=carried_schema(schema)

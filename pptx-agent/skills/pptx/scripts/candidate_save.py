@@ -447,6 +447,43 @@ def unreviewed_references(plan, root):
     return missing, fallback
 
 
+def _flat(text):
+    """Whitespace and punctuation carry no meaning in a copied principle."""
+    return ''.join(ch for ch in str(text or '') if ch.isalnum() or '\u4e00' <= ch <= '\u9fff')
+
+
+def paraphrased_principles(plan, root):
+    """Applied references whose recorded principle is not the advisor's sentence (2026-11-29).
+
+    The record used to be a summary, and a summary strips exactly the differential: "the
+    container swallows the hero" became "a big illustration beside a title". The page then
+    implemented the summary. This check refuses that compression."""
+    refs = [r for r in plan.get('references') or [] if isinstance(r, dict) and r.get('applications')]
+    path = scoped(root, RECEIPTS)
+    if not refs or not path.exists():
+        return []
+    try:
+        rows = json.loads(read(root, RECEIPTS, 400000))
+    except (OSError, ValueError):
+        return []
+    def key(value):
+        return os.path.normpath(str(value or '').replace('\\', '/')).lstrip('./')
+    seen = {key(k): v for k, v in rows.items() if isinstance(v, dict)}
+    problems = []
+    for ref in refs:
+        source = key(ref.get('source') or ref.get('evidence') or ref.get('id'))
+        row = seen.get(source) or {}
+        truth = _flat(row.get('principle'))
+        said = _flat(ref.get('principle'))
+        if not truth:
+            continue
+        if not said:
+            problems.append(source + ' (no principle recorded)')
+        elif said not in truth and truth not in said:
+            problems.append(source + ' (recorded principle is a paraphrase)')
+    return problems
+
+
 def research_searches(plan):
     """Whether the plan says research was allowed to look outside the supplied material.
     Only then can an outside reference be required (2026-11-27)."""
@@ -558,6 +595,14 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                              'decision-plan.json with the decision you borrow, apply it where this content needs it, '
                              'then save again. For a supplied-only brief, set task.research to supplied_only.')
         missing, self_worked = unreviewed_references(plan, root) if new_deck and has_plan else ([], [])
+        paraphrased = paraphrased_principles(plan, root) if new_deck and has_plan else []
+        if paraphrased:
+            raise ValueError('These references record a paraphrase of the advisor principle: '
+                             + ', '.join(paraphrased) + '. Copy the advisor sentence from '
+                             'design-study/migrate.json into the reference\'s "principle" word for word, '
+                             'say which migration you used in "distance" (near/middle/far), and build the '
+                             'page from that sentence: a rewritten summary drops the relation the borrowing '
+                             'depends on, and the page follows the summary.')
         if missing:
             raise ValueError('These applied references were never read by the borrowing advisor: '
                              + ', '.join(missing) + '. Call pptx_study_reference with '

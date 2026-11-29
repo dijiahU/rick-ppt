@@ -37,7 +37,7 @@ else:
     from pptx_core.cli import inspect as inspect_page
 
 MAX_NOTES = 2 * 1024 * 1024
-HANDOFF_FIELDS = ('question', 'evidence', 'materials', 'preserve', 'uncertainties', 'visual_opportunity', 'poster_move')
+HANDOFF_FIELDS = ('question', 'evidence', 'materials', 'preserve', 'uncertainties', 'principle', 'visual_opportunity', 'poster_move')
 
 
 def scoped(root, value):

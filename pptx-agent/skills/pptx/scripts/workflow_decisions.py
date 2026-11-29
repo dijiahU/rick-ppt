@@ -126,7 +126,8 @@ def _references(plan, expected, root, catalog):
     if not isinstance(entries,list) or len(entries)>64:raise ValueError('Invalid design reference register')
     lookup={}
     for entry in entries:
-        _keys(entry, ('id','kind','title','creator','source','inspection','evidence','observed','borrowed','applications'), ('borrow_kind',))
+        _keys(entry, ('id','kind','title','creator','source','inspection','evidence','observed','borrowed','applications'),
+              ('borrow_kind','principle','distance'))
         ident=entry['id']
         if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',ident) or ident in lookup:
             raise ValueError('Missing, duplicate or unsafe reference ID')
@@ -155,6 +156,15 @@ def _references(plan, expected, root, catalog):
         if not isinstance(apps,list) or len(apps)>len(expected):raise ValueError('Invalid reference applications')
         if inspection=='unavailable' and (entry['borrowed'] is not None or apps):
             raise ValueError('Unavailable work cannot claim borrowed ideas or page applications')
+        if entry.get('distance') is not None:
+            _enum(entry['distance'],['near','middle','far'],'reference.distance')
+        if entry.get('principle') is not None:
+            _text(entry['principle'],'reference.principle',1600)
+        if apps and not entry.get('principle'):
+            raise ValueError('An applied reference must carry the advisor principle verbatim '
+                             '(pptx_study_reference migrate) and the distance used: near, middle or far')
+        if apps and entry.get('distance') is None:
+            raise ValueError('Say which migration you used: distance near, middle or far')
         if apps:
             if entry['kind'] in ('artwork','design_work') and inspection not in ('local_image','hosted_visual'):
                 raise ValueError('Inspect the actual work before claiming an artistic visual application')

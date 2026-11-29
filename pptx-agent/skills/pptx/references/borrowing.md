@@ -33,9 +33,14 @@ would describe any well-made page, you have not found the decision yet.
 
 3. **Choose one and apply it.** Prefer the farthest version that is still readable at the viewing
    distance. The near one is what you would have done anyway.
-4. **Name it on the page.** In `decision-plan.json` write `borrowed` as the decision you took and
-   `applications[].action` as where it lands (region, size, crop, colour), concrete enough that a
-   reviewer can point at it in the render. Add `poster_move` to the page task for the same reason.
+4. **Copy the advisor's sentence; do not rewrite it.** In `decision-plan.json` put the advisor's
+   `principle` into the reference's `principle` field **word for word**, and the chosen version in
+   `distance` (`near` / `middle` / `far`). `save_candidate` refuses a paraphrase, and the reason is
+   not bureaucracy: every round the principle was rewritten as a summary ("a big illustration
+   beside a title on a dark ground"), the page implemented the summary, and the relation — who
+   carries the evidence, what is inverted, what repeats — was gone. Put the same sentence in the
+   page task's `principle`, and use `applications[].action` for where it lands (region, size,
+   crop, colour). `borrowed` stays as your own one-line statement of the page's move.
 
 ## What the save will refuse
 
