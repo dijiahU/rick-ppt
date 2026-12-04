@@ -1,5 +1,5 @@
 import { database,json,workerIdentity } from '@/lib/server';
-import {deferToLocal,workerRow} from '@/lib/worker-routing';
+import {workerRow} from '@/lib/worker-routing';
 import { CLAIM_ACCOUNT_JOB } from '@/lib/queries';
 import {ensureModelAccounts} from '@/lib/model-accounts';
 import {taskScope,editInstruction} from '@/lib/task-mode';
@@ -10,6 +10,9 @@ export async function POST(request:Request) {
   if(!identity) return json({error:'Unauthorized'},401);
   const action=new URL(request.url).searchParams.get('action')??'claim';
   if(action!=='claim'&&action!=='heartbeat')return json({error:'Invalid worker action'},400);
+  if(identity!=='local'){
+    return json(action==='heartbeat'?{ok:true,ready:false}:{job:null,deferred:'server_worker_retired'});
+  }
   let body;
   try {const bytes=await boundedBody(request,2048);body=bytes.length?JSON.parse(new TextDecoder().decode(bytes)):{};}
   catch {return json({error:'Invalid worker capabilities'},400);}
@@ -22,11 +25,6 @@ export async function POST(request:Request) {
   // An idle or dependency-blocked process is still reachable. This operation
   // never leases/reaps jobs, changes quota or requires a task lease.
   if(action==='heartbeat')return json({ok:true,ready:capabilities.backends.length>0});
-  // Local-first: the server takes new work only while the local worker is offline.
-  if(identity==='server'){
-    const local=await db.prepare('SELECT heartbeat FROM worker WHERE id=?').bind(workerRow('local')).first<{heartbeat:number}>();
-    if(deferToLocal(identity,local?.heartbeat,now))return json({job:null,deferred:'local_worker_online'});
-  }
   // Fail stale tasks, never silently replay potentially executed user work.
   if(process.env.NODE_ENV!=='production'){
     // Local diagnostics: record what the stale-task sweep is about to fail and why.

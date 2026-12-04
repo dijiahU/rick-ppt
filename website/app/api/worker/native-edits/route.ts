@@ -1,6 +1,6 @@
 import {ensureProgressiveCanvas,liveHead} from '@/lib/progressive-canvas';
 import {finishProgressive} from '@/lib/progressive-native-finish';
-import {database,files,json,workerAuthorized} from '@/lib/server';
+import {database,files,json,workerIdentity} from '@/lib/server';
 import {boundedBody} from '@/lib/attachments';
 import {ensureNativeEdits,nativeKey,type NativeEditRow} from '@/lib/native-edit-storage';
 import {canvasKey,canvasSnapshot,ensureCanvas} from '@/lib/canvas-storage';
@@ -9,7 +9,11 @@ import {ensureConversation} from '@/lib/conversation';
 import type {NativePatch} from '@/lib/native-edits';
 const hash=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(b)))).map(n=>n.toString(16).padStart(2,'0')).join('');
 export async function POST(request:Request){
- if(!await workerAuthorized(request))return json({error:'Unauthorized'},401);await ensureNativeEdits();await ensureProgressiveCanvas();const db=database(),q=new URL(request.url).searchParams,action=q.get('action'),now=Date.now();
+ const identity=await workerIdentity(request);
+ if(!identity)return json({error:'Unauthorized'},401);
+ const q=new URL(request.url).searchParams,action=q.get('action');
+ if(action==='claim'&&identity!=='local')return json({edit:null,deferred:'server_worker_retired'});
+ await ensureNativeEdits();await ensureProgressiveCanvas();const db=database(),now=Date.now();
  if(action==='claim'){
   // Expired leases may be retried: deterministic mutations always start from frozen bytes.
   const lease=crypto.randomUUID();const edit=await db.prepare("UPDATE native_edits SET status='running',lease=?,updated_at=? WHERE id=(SELECT n.id FROM native_edits n JOIN jobs j ON j.id=n.job_id WHERE (n.status='queued' OR (n.status='running' AND n.updated_at<?)) AND ((j.status='complete' AND j.result_key=n.source_key AND COALESCE(json_extract(n.payload,'$.progressive'),0)=0) OR (j.status='running' AND j.lease=json_extract(n.payload,'$.producerLease'))) ORDER BY n.created_at LIMIT 1) RETURNING *").bind(lease,now,now-300000).first<NativeEditRow>();

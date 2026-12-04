@@ -92,6 +92,8 @@ jobs:
           node scripts/test-review-results.mjs
           node scripts/test-review-results-ui.mjs
           node scripts/test-task-controls-ui.mjs
+          node scripts/test-worker-routing.mjs
+          node scripts/test-execution-backend.mjs
           node scripts/test-case-gallery.mjs
           npx tsc --noEmit
       - name: Build the website without production credentials

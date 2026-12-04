@@ -23,13 +23,13 @@ const submit=load('app/api/jobs/route.ts').POST,claim=load('app/api/worker/route
 const base='https://local.test';
 function fields(backend='api',key=crypto.randomUUID()){return {title:'LOCAL backend fixture',brief:'Explain this local-only test example.',pages:5,style:'test',language:'en',requestKey:key,execution_backend:backend};}
 function request(body,origin=base){return new Request(base+'/api/jobs',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});}
-function claimRequest(body={},secret=token){return new Request(base+'/api/worker',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)});}
+function claimRequest(body={},secret=localToken){return new Request(base+'/api/worker',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)});}
 function taskRequest(id,body,path='resume'){return new Request(base+`/api/jobs/${id}/${path}`,{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify(body)});}
 const count=()=>db.prepare('SELECT COUNT(*) n FROM jobs WHERE user_id=?').get(user).n;
 
 // A dependency-blocked worker stays online without claiming queued work or
 // reaping stale work. Invalid/auth failures cannot write a heartbeat.
-function pulse(body={execution_backends:[]},secret=token,action='heartbeat'){
+function pulse(body={execution_backends:[]},secret=localToken,action='heartbeat'){
  return claim(new Request(base+'/api/worker?action='+action,{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)}));
 }
 assert.equal((await pulse({},'wrong')).status,401);
@@ -38,7 +38,7 @@ assert.equal(db.prepare('SELECT COUNT(*) n FROM worker').get().n,0);
 db.prepare("UPDATE jobs SET status='running',updated_at=1,lease='unchanged-lease' WHERE id='legacy'").run();
 const blocked=await pulse();assert.deepEqual(await blocked.json(),{ok:true,ready:false});
 assert.deepEqual({...db.prepare("SELECT status,updated_at,lease FROM jobs WHERE id='legacy'").get()},{status:'running',updated_at:1,lease:'unchanged-lease'});
-assert.equal(count(),0);assert.equal(db.prepare("SELECT execution_backends FROM worker WHERE id='primary'").get().execution_backends,'[]');
+assert.equal(count(),0);assert.equal(db.prepare("SELECT execution_backends FROM worker WHERE id='local'").get().execution_backends,'[]');
 db.prepare("UPDATE jobs SET status='queued',lease=NULL WHERE id='legacy'").run();
 assert.deepEqual(await (await pulse({execution_backends:['codex']})).json(),{ok:true,ready:true});
 assert.equal(db.prepare("SELECT status FROM jobs WHERE id='legacy'").get().status,'queued');
@@ -53,13 +53,13 @@ db.prepare('DELETE FROM jobs WHERE id=?').run(automaticId);
 admin=true;for(const backend of ['', 'unknown', true, {}, []])assert.equal((await submit(request(fields(backend)))).status,400);admin=false;
 // A live API-only worker can receive a new automatic admission. Public clients
 // cannot force Codex; an availability change cannot reroute an admitted retry.
-db.prepare('INSERT INTO worker(id,heartbeat,execution_backends) VALUES(?,?,?)').run('primary',Date.now(),JSON.stringify(['api']));
+db.prepare('INSERT INTO worker(id,heartbeat,execution_backends) VALUES(?,?,?)').run('local',Date.now(),JSON.stringify(['api']));
 const routedKey=crypto.randomUUID(),routed=await (await submit(request(fields('codex',routedKey)))).json();assert.equal(routed.execution_backend,'api');
-db.prepare('UPDATE worker SET execution_backends=? WHERE id=?').run(JSON.stringify(['api','codex']),'primary');
+db.prepare('UPDATE worker SET execution_backends=? WHERE id=?').run(JSON.stringify(['api','codex']),'local');
 assert.equal((await (await submit(request(fields('api',routedKey)))).json()).id,routed.id);
 assert.equal((await (await submit(request(fields('codex',routedKey)))).json()).execution_backend,'api');
 db.prepare('DELETE FROM jobs WHERE id=?').run(routed.id);
-db.prepare("UPDATE worker SET heartbeat=0 WHERE id='primary'").run();
+db.prepare("UPDATE worker SET heartbeat=0 WHERE id='local'").run();
 for(const value of [null,'api',['bad'],['api','api'],['api','codex','api'],{}])assert.equal((await claim(claimRequest({execution_backends:value}))).status,400);
 admin=true;const key=crypto.randomUUID();const responses=await Promise.all(Array.from({length:4},()=>submit(request(fields('api',key)))));const ids=await Promise.all(responses.map(r=>r.json()));assert.equal(new Set(ids.map(x=>x.id)).size,1);const apiId=ids[0].id;
 assert.equal(count(),1);assert.equal(db.prepare('SELECT execution_backend FROM jobs WHERE id=?').get(apiId).execution_backend,'api');
@@ -80,9 +80,9 @@ const apiJob=(await (await claim(claimRequest({execution_backends:['api','codex'
 assert.equal(apiJob.id,apiId);assert.equal(apiJob.execution_backend,'api');
 // Advertised heartbeat capabilities update public availability without provider data.
 const heartbeatBody=JSON.stringify({execution_backends:['codex']});const params={params:Promise.resolve({id:apiId})};
-assert.equal((await worker(new Request(base+`/api/worker/${apiId}?action=heartbeat`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Job-Lease':apiJob.lease},body:heartbeatBody}),params)).status,200);
+assert.equal((await worker(new Request(base+`/api/worker/${apiId}?action=heartbeat`,{method:'POST',headers:{Authorization:'Bearer '+localToken,'X-Job-Lease':apiJob.lease},body:heartbeatBody}),params)).status,200);
 state=await (await account()).json();assert.deepEqual(state.executionAvailability,{api:false,codex:true});assert.ok(!JSON.stringify(state).includes(token));
-db.prepare("UPDATE worker SET heartbeat=0 WHERE id='primary'").run();state=await (await account()).json();assert.equal(state.online,false);assert.deepEqual(state.executionAvailability,{api:false,codex:false});
+db.prepare("UPDATE worker SET heartbeat=0 WHERE id='local'").run();state=await (await account()).json();assert.equal(state.online,false);assert.deepEqual(state.executionAvailability,{api:false,codex:false});
 
 // Scope and route survive pause/resume/revision; restoration does not create a new admission.
 user='edit-owner';const form=new FormData();for(const [k,v] of Object.entries({...fields('api'),mode:'edit'}))form.set(k,String(v));form.append('files',new File([new Uint8Array([80,75,3,4,0,0,0,0])],'original.pptx'));
@@ -100,16 +100,36 @@ db.exec("UPDATE jobs SET status='complete'");user='fifo-owner';
 for(const [id,route,created] of [['z-api','api',1],['b-codex','codex',2],['a-codex','codex',2],['c-api','api',3]])db.prepare('INSERT INTO jobs(id,user_id,request_key,title,brief,pages,style,status,created_at,updated_at,execution_backend) VALUES(?,?,?,?,?,?,?, ?,?,?,?)').run(id,user,id,'Test','Local test',5,'test','queued',created,created,route);
 const take=async routes=>(await (await claim(claimRequest({execution_backends:routes}))).json()).job;
 assert.equal((await take(['codex'])).id,'a-codex');assert.equal((await take(['api'])).id,'z-api');assert.equal((await take(['codex'])).id,'b-codex');assert.equal((await take(['api','codex'])).id,'c-api');assert.equal(await take(['api','codex']),null);
-// Local-first: while the local worker (LOCAL_WORKER_TOKEN) is online the server defers new work.
-db.exec("UPDATE jobs SET status='complete'");db.prepare('INSERT INTO jobs(id,user_id,request_key,title,brief,pages,style,status,created_at,updated_at,execution_backend) VALUES(?,?,?,?,?,?,?, ?,?,?,?)').run('l-codex',user,'l-codex','Test','Local test',5,'test','queued',9,9,'codex');
-assert.equal((await claim(claimRequest({execution_backends:['codex']},'wrong-token-that-is-also-long-enough-123'))).status,401);
-assert.equal((await (await claim(new Request(base+'/api/worker?action=heartbeat',{method:'POST',headers:{Authorization:'Bearer '+localToken,'Content-Type':'application/json'},body:JSON.stringify({execution_backends:['codex']})}))).json()).ok,true);
-assert.equal(db.prepare("SELECT COUNT(*) AS n FROM worker WHERE id='local'").get().n,1);
-const deferred=await (await claim(claimRequest({execution_backends:['codex']}))).json();assert.deepEqual(deferred,{job:null,deferred:'local_worker_online'});
-db.prepare("UPDATE worker SET heartbeat=? WHERE id='local'").run(Date.now()-91000);
-assert.equal((await take(['codex'])).id,'l-codex','server claims once local is offline');
-db.prepare('INSERT INTO jobs(id,user_id,request_key,title,brief,pages,style,status,created_at,updated_at,execution_backend) VALUES(?,?,?,?,?,?,?, ?,?,?,?)').run('l2-codex',user,'l2-codex','Test','Local test',5,'test','queued',10,10,'codex');
-assert.equal((await (await claim(claimRequest({execution_backends:['codex']},localToken))).json()).job.id,'l2-codex','local claims directly');
+// The retired server cannot claim, reap stale jobs, or advertise capacity even if the Mac is offline.
+db.exec("UPDATE jobs SET status='complete'");
+db.prepare("UPDATE jobs SET status='queued',lease=NULL WHERE id='a-codex'").run();
+db.prepare("UPDATE jobs SET status='running',updated_at=1 WHERE id='b-codex'").run();
+db.prepare("INSERT INTO worker(id,heartbeat,execution_backends) VALUES('primary',?,?)").run(Date.now(),'["api"]');
+const serverClaim=async()=>assert.deepEqual(await (await claim(claimRequest({execution_backends:['codex']},token))).json(),
+ {job:null,deferred:'server_worker_retired'});
+await serverClaim();
+db.prepare("DELETE FROM worker WHERE id='local'").run();
+assert.deepEqual(await (await pulse({execution_backends:['api']},token)).json(),{ok:true,ready:false});
+await serverClaim();
+// A missing Mac binding must never turn the retired production credential into a claimant.
+const env=modules['cloudflare:workers'].env, previousMode=process.env.NODE_ENV;
+delete env.LOCAL_WORKER_TOKEN;
+try {
+  process.env.NODE_ENV='production';
+  await serverClaim();
+  process.env.NODE_ENV='development';
+  assert.equal(await modules['./server'].workerIdentity(claimRequest({},token)),'local');
+} finally {
+  env.LOCAL_WORKER_TOKEN=localToken;
+  if(previousMode===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousMode;
+}
+const offline=await (await account()).json();
+assert.equal(offline.online,false);
+assert.deepEqual(offline.executionAvailability,{api:false,codex:false});
+modules['./queue-state']=load('lib/queue-state.ts');
+assert.equal((await load('lib/queue.ts').queueHealth()).lastHeartbeat,null);
+assert.equal(db.prepare("SELECT status FROM jobs WHERE id='b-codex'").get().status,'running');
+assert.equal((await take(['codex'])).id,'a-codex');
 db.exec("DELETE FROM worker WHERE id='local'");
 db.exec("UPDATE jobs SET status='complete'");user='quota-owner';for(let i=0;i<10;i++)assert.equal((await submit(request(fields(i%2?'api':'codex')))).status,201);assert.equal((await submit(request(fields('api')))).status,429);assert.equal(count(),10);
 const {backendChoiceUnavailable,executionAvailability,workerCapabilities,automaticExecutionBackend}=modules['@/lib/execution-backend'];

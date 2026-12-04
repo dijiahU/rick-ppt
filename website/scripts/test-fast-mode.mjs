@@ -59,7 +59,7 @@ function loader(modules){
  // D1 batches are transactional and return each statement's RETURNING rows.
  const binding={prepare:statement,async batch(items){db.exec('BEGIN');try{const out=[];for(const s of items)out.push(await s.all());db.exec('COMMIT');return out;}catch(error){db.exec('ROLLBACK');throw error;}}};
  const token='local-synthetic-worker-token-over-32-characters';
- const modules={'./slide-limits.mjs':limits,'@/lib/slide-limits.mjs':limits,'cloudflare:workers':{env:{DB:binding,WORKER_TOKEN:token,FILES:{async put(){},async delete(){},async head(){return null;}}}},'@/app/chatgpt-auth':{getChatGPTUser:async()=>user?{userId:user}:null},'@/lib/admin':{isAdmin:async()=>false}};
+ const modules={'./slide-limits.mjs':limits,'@/lib/slide-limits.mjs':limits,'cloudflare:workers':{env:{DB:binding,LOCAL_WORKER_TOKEN:token,FILES:{async put(){},async delete(){},async head(){return null;}}}},'@/app/chatgpt-auth':{getChatGPTUser:async()=>user?{userId:user}:null},'@/lib/admin':{isAdmin:async()=>false}};
  const load=loader(modules);
  for(const name of ['execution-backend','worker-routing','server','model-providers','model-accounts','i18n','execution-backend-i18n','attachments','queries','task-mode','task-mode-i18n','page-count-i18n','upload-i18n','staged-uploads']){modules['@/lib/'+name]=load('lib/'+name+'.ts');modules['./'+name]=modules['@/lib/'+name];}
  const submit=load('app/api/jobs/route.ts').POST,claim=load('app/api/worker/route.ts').POST;

@@ -32,8 +32,9 @@ Do not run this test against production. Migrations are bundled for Sites deploy
 
 ## Execution bridge
 
-WORKER_TOKEN must be a Sites runtime secret, never a browser variable. A separate local bridge
-polls /api/worker, executes up to three isolated jobs, renews their leases, then uploads validated PPTX files or reports failure.
+The Mac bridge authenticates with the Sites secret `LOCAL_WORKER_TOKEN` and claims new presentations and native edits.
+The retired AutoDL worker can finish existing leases with `WORKER_TOKEN`. Its heartbeat does not count toward availability.
+The Mac bridge polls /api/worker, renews its leases, then uploads validated PPTX files or reports failure.
 Three-minute stale jobs fail rather than replay automatically. The bridge enforces bounded execution.
 Website remains available when the bridge is offline; queued jobs wait.
 The local runner source and credential are not part of this public site repository.
@@ -49,7 +50,7 @@ default. An idempotency key cannot be reused to switch methods.
 Workers advertise `execution_backends: ["api", "codex"]` (or the subset actually
 available) in their claim request and may refresh it with job heartbeats. Only
 eligible jobs are claimed in FIFO order, using the existing ID tie-break and
-global three-slot limit. Workers without this capability field may claim only
+global five-slot limit. Workers without this capability field may claim only
 legacy null rows. The account API exposes boolean `executionAvailability`,
 never provider credentials or configuration. An online unavailable method is
 used for automatic routing; administrators can still submit explicitly pinned queued requests.
