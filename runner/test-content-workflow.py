@@ -163,7 +163,7 @@ class RecoveryPreviewTests(unittest.TestCase):
             page=self.frozen/f'page-{number}.png';page.write_bytes(png);self.pages.append(str(page))
         self.sent=[]
         self.reporter=Reporter(self.cfg,self.task,self.job,lambda *args:self.sent.append(args),explicit_previews=True)
-        self.run=SimpleNamespace(conversation=None,journal=self.journal,job=self.job,author_thread=None,
+        self.run=SimpleNamespace(cfg=self.cfg,conversation=None,journal=self.journal,job=self.job,author_thread=None,
             phase=Mock(side_effect=AssertionError('Completed author must not run again')),
             reusable=Mock(side_effect=AssertionError('Completed author bypasses stale research')),
             review_tick=Mock(),freeze=Mock(return_value=(self.artifact,self.frozen,{'pages':self.pages},self.frozen/'packet')),
