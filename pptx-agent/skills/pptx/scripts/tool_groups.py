@@ -27,7 +27,7 @@ GROUPS = {
         'when': 'Compose new pages or illustrations, then implement editable text, geometry and groups.',
         'sections': ('native_authoring', 'native_batch', 'native_pages', 'page_design'),
         'commands': ('ensure_next_page', 'native_page_batch', 'edit_objects', 'page_design_context', 'record_design_observation', 'render_page', 'speaker_notes'),
-        'guides': ('native-batch.md', 'native-canvas.md', 'page-design.md'), 'related': ('images', 'fonts', 'animate', 'verify'),
+        'guides': ('native-batch.md', 'native-canvas.md', 'page-design.md', 'design-dialogue.md'), 'related': ('images', 'fonts', 'animate', 'verify'),
         'notes': 'Choose the visible subject before the medium. Use generation/source images for rich scenes, native drawing for precise editable structure, or combine them. Batch operations are transactional; use stable IDs and returned handles. Render/view each meaningful completed page change.'},
     'images': {
         'title': '图片获取、生成与插入 / Images',

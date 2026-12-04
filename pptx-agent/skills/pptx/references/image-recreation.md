@@ -51,7 +51,18 @@ hatching strokes. M/L/Q/C/Z commands stay editable in PPTX. Use native bound
 connectors for topology that should follow moved nodes; fixed paths do not gain
 endpoint binding. Group related objects with existing helpers where useful.
 True photographs may be cropped and embedded; analytical text, lines, symbols
-and cells stay native. Never replace the diagram with a whole-page image.
+and cells stay native. Never replace a diagram you are expected to reproduce with a
+whole-page image of that page.
+
+**Published figures are evidence, not material to rebuild.** A figure, plot, table or
+diagram printed in the supplied paper/report/deck is a documentary source for a talk
+that explains it. Display the original crop (render the PDF page at 200–300 dpi and
+crop with `recreation_tools.py`) with editable labels, callouts and leaders; credit
+"Adapted from" and keep the source's axes, units, legends and panel order. Rebuild
+natively only when (a) values or labels must change, (b) the original is illegible at
+projection size, (c) it must become an animation, or (d) the user asked for all-native
+work. A rebuild must preserve the source's structure and every reported value; a
+simplified diagram or a decorative stand-in is not a faithful rebuild.
 
 ## Preserve what the shapes mean
 

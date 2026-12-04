@@ -19,10 +19,13 @@ ones you need with tool_prepare.py --group GROUP_ID.
    Commit outline, decisions and notes with
    [planning_commit](references/planning-commit.md). The v4 decision-plan.json
    format is in [delivery decisions](references/workflow-branches.md).
-2. **Design** ([art direction](references/art-direction.md)): look at real decks of the
+2. **Design** ([art direction](references/art-direction.md), [design conversation](references/design-dialogue.md)): look at real decks of the
    same genre, pick the register (restrained, standard, expressive, celebratory) and write
    deck-style.json before page 1; use its @colour tokens for new designs and keep
-   template colours on retained pages.
+   template colours on retained pages. Work page by page with the design conversation:
+   intent, a candidate or two, a real render, page-specific questions, one visible
+   change, another look. Shared language across the deck; a different structural device
+   where the content differs.
 3. **Author**: build native pages in order from assets/blank.pptx, a supplied template,
    or an editable library template fetched with `action=template`. Follow the
    [template paths](references/content.md). Fill base pages in place, build new pages

@@ -2,8 +2,14 @@
 
 The author calls pptx_design_critique with a few page renders (and optional real
 reference examples). A fresh model context judges the pictures and returns
-concrete, executable revisions. This moves the proven "detailed external
+concrete, executable revisions: page-specific questions, a detail decision and
+numbered changes, not a generic checklist. This moves the proven "detailed external
 critique -> execute" loop to the start of the deck, before a style propagates.
+
+The answering model is the `critique` slot in model_slots (settings.local.json), so it
+may be Claude (`claude_cli`, the legacy `critique_backend: "claude"`), any
+OpenAI-compatible endpoint (`openai_api`), or another installed CLI (`cli`); the author
+backend is the fallback.
 """
 import json
 import shutil
@@ -59,12 +65,28 @@ treatment), in two to four sentences. With three or more pages add "RHYTHM": whi
 carry weight and which rest, and whether they all weigh the same. Then for each page:
 "GLANCE": what a viewer takes away in three seconds and where the eye goes first, second
 and third, judged from the picture alone (the designer compares it with what the page
-was meant to say); a score out of 10 against that standard; "KEEP": the one thing that
+was meant to say); a score out of 10 against that standard; "ASKS": three to five
+questions generated from this page's own content and picture, never from a reusable
+checklist. Each question points at a visible region or object (the empty lower half, the
+right-hand card, the cropped umbrella, the caption under the chart) and is answered with
+a decision: keep, or change to a named alternative. Ask about emptiness against
+breathing, whether this page would look like an ordinary generated deck and which
+element gives it away, whether the image should be cropped, inset, full-bleed or
+replaced, whether the type suits this subject and register, and which detail (rule,
+corner mark, leader line, node, contour, texture, icon treatment, caption style) would
+make the page belong to this deck. Reuse a question only when the page genuinely has the
+same symptom; do not ask what any slide could be asked.
+"DETAIL": the one small decision that would make this page unmistakably this deck, and
+the one generic default (equal cards, floating labels, stock palette, default icon set,
+undecorated callout) to remove; "KEEP": the one thing that
 works and must survive the changes; and up to six numbered instructions the designer
 can execute immediately. Each instruction names the object
 or region, the exact change (size, position, colour, crop, replace with a real
 photo or a generated illustration or a library icon, delete, regroup, realign) and the
-visible result it should produce. Look in particular for: subjects described in text
+visible result it should produce. For a set of consecutive pages, also name the
+structural device that repeats and one content-led alternative that breaks the
+repetition without changing the deck's language. Look for these symptoms but turn each
+into this page's question rather than reporting the list: subjects described in text
 instead of shown, small or missing pictures, pictograms or objects drawn from
 primitive shapes, the same card grid repeated, default-looking palettes (navy or dark
 "tech" themes on unrelated subjects), weak focal point, crowded or empty areas,

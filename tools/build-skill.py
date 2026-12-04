@@ -29,7 +29,8 @@ REFERENCES = ('content.md', 'content-review.md', 'visual-review.md', 'research-a
               'images.md', 'charts.md', 'groups.md', 'masters-and-layouts.md',
               'relationships.md', 'safe-mutation-rules.md', 'review-examples.md',
               'technical/native-capabilities.md', 'technical/formula-fidelity.md', 'fonts.md', 'windows-wps.md',
-              'native-batch.md','native-pages.md','planning-commit.md','tool-preparation.md','review-packet.md','page-design.md','image-recreation.md')
+              'native-batch.md','native-pages.md','planning-commit.md','tool-preparation.md','review-packet.md','page-design.md','image-recreation.md',
+              'design-dialogue.md')
 
 
 def copy(source, target):

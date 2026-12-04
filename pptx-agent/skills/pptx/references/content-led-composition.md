@@ -1,7 +1,9 @@
 # Sequential design and native craft
 
 One continuing designer owns the deck and its scoped repairs, in presentation order.
-Read [Art direction](art-direction.md) once. [Worked decisions](art-direction-examples.md)
+Read [Art direction](art-direction.md) once and keep the [design conversation](design-dialogue.md):
+look at the render, ask what this page still needs, change one thing that serves the
+content, and look again. [Worked decisions](art-direction-examples.md)
 show useful operations and rendered checks, not layouts, a reference quota or task
 answers; the host supplies them at first author entry when available, and CLI-only
 harnesses can read a relevant example directly.
