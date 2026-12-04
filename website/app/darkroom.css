@@ -1,0 +1,443 @@
+/*
+ * The landing page is one darkroom, walked top to bottom:
+ *   the developing tray (red safelight)  →  the wall of finished prints (white light)  →  the workbench (notebook).
+ * Red is light, never ink: text on the dark is paper white; on paper it is ink or pen.
+ */
+@property --lit{syntax:'<number>';inherits:false;initial-value:.5}
+
+html:has(.darkroom){scrollbar-color:#7a3a30 #200e0c;background:#200e0c}
+body:has(.darkroom){background:#200e0c}
+.landing-root.darkroom{
+  --night:#200e0c;--night-up:#2a1512;--red:#e2331f;--red-ink:#b3261a;
+  --paper:#fffefa;--sheet:#f5f6f2;--paper-lit:#fffdfb;--paper-dim:#fbf1ec;--on-dark:#fffaf7;--on-dark-quiet:#f0e2dc;
+  --print-ink:#1c1b19;--print-quiet:#55585c;--pen:#1d2c55;
+  --gutter:clamp(18px,4vw,56px);
+  --body:"Archivo","PingFang SC","Hiragino Sans","Microsoft YaHei","Yu Gothic",system-ui,sans-serif;
+  --display:"Archivo","Darkroom Display SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --hand:"Klee One","Kaiti SC","STKaiti","KaiTi","楷体","Klee","Yu Kyokasho","UD Digi Kyokasho N-R",serif;
+  --ease:cubic-bezier(.16,.84,.24,1);
+  max-width:none;margin:0;padding:0;background:var(--night);color:var(--on-dark);font-family:var(--body);font-size:16px;line-height:1.55;overflow-x:clip;
+}
+:lang(ja) .landing-root.darkroom{--display:"Archivo","Darkroom Display JP","Hiragino Sans","Yu Gothic",system-ui,sans-serif}
+.darkroom *{box-sizing:border-box}
+.darkroom ::selection{background:var(--red);color:#fff}
+.darkroom :where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--paper-lit);outline-offset:3px}
+.darkroom :where(h1,h2,h3,h4,p){margin:0}
+.darkroom :where(button){width:auto;margin:0;font:inherit;cursor:pointer}
+.darkroom svg:where([aria-hidden=true]){width:1.15em;height:1.15em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ---- header: floats over the tray ---- */
+.darkroom .landing-header{position:absolute;inset:0 0 auto;z-index:20;height:76px;padding:0 var(--gutter);background:linear-gradient(rgba(64,24,20,.62),rgba(64,24,20,.4) 60%,transparent);display:flex;align-items:center;justify-content:space-between;gap:20px;border:0;transition:opacity .4s,visibility .4s}
+.darkroom:has(.pool[data-lifted]) .landing-header{opacity:0;visibility:hidden}
+.darkroom .landing-brand{display:inline-flex;align-items:center;gap:10px;font-family:var(--display);font-size:22px;font-weight:800;font-stretch:112%;letter-spacing:-.01em;color:var(--paper-lit)}
+.darkroom .brand-mark{display:flex;align-items:flex-end;gap:3px;height:20px;transform:rotate(-12deg)}
+.darkroom .brand-mark i{width:5px;height:12px;background:var(--on-dark-quiet)}
+.darkroom .brand-mark i:nth-child(2){height:20px;background:var(--red)}
+.darkroom .brand-mark i:nth-child(3){height:16px;background:var(--paper-lit)}
+.darkroom .landing-navigation{display:flex;gap:28px;margin-right:auto;margin-left:24px;font-size:15px}
+.darkroom .landing-navigation a,.darkroom .workspace-link,.darkroom .admin-nav{padding:12px 0;color:var(--on-dark);text-decoration:underline transparent;text-underline-offset:.35em;transition:text-decoration-color .2s,color .2s}
+.darkroom .landing-navigation a:hover,.darkroom .workspace-link:hover,.darkroom .admin-nav:hover{color:var(--paper-lit);text-decoration-color:var(--red)}
+.darkroom .header-actions{display:flex;align-items:center;gap:22px;font-size:15px}
+.darkroom .admin-nav{border:0;font-weight:500;font-size:15px}
+.darkroom .workspace-link{font-weight:600;white-space:nowrap}
+.darkroom .landing-header .language-picker{display:flex;align-items:center;margin:0}
+.darkroom .landing-header .language-picker>span[aria-hidden]{display:none}
+.darkroom .landing-header .language-picker select{width:auto;max-width:9.5em;padding:10px 4px;border:0;border-radius:0;background:transparent;color:var(--on-dark);font:inherit;font-size:15px;color-scheme:dark;cursor:pointer}
+
+/* ---- the tray ---- */
+.darkroom .pool{position:relative;width:100%;margin:0}
+/* --case-width/height are the size of a print on the easel; its content is laid out --lift times smaller and shown enlarged. */
+.darkroom .case-stage{--case-width:min(92vw,1240px);--case-height:clamp(400px,calc(100svh - 190px),760px);--lift:1.3;--foot:52px;position:relative;height:calc(100svh - var(--foot));min-height:580px;max-height:1200px;overflow:hidden;isolation:isolate;background:var(--night)}
+.darkroom .water-surface{position:absolute;inset:0;z-index:0;pointer-events:none}
+/* Still fallback when WebGL is unavailable: the same lamp, without the moving surface. */
+.darkroom .water-still{position:absolute;inset:0;background:radial-gradient(130% 105% at var(--lamp-x,77.5%) var(--lamp-y,9%),#e58a76 0%,#b85c4c 32%,#8f4439 66%,#763a31 100%)}
+.darkroom .water-canvas{position:absolute;inset:0;display:block;width:100%;height:100%;opacity:0;transition:opacity 1.2s}
+.darkroom .case-stage[data-water-renderer=webgl] .water-canvas{opacity:1}
+.darkroom .water-spray{position:absolute;inset:0;z-index:8;width:100%;height:100%;pointer-events:none}
+.darkroom .case-stage[data-water-motion=still] .water-spray{opacity:0}
+/* With a print lifted the bath falls back and the white light is on the print alone. */
+.darkroom .case-stage::after{content:"";position:absolute;inset:0;z-index:4;background:rgba(40,16,13,.62);opacity:0;pointer-events:none;transition:opacity .6s}
+.darkroom .pool[data-lifted] .case-stage::after{opacity:1}
+
+.darkroom .safelight{position:absolute;left:var(--lamp-x,77.5%);top:var(--lamp-y,9%);z-index:1;width:74px;height:46px;transform:translate(-50%,-50%);border-radius:8px 8px 14px 14px;background:linear-gradient(#2a1513,#120909);box-shadow:0 2px 0 #3b1d19 inset,0 16px 26px -10px #000;pointer-events:none}
+.darkroom .safelight::before{content:"";position:absolute;left:50%;bottom:100%;width:2px;height:60svh;background:#3a1512;transform:translateX(-50%)}
+.darkroom .safelight i{position:absolute;inset:9px 9px 8px;border-radius:4px 4px 9px 9px;background:radial-gradient(90% 120% at 50% 20%,#ffb08a,#ff5a31 34%,#d32a12 72%);box-shadow:0 0 0 1px #5d140b,0 10px 70px 26px rgba(255,140,110,.4)}
+
+.darkroom .pool-copy{position:absolute;z-index:3;left:var(--gutter);top:clamp(96px,13svh,168px);width:min(47vw,680px);transition:opacity .45s,visibility .45s}
+.darkroom .pool[data-lifted] .pool-copy{opacity:0;visibility:hidden}
+/* Clear water lets bright caustic lines run under the words; a soft shadow in the water behind them keeps the text readable. */
+.darkroom .pool-copy::before{content:"";position:absolute;z-index:-1;inset:-12% -5% -18% -30%;background:radial-gradient(closest-side,rgba(74,26,21,.62),rgba(74,26,21,.4) 55%,transparent);pointer-events:none}
+.darkroom .pool-copy h1{font-family:var(--display);font-size:clamp(2.5rem,min(5.4vw,8.8svh),5.5rem);font-weight:800;font-stretch:118%;line-height:.99;letter-spacing:-.022em;color:var(--paper-dim);text-wrap:balance}
+.darkroom :lang(zh) .pool-copy h1,.darkroom :lang(ja) .pool-copy h1{font-weight:900;line-height:1.12;letter-spacing:0}
+.darkroom .pool-intro{max-width:44ch;margin-top:clamp(18px,2.6svh,30px);font-size:clamp(1rem,1.25vw,1.125rem);font-weight:500;line-height:1.6;color:var(--on-dark)}
+.darkroom .landing-primary{display:inline-flex;align-items:center;gap:14px;margin-top:clamp(20px,3.2svh,34px);padding:14px 20px 14px 22px;border-radius:2px;background:var(--paper-lit);color:#1a0f0d;font-size:16px;font-weight:650;box-shadow:0 14px 30px -14px #000;transition:background .2s,transform .25s var(--ease)}
+.darkroom .landing-primary svg{transition:transform .25s var(--ease)}
+.darkroom .landing-primary:hover{background:#fff;transform:translateY(-2px)}
+.darkroom .landing-primary:hover svg{transform:translateY(3px)}
+
+/* a print */
+.darkroom .case-card{position:absolute;left:50%;top:50%;z-index:2;width:calc(var(--case-width) / var(--lift));height:calc(var(--case-height) / var(--lift));transform:translate(-50%,-50%) scale(.2);transform-origin:center;border-radius:3px;background:var(--paper);box-shadow:0 40px 70px -30px rgba(40,10,6,.7),0 6px 14px rgba(40,10,6,.3);outline:0;transition:box-shadow .3s}
+.darkroom .case-stage:not([data-water-ready]) .case-card{visibility:hidden}
+.darkroom .case-card.is-lifted{z-index:6;box-shadow:0 50px 120px -40px #000,0 0 0 1px rgba(255,255,255,.08)}
+.darkroom .case-card.is-afloat{cursor:pointer}
+.darkroom .case-card.is-afloat:hover,.darkroom .case-card.is-afloat:focus-within{z-index:3;--lit:1!important;box-shadow:0 46px 70px -28px rgba(40,10,6,.9),0 8px 18px rgba(40,10,6,.4)}
+/* Prints float as bright paper in their own colours. The safelight only warms them, more so away from the lamp and the pointer. */
+.darkroom .case-card::after{content:"";position:absolute;inset:0;z-index:2;border-radius:inherit;background:color-mix(in oklab,#fffefd calc(var(--lit) * 100%),#efd2c8);mix-blend-mode:multiply;pointer-events:none;transition:opacity .55s ease-out}
+.darkroom .case-card.is-lifted::after{opacity:0}
+.darkroom .case-paper{position:relative;height:100%;overflow:hidden;border-radius:inherit;background:var(--paper)}
+.darkroom .case-paper-top .print-status{font-size:12px;letter-spacing:0;color:#6c7a66;white-space:nowrap}
+.darkroom .case-paper-top{font-size:12px;letter-spacing:0}
+.darkroom .case-bring-forward{position:absolute;inset:0;z-index:3;width:100%;height:100%;padding:0;border:0;border-radius:inherit;background:transparent;color:inherit;text-align:left}
+.darkroom .case-bring-forward:focus-visible{outline:calc(3px / var(--float,.25)) solid var(--paper-lit);outline-offset:calc(5px / var(--float,.25))}
+.darkroom .print-tag{position:absolute;left:calc(10px / var(--float,.25));bottom:calc(100% - 11px / var(--float,.25));padding:calc(3px / var(--float,.25)) calc(9px / var(--float,.25));background:var(--paper);color:var(--print-ink);font-size:calc(13.5px / var(--float,.25));font-weight:650;line-height:1.25;box-shadow:0 calc(5px / var(--float,.25)) calc(9px / var(--float,.25)) calc(-5px / var(--float,.25)) rgba(40,10,6,.7);white-space:nowrap;transition:opacity .4s}
+.darkroom .case-card.is-waiting .print-tag{opacity:0}
+
+/* ---- the build: a slide is made of objects, placed one after another ----
+   One timeline, declared here, that starts while the print is still rising:
+     shapes arrive as outlines and fill in, text and connectors are set, colour sweeps across, the controls are handed over.
+   Every object waits its turn (--i, 9 steps at most). Script only names the stage and unlocks the print at the end. */
+.darkroom .case-paper-content{--t0:240ms;--u:58ms}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(1){--i:1}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(2){--i:2}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(3){--i:3}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(4){--i:4}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(5){--i:5}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(6){--i:6}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(7){--i:7}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(8){--i:8}
+.darkroom .case-paper-content :is(.attention-flow>g,.object-canvas>*,.gallery-chart-bars>button,.formula-calculation>div,.formula-weight-bars>span):nth-child(9){--i:9}
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(.diagram-object>rect,.diagram-stack,.diagram-context circle,.attention-flow rect,.object-canvas :is(circle,rect)){animation:shape-in .52s var(--ease) both;animation-delay:calc(var(--t0) + var(--i,0) * var(--u))}
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(.formula-calculation>div,.image-case-frame,.formula-example){animation:block-in .5s var(--ease) both;animation-delay:calc(var(--t0) + var(--i,0) * var(--u))}
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(.gallery-chart-bars>button>i,.formula-weight-bars i){transform-origin:bottom;animation:bar-in .7s var(--ease) both;animation-delay:calc(var(--t0) + var(--i,0) * var(--u))}
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(svg text,h3,.case-slide-title>span,.science-margin>*,.large-attention-formula,.formula-example-head,.bar-value,.gallery-chart-bars small,.chart-scale,.image-case-type,.image-case-caption>a,.formula-foot,.formula-calculation :is(strong,output,b),.diagram-context path:not([marker-end]),.object-canvas path){animation:text-in .45s ease-out both;animation-delay:calc(var(--t0) + 340ms + var(--i,0) * var(--u))}
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(.diagram-lines path,.diagram-context path[marker-end]){animation:line-in .7s cubic-bezier(.4,0,.2,1) both;animation-delay:calc(var(--t0) + 260ms + var(--i,0) * var(--u))}
+.darkroom .case-paper[data-phase=building] .case-paper-content .image-case-frame>img{animation:text-in .9s ease-out both;animation-delay:calc(var(--t0) + 520ms)}
+.darkroom .case-paper[data-phase=building] .case-paper-content .image-case-frame{background:linear-gradient(to top right,transparent calc(50% - .5px),#b4bdb8 0,#b4bdb8 calc(50% + .5px),transparent 0),linear-gradient(to bottom right,transparent calc(50% - .5px),#b4bdb8 0,#b4bdb8 calc(50% + .5px),transparent 0),#eceeea}
+/* The coloured copy of the diagram stays clipped away until the sweep; it has nothing to animate. */
+.darkroom .case-paper[data-phase=building] .case-paper-content .science-colour *{animation:none!important}
+@keyframes shape-in{0%{opacity:0;fill-opacity:0}40%{opacity:1;fill-opacity:0}100%{fill-opacity:1}}
+@keyframes block-in{from{opacity:0;transform:translateY(8px)}}
+@keyframes bar-in{0%{transform:scaleY(0);background-color:transparent;outline:1px solid #8f9a95;outline-offset:-1px}55%{transform:scaleY(1);background-color:transparent;outline:1px solid #8f9a95;outline-offset:-1px}100%{outline:1px solid transparent;outline-offset:-1px}}
+@keyframes text-in{from{opacity:0}}
+@keyframes line-in{0%{stroke-dasharray:1;stroke-dashoffset:1;opacity:0}15%{opacity:1}100%{stroke-dasharray:1;stroke-dashoffset:0}}
+/* Dotted layout guides sit under the objects while they are placed. */
+.darkroom .case-paper-content::before{content:"";position:absolute;inset:0;z-index:0;background:radial-gradient(#c3ccc7 1px,transparent 1.2px) 0 0/22px 22px;opacity:0;pointer-events:none}
+.darkroom .case-paper[data-phase=building] .case-paper-content::before{animation:guides 3s linear both}
+@keyframes guides{0%{opacity:0}8%,58%{opacity:1}85%,100%{opacity:0}}
+/* Colour arrives from the left: a grey veil over the print is drawn back. The diagram uses its own paint divider instead. */
+.darkroom .case-paper-content::after{content:"";position:absolute;inset:0;z-index:6;display:none;backdrop-filter:grayscale(1);-webkit-backdrop-filter:grayscale(1);transform-origin:right;pointer-events:none}
+.darkroom .case-card:not([data-case="0"]) .case-paper[data-phase=building] .case-paper-content::after{display:block;animation:colour-in 1.05s cubic-bezier(.5,0,.2,1) both;animation-delay:1950ms}
+@keyframes colour-in{to{transform:scaleX(0)}}
+/* Controls belong to the finished print: hidden while it is built, handed over when it is ready. */
+.darkroom .case-paper[data-phase=building] .case-paper-content :is(.science-tools,.science-source,.paint-divider,.animation-tools,.chart-case-tools,.composition-options,.formula-editor,.formula-term-tools,.object-case-tools){opacity:0!important}
+.darkroom .case-paper[data-phase=ready] .case-paper-content :is(.science-tools,.science-source,.paint-divider,.animation-tools,.chart-case-tools,.composition-options,.formula-editor,.formula-term-tools,.object-case-tools){animation:tools-in .5s var(--ease) both}
+@keyframes tools-in{from{opacity:0}}
+.darkroom .case-card.is-lifted:has(.case-paper[data-phase=building]){cursor:pointer}
+
+/* controls around a lifted print */
+.darkroom .lift-bar{position:absolute;z-index:7;left:50%;top:calc(50% + var(--lift-y,0px) - var(--case-height) / 2 - 56px);width:var(--case-width);transform:translateX(-50%);display:flex;justify-content:flex-end;align-items:center;gap:8px;animation:tools-in .5s .2s both}
+.darkroom .lift-bar button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;height:44px;padding:0 14px;border:1px solid rgba(239,230,225,.28);border-radius:2px;background:rgba(14,8,8,.6);color:var(--on-dark);font-size:15px;font-weight:500;transition:background .2s,border-color .2s,color .2s}
+.darkroom .lift-bar button:hover{background:var(--paper-lit);border-color:var(--paper-lit);color:#1a0f0d}
+.darkroom .lift-bar .lift-replay,.darkroom .lift-bar .lift-skip{margin-right:auto}
+.darkroom .lift-bar .lift-step{padding:0}
+.darkroom .lift-hint{position:absolute;z-index:7;left:50%;top:calc(50% + var(--lift-y,0px) + var(--case-height) / 2 + 12px);width:var(--case-width);transform:translateX(-50%);font-size:15px;line-height:1.4;color:var(--on-dark);animation:tools-in .5s .2s both}
+.darkroom .lift-hint:empty{display:none}
+/* (It overlaps the wall below by one pixel: the wall's blended background renders its first row lighter, which showed as a hairline.) */
+.darkroom .pool-foot{position:relative;z-index:1;margin-bottom:-1px;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:0 22px;min-height:52px;padding:4px var(--gutter);background:linear-gradient(#57241f,#3b2b22);font-size:14px;color:var(--on-dark-quiet)}
+.darkroom .water-motion-toggle{display:inline-flex;align-items:center;gap:7px;height:44px;padding:0 4px;border:0;background:transparent;color:var(--on-dark-quiet);font-size:14px;white-space:nowrap}
+.darkroom .water-motion-toggle:hover{color:var(--paper-lit)}
+
+
+/* ---- below the tray everything is on one wall at home: limewashed sage green, afternoon light through a window,
+   a skirting board where it meets the floor. Finished decks, the brief as notes, and the visitor's own jobs hang on it. ---- */
+.darkroom .room{--fg-strong:#12170f;--fg:#20281c;--fg-quiet:#333d2d;position:relative;color:var(--fg);background:linear-gradient(#3b2b22 0,rgba(56,42,31,.86) 30px,rgba(52,44,30,.62) 90px,rgba(44,44,28,.36) 190px,rgba(40,42,28,.14) 320px,transparent 460px),url('/room/wall.jpg') center top/820px,url('/room/limewash.jpg') center top/1180px,#a6b198;background-blend-mode:normal,soft-light,overlay,normal}
+/* where the wall meets the floor */
+.darkroom .room::after{content:"";display:block;height:92px;background:linear-gradient(rgba(20,24,14,.3),transparent 9px),linear-gradient(#fbf9f3 0,#fbf9f3 3px,#dedad0 3px,#dedad0 5px,#f1eee6 5px,#ece8df 64px,#b9b3a6 64px,#b9b3a6 66px,#54463a 66px,#3f342b 100%)}
+.darkroom :is(.wall-head,.bench) h2{font-family:var(--display);font-size:clamp(2rem,4.3vw,4.1rem);font-weight:800;font-stretch:116%;line-height:1.02;letter-spacing:-.02em;color:var(--fg-strong);text-wrap:balance;white-space:pre-line}
+.darkroom :lang(zh) :is(.wall-head,.bench) h2,.darkroom :lang(ja) :is(.wall-head,.bench) h2{font-weight:900;line-height:1.16;letter-spacing:0}
+
+/* Between the examples and the brief there is no line: the wall falls into soft shade and comes back into the light,
+   the way it does between two windows. */
+.darkroom .storey{height:clamp(220px,26vw,380px);background:linear-gradient(transparent 0,rgba(24,28,16,.07) 18%,rgba(24,28,16,.2) 36%,rgba(24,28,16,.3) 50%,rgba(24,28,16,.2) 64%,rgba(24,28,16,.07) 82%,transparent 100%)}
+
+/* ---- finished decks ---- */
+.darkroom .wall{position:relative;isolation:isolate;padding:clamp(130px,14vw,220px) clamp(16px,2.2vw,36px) 0;border:0}
+.darkroom .wall-head{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);align-items:end;gap:28px 64px;max-width:1420px;margin:0 auto;padding:0 clamp(0px,2vw,24px)}
+.darkroom .wall-head p{max-width:46ch;font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.65}
+/* Prints hang across the whole wall. Positions are percentages of it, so they keep their arrangement at any width. */
+.darkroom .wall-prints{position:relative;margin:clamp(40px,5vw,72px) 0 0;padding:0;list-style:none;aspect-ratio:100/84}
+.darkroom .wall-prints>li{position:absolute;left:var(--x);top:var(--y);width:var(--w);display:block;padding:0;transform:rotate(var(--lean));transition:transform .5s var(--ease);container-type:inline-size}
+.darkroom .wall-prints>li:is(:hover,:focus-within){z-index:4;transform:rotate(0deg) scale(1.03)}
+/* masking tape */
+.darkroom :is(.wall-prints>li,.sheet)::before{content:"";position:absolute;z-index:3;left:50%;top:-12px;width:clamp(44px,26cqw,84px);height:24px;background:rgba(214,198,150,.86);box-shadow:0 1px 2px rgba(40,34,30,.3);transform:translateX(-50%) rotate(-2.5deg);pointer-events:none}
+.darkroom .wall-prints>li:nth-child(even)::before{left:30%;transform:translateX(-50%) rotate(3deg)}
+.darkroom .wall-prints>li:nth-child(3n)::before{left:68%;transform:translateX(-50%) rotate(-5deg)}
+.darkroom .example-deck{position:relative;z-index:2;display:flex;flex-direction:column;gap:3px;padding:clamp(7px,3.6cqw,12px) clamp(7px,3.6cqw,12px) clamp(10px,4.4cqw,16px);background:#fbfaf7;color:var(--print-ink);text-decoration:none;box-shadow:0 22px 30px -18px rgba(24,30,18,.75),0 2px 6px rgba(24,30,18,.26);border-radius:1px}
+.darkroom .example-deck:focus-visible{outline:3px solid var(--fg-strong);outline-offset:5px}
+/* A deck with more slides is a small stack: the next two lie under the cover and fan out when it is pointed at. */
+.darkroom .print-sheet{position:absolute;inset:0;z-index:1;display:block;padding:clamp(7px,3.6cqw,12px);background:#fbfaf7;border-radius:1px;box-shadow:0 12px 18px -12px rgba(40,34,30,.6),0 1px 3px rgba(40,34,30,.3);transform-origin:50% 100%;transition:transform .55s var(--ease)}
+.darkroom .print-sheet img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border:0;border-radius:0;margin:0}
+.darkroom .sheet-2{transform:translate(calc(2.4% * var(--fan)),1.6%) rotate(calc(2.2deg * var(--fan)))}
+.darkroom .sheet-3{z-index:0;transform:translate(calc(4.8% * var(--fan)),3.2%) rotate(calc(4.4deg * var(--fan)))}
+.darkroom .wall-prints>li:is(:hover,:focus-within) .sheet-2{transform:translate(calc(42% * var(--fan)),-5%) rotate(calc(5deg * var(--fan)))}
+.darkroom .wall-prints>li:is(:hover,:focus-within) .sheet-3{transform:translate(calc(80% * var(--fan)),0%) rotate(calc(10deg * var(--fan)))}
+.darkroom .print-image{position:relative;display:block;margin-bottom:clamp(6px,3cqw,11px);overflow:hidden;background:#141210}
+.darkroom .print-image img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border:0;border-radius:0;margin:0}
+.darkroom .is-portrait .print-image img{aspect-ratio:900/1276}
+/* glossy paper: the room light slides across as the pointer moves */
+.darkroom .print-image::after{content:"";position:absolute;inset:0;background:radial-gradient(46% 62% at var(--gx,50%) var(--gy,-40%),rgba(255,255,255,.42),transparent 72%);mix-blend-mode:screen;opacity:0;transition:opacity .35s;pointer-events:none}
+.darkroom .example-deck:hover .print-image::after{opacity:1}
+.darkroom .example-deck-title{font-size:clamp(13px,5.4cqw,18px);font-weight:650;line-height:1.3}
+.darkroom .example-deck-meta{font-size:clamp(12px,4.4cqw,15px);line-height:1.4;color:var(--print-quiet)}
+.darkroom .example-deck-get{display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:clamp(12px,4.6cqw,15px);font-weight:650;color:var(--red-ink);text-decoration:underline transparent;text-underline-offset:.3em;transition:text-decoration-color .2s}
+.darkroom .example-deck:hover .example-deck-get,.darkroom .example-deck:focus-visible .example-deck-get{text-decoration-color:currentColor}
+
+/* ---- the brief: one plain sheet for the request, one sticky note for each question ----
+   Nothing is ruled or squared. A place to write is a box drawn in pencil; an example is written in it in pencil and
+   goes when the visitor starts; an answer is in pen. A choice has a ring to fill in. */
+.darkroom .bench{position:relative;display:block;padding:clamp(24px,3vw,48px) var(--gutter) clamp(72px,8vw,120px);border:0;scroll-margin-top:0;isolation:isolate}
+.darkroom .bench>*{max-width:1180px;margin-left:auto;margin-right:auto}
+.darkroom .bench>h2{margin-bottom:clamp(24px,2.6vw,40px)}
+.darkroom .notebook{position:relative}
+.darkroom .notebook form{margin:0}
+.darkroom .pad{--paper:#fffdf8;--field:#f5f1e8;--field-line:#a59f93;--pencil:#716e66;--note:#ebdac2;--note-deep:#e2ccac;--note-deeper:#d8be97;--note-shade:rgba(120,84,20,.1);--note-ink:#241c0f;--note-quiet:#54442b;--note-line:rgba(98,70,22,.55);--print-quiet:#54575b;
+  position:relative;min-width:0;margin:0;padding:0;border:0;color:var(--print-ink);font-size:1rem;line-height:1.55}
+.darkroom .notes-wall{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:38px 30px}
+.darkroom .pad .brief-fields{display:contents}
+.darkroom .sheet{position:relative;grid-column:1/3;grid-row:1/4;padding:46px clamp(22px,3vw,44px) 38px;background:var(--paper);border-radius:2px;box-shadow:0 30px 38px -24px rgba(24,30,18,.75),0 2px 6px rgba(24,30,18,.25);rotate:-.4deg;container-type:inline-size}
+.darkroom .sheet::before{left:22%;top:-11px;width:92px;rotate:1deg}
+.darkroom .sheet::after{content:"";position:absolute;z-index:3;left:76%;top:-12px;width:84px;height:24px;background:rgba(226,212,170,.9);box-shadow:0 1px 2px rgba(40,34,30,.3);transform:rotate(3.5deg);pointer-events:none}
+/* questions and the small print under them */
+.darkroom .pad :is(label,legend){display:block;float:none;width:100%;margin:26px 0 8px;padding:0;font-size:1rem;font-weight:650;line-height:1.4;color:inherit}
+.darkroom .pad :is(.fineprint,.bf-help){margin:8px 0 0;font-size:.875rem;line-height:1.5;color:var(--print-quiet)}
+.darkroom .pad .bf-mark{margin-left:10px;font-size:.8125rem;font-weight:500;color:var(--print-quiet)}
+.darkroom .pad .pad-row{margin-top:26px}
+.darkroom .sheet>.pad-row:first-of-type,.darkroom .sheet>.model-account-picker+.pad-row{margin-top:0}
+.darkroom .pad .pad-row>label{margin-top:0}
+.darkroom .pad .model-account-picker{margin:0 0 26px;padding:0;border:0}
+.darkroom .pad .model-account-picker>label:first-child{margin-top:0}
+/* A place to write. The example in it is pencil; what the visitor writes is pen. */
+.darkroom .pad :is(input:not([type=checkbox],[type=radio],[type=file]),textarea,select){display:block;width:100%;min-height:50px;margin:0;padding:10px 13px;border:1.5px solid var(--field-line);border-radius:5px;background:var(--field);color:var(--pen);font-family:var(--hand);font-size:1.1875rem;font-weight:600;line-height:28px;caret-color:var(--pen);transition:border-color .2s,background-color .2s}
+.darkroom .pad textarea{height:auto;resize:none;field-sizing:content;overflow:hidden auto}
+.darkroom .pad textarea.bf-request{min-height:218px}
+.darkroom .pad :is(input:not([type=checkbox],[type=radio],[type=file]),textarea,select):hover{border-color:#6f695d}
+.darkroom .pad :is(input,textarea)::placeholder{font-family:var(--hand);font-size:1.0625rem;font-weight:400;color:var(--pencil);opacity:1}
+.darkroom .pad :is(input:not([type=checkbox],[type=radio],[type=file]),textarea):focus{font-family:var(--body);font-weight:500;font-size:1.0625rem;background-color:#fff;border-color:var(--pen);outline:2px solid var(--pen);outline-offset:1px}
+.darkroom .pad :is(input:not([type=checkbox],[type=radio],[type=file],[type=number]),textarea):not(:focus):not(:placeholder-shown){animation:ink-in .55s var(--ease)}
+@keyframes ink-in{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+/* (:not([hidden]) only lifts this rule to the weight of the shared field rule above.) */
+.darkroom .pad select:not([hidden]){appearance:none;padding-right:42px;font-family:var(--body);font-size:1rem;font-weight:600;color:var(--print-ink);background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231c1b19' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") right 12px center/20px no-repeat,var(--field);cursor:pointer}
+.darkroom .pad select:focus{border-color:var(--pen);outline:2px solid var(--pen);outline-offset:1px}
+.darkroom .pad input:disabled{color:var(--print-quiet);background-color:#e9e5db}
+.darkroom .pad :focus-visible{outline-color:var(--pen)}
+/* the request is the sheet's main entry */
+.darkroom .pad .bf-main{margin-top:26px}
+.darkroom .pad .bf-main>label{margin:0 0 12px;font-size:clamp(1.25rem,4.4cqw,1.5rem);font-weight:750;line-height:1.3}
+.darkroom .pad .bf-question{min-width:0;margin:0;padding:0;border:0}
+.darkroom .pad .bf-question>:is(label,legend){margin-top:0}
+/* A sticky note: one question. It lies loose until it is answered, then it is pressed on. */
+.darkroom .sticky,.darkroom .note-pad,.darkroom .pad .file-upload{position:relative;min-width:0;margin:0;padding:24px 18px 22px;background:linear-gradient(var(--note-shade),transparent 36px),var(--note);color:var(--note-ink);border-radius:1px 1px 22px 2px/1px 1px 5px 2px;box-shadow:0 22px 22px -16px rgba(24,30,18,.6),0 2px 4px rgba(24,30,18,.18);transition:box-shadow .3s,rotate .3s var(--ease)}
+.darkroom .sticky{rotate:1.6deg;animation:note-on .45s var(--ease) both}
+.darkroom .sticky:nth-child(even){rotate:-1.4deg}
+.darkroom .sticky:nth-child(3n){rotate:.8deg}
+.darkroom .sticky[data-filled]{box-shadow:0 10px 12px -9px rgba(24,30,18,.6),0 1px 2px rgba(24,30,18,.22)}
+.darkroom .sticky[data-filled]:not(:focus-within){animation:note-pressed .4s var(--ease)}
+.darkroom .sticky:focus-within{rotate:0deg;z-index:2;box-shadow:0 30px 30px -18px rgba(24,30,18,.6),0 2px 5px rgba(24,30,18,.2)}
+@keyframes note-on{from{opacity:0;translate:0 -18px;scale:1.06}}
+@keyframes note-pressed{0%{scale:1.035}60%{scale:.992}100%{scale:1}}
+.darkroom :is(.sticky,.note-pad,.file-upload) :is(.fineprint,.bf-help,.bf-mark){color:var(--note-quiet)}
+.darkroom :is(.sticky,.file-upload) :is(input:not([type=checkbox],[type=radio],[type=file]),textarea){border-color:var(--note-line);background:rgba(255,253,248,.62)}
+.darkroom .sticky :is(input,textarea)::placeholder{color:var(--note-quiet)}
+.darkroom .sticky-off{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;background:none;color:var(--note-quiet)}
+.darkroom .sticky-off:hover,.darkroom .sticky-off:focus-visible{color:var(--red-ink)}
+.darkroom .sticky.is-extra :is(label,legend){padding-right:28px}
+/* Choices: a ring before each one, filled in pen when chosen. */
+.darkroom .pad .bf-choices{display:flex;flex-direction:column;gap:2px;margin:0 -8px}
+.darkroom .pad label.bf-chip{position:relative;display:block;width:auto;margin:0;font-size:1rem;font-weight:500;cursor:pointer}
+.darkroom .pad .bf-chip input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:pointer}
+.darkroom .pad .bf-chip span{position:relative;display:flex;align-items:center;gap:11px;min-height:38px;padding:5px 8px;border-radius:5px;line-height:1.35;transition:background-color .15s}
+.darkroom .pad .bf-chip span::before{content:"";flex:none;width:20px;height:20px;border:1.5px solid var(--note-line);border-radius:50%;background:rgba(255,253,248,.7);transition:border-color .15s,box-shadow .15s,background-color .15s}
+.darkroom .pad .bf-chip:hover span{background:rgba(255,253,248,.5)}
+.darkroom .pad .bf-chip:hover span::before{border-color:var(--pen)}
+.darkroom .pad .bf-chip input:checked+span{background:rgba(255,253,248,.72);color:var(--pen);font-weight:700}
+.darkroom .pad .bf-chip input:checked+span::before{border-color:var(--pen);background:var(--pen);box-shadow:inset 0 0 0 4px #fffdf8}
+.darkroom .pad .bf-chip input:focus-visible+span{outline:2px solid var(--pen);outline-offset:1px}
+.darkroom .pad .bf-other{margin-top:8px}
+@media (pointer:coarse){.darkroom .pad .bf-chip span{min-height:44px}}
+/* The pad more notes are taken from: a small stack of the same paper. */
+.darkroom .note-pad{rotate:-.6deg;box-shadow:3px 3px 0 var(--note-deep),6px 6px 0 var(--note-deeper),0 24px 22px -14px rgba(24,30,18,.6)}
+.darkroom .note-pad>p{margin:0 0 10px;font-size:1rem;font-weight:650;line-height:1.4}
+.darkroom .note-pad>button{display:flex;align-items:center;gap:9px;width:100%;min-height:42px;margin-top:8px;padding:7px 11px;border:1.5px dashed var(--note-line);border-radius:5px;background:rgba(255,253,248,.4);color:var(--note-ink);font-size:.9375rem;font-weight:600;line-height:1.3;text-align:left;transition:background-color .15s,border-color .15s}
+.darkroom .note-pad>button svg{width:17px;height:17px}
+.darkroom .note-pad>button:hover{background:rgba(255,253,248,.85);border-color:var(--note-ink)}
+/* Reference files: a note with a paper clip. */
+.darkroom .pad .file-upload{rotate:.9deg}
+.darkroom .pad .file-upload>label{margin-top:0;padding-left:34px}
+.darkroom .pad .upload-zone{position:static;margin:0;padding:0;border:0;border-radius:0;background:none}
+.darkroom .pad .upload-zone>span[aria-hidden]{display:none}
+.darkroom .pad .file-upload::before{content:"";position:absolute;left:14px;top:-16px;width:24px;height:58px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 62' fill='none' stroke='%23596068' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M19 14v32a6 6 0 0 1-12 0V12a9 9 0 0 1 18 0v36'/%3E%3C/svg%3E") center/contain no-repeat}
+.darkroom .pad .upload-zone button{display:block;min-height:42px;padding:0 16px;border:1.5px solid var(--note-ink);border-radius:5px;background:rgba(255,253,248,.62);color:var(--note-ink);font-size:1rem;font-weight:650;transition:background .2s,color .2s}
+.darkroom .pad .upload-zone button:hover{background:var(--note-ink);color:#fffdf8}
+.darkroom .pad .attachment-list{margin:10px 0 0;padding:0;list-style:none}
+.darkroom .pad .attachment-list li{display:flex;align-items:center;gap:12px;padding:6px 0}
+.darkroom .pad .selected-attachment{min-width:0;font-size:.9375rem;line-height:1.3}
+.darkroom .pad .selected-attachment img{width:60px;height:48px}
+.darkroom .pad .attachment-list button{flex:none;margin-left:auto;padding:6px;border:0;background:transparent;color:var(--red-ink);font-size:.9375rem;font-weight:650;text-decoration:underline;text-underline-offset:.3em}
+/* Under the notes: settings, what will be sent, and sending. Opened, each is its own slip of paper. */
+.darkroom .pad :is(.bf-preview,.pad-settings){max-width:760px;margin-top:14px}
+.darkroom .notes-wall+.pad-settings{margin-top:48px}
+.darkroom .pad :is(.bf-preview,.pad-settings)>summary{width:fit-content;padding:6px 0;font-weight:650;color:var(--fg-strong);cursor:pointer;text-decoration:underline;text-underline-offset:.3em}
+.darkroom .pad :is(.bf-preview,.pad-settings)[open]{padding:16px clamp(18px,3vw,32px) 26px;background:var(--paper);box-shadow:0 18px 24px -18px rgba(24,30,18,.7),0 1px 4px rgba(24,30,18,.22)}
+.darkroom .pad :is(.bf-preview,.pad-settings)[open]>summary{color:var(--pen)}
+.darkroom .pad .bf-preview pre{margin:8px 0 0;padding:0;border:0;background:transparent;color:var(--pen);font-family:var(--hand);font-size:1.0625rem;font-weight:600;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+/* A reminder or an error is a slip of paper, so its red ink is on white. */
+.darkroom .pad :is(.bf-missing,.error,.success){width:fit-content;max-width:min(100%,760px);margin:16px 0 0;padding:8px 14px;background:var(--paper);box-shadow:0 10px 12px -9px rgba(24,30,18,.6);font-family:var(--hand);font-size:1.0625rem;font-weight:600;line-height:1.5;color:var(--red-ink);rotate:-.5deg}
+.darkroom .pad .success{color:#1f6a45}
+.darkroom .pad :is(.error,.success):empty{display:none}
+.darkroom .pad>.fineprint{max-width:760px;margin-top:10px;color:var(--fg-quiet)}
+/* slide count, visual direction and language share one row; their labels, fields and notes line up */
+.darkroom .pad .fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto auto auto;gap:0 24px;margin-top:8px}
+.darkroom .pad .fields>div{display:grid;grid-row:span 3;grid-template-rows:subgrid;min-width:0}
+.darkroom .pad .fields label{align-self:end;margin-top:14px}
+.darkroom .pad label.fast-toggle{display:flex;align-items:center;gap:12px;margin-top:24px;font-weight:600;cursor:pointer}
+.darkroom .pad .fast-toggle input{appearance:none;flex:none;width:22px;height:22px;margin:0;border:1.5px solid var(--field-line);border-radius:4px;background:var(--field);cursor:pointer}
+.darkroom .pad .fast-toggle input:checked{border-color:var(--pen);background:var(--pen) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fffdf8' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4.5 5L19 6'/%3E%3C/svg%3E") center/16px no-repeat}
+.darkroom .nb-submit{display:block;width:min(100%,420px);min-height:58px;margin-top:22px;padding:0 22px;border:0;border-radius:5px;background:#c72c19;color:#fff;font-size:1.0625rem;font-weight:700;line-height:1.2;box-shadow:0 14px 22px -12px rgba(110,20,10,.9);transition:background .2s,transform .25s var(--ease)}
+.darkroom .nb-submit:hover:not(:disabled){background:#a92213;transform:translateY(-1px)}
+.darkroom .nb-submit:disabled{background:#5d6657;box-shadow:none;cursor:default}
+.darkroom .notebook fieldset:disabled .nb-submit{cursor:wait}
+/* Above the notes: one line for the account. */
+.darkroom .notebook .account-bar{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 24px;margin:0 0 14px;padding:0;border:0;background:none;color:var(--fg);font-size:1rem;line-height:1.5}
+.darkroom .notebook .account-bar small{margin-left:14px;font-size:.875rem;color:var(--fg-quiet)}
+.darkroom .notebook .account-links{display:flex;flex-wrap:wrap;gap:6px 22px}
+.darkroom .notebook .account-bar a{color:var(--fg-strong);font-weight:650;text-decoration:underline;text-decoration-color:currentColor;text-underline-offset:.3em}
+/* Own API accounts: an option for a few visitors, kept to one quiet line until opened. */
+.darkroom .notebook .model-accounts{margin:0 0 14px;border:0;border-radius:0;background:none;color:var(--fg)}
+.darkroom .notebook .model-accounts>summary{width:fit-content;padding:0;font-size:.9375rem;font-weight:500;line-height:1.5;color:var(--fg-quiet);cursor:pointer;text-decoration:underline;text-underline-offset:.3em}
+.darkroom .notebook .model-accounts>summary span{margin-left:8px;padding:1px 7px;border-radius:2px;background:rgba(20,26,14,.14);font-size:.8125rem;text-decoration:none}
+.darkroom .notebook .model-accounts[open]{max-width:760px;margin-bottom:20px;padding:16px 18px;border-radius:2px;background:#fffdf8;color:var(--print-ink);box-shadow:0 14px 20px -14px rgba(24,30,18,.7),0 1px 3px rgba(24,30,18,.22)}
+.darkroom .notebook .model-accounts[open]>summary{color:var(--print-quiet)}
+.darkroom .notebook .model-accounts-body{padding:0}
+.darkroom .notebook form{margin-top:clamp(28px,3vw,44px)}
+
+/* What happens after the brief is sent: four cards pegged to a line of twine, in the order the work happens. */
+.darkroom .bench-next{margin-top:clamp(72px,8vw,120px);padding:0;border:0;scroll-margin-top:24px}
+.darkroom .bench-next h3,.darkroom .notebook .history>h2{font-family:var(--body);font-size:clamp(1.5rem,2.2vw,2rem);font-weight:750;line-height:1.2;letter-spacing:0;color:var(--fg-strong);white-space:normal}
+.darkroom .bench-next>p{max-width:62ch;margin-top:10px;font-size:1rem;line-height:1.65}
+.darkroom .step-line{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:0 clamp(16px,2.4vw,34px);margin:34px 0 0;padding:26px 0 0;list-style:none}
+/* the twine, sagging a little between the two ends */
+.darkroom .step-line::before{content:"";position:absolute;left:-3%;right:-3%;top:0;height:70px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 70' preserveAspectRatio='none'%3E%3Cpath d='M0 8Q500 62 1000 8' fill='none' stroke='%236b5638' stroke-width='3.4' vector-effect='non-scaling-stroke'/%3E%3Cpath d='M0 8Q500 62 1000 8' fill='none' stroke='%23d9c49a' stroke-width='1.2' stroke-dasharray='5 5' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center/100% 100% no-repeat;pointer-events:none}
+.darkroom .step-line>li{position:relative;display:block;margin-top:12px;padding:12px 12px 22px;background:#fffdf8;color:var(--print-ink);border-radius:2px;box-shadow:0 22px 26px -18px rgba(24,30,18,.75),0 2px 5px rgba(24,30,18,.22);transform-origin:50% -10px;rotate:-1.6deg;transition:rotate .5s var(--ease),scale .5s var(--ease)}
+/* cards nearer the middle hang lower, where the twine sags */
+.darkroom .step-line>li:nth-child(2){margin-top:30px;rotate:1.1deg}
+.darkroom .step-line>li:nth-child(3){margin-top:30px;rotate:-.8deg}
+.darkroom .step-line>li:nth-child(4){rotate:1.7deg}
+.darkroom .step-line>li:hover{rotate:0deg;scale:1.025;z-index:2}
+/* a wooden peg with its wire spring */
+.darkroom .step-line>li::before{content:"";position:absolute;z-index:1;left:50%;top:-20px;width:13px;height:42px;margin-left:-6.5px;border-radius:2px 2px 1px 1px;background:linear-gradient(transparent 17px,#74777b 17px,#c9ccd0 19px,#74777b 21px,transparent 21px),linear-gradient(90deg,#b98d55,#e6c592 42%,#c79a61 70%,#a67c49);box-shadow:0 2px 3px rgba(24,30,18,.4)}
+/* The picture on the card: a small ink drawing of the step, on paper tinted from the wall. */
+.darkroom .step-art{display:block;background:#e7ecdd}
+.darkroom .step-art svg{display:block;width:100%;height:auto;fill:none;stroke:none;stroke-width:initial}
+.darkroom .step-body{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 12px;padding:16px 8px 0}
+/* the step's number, ringed in red pen */
+.darkroom .step-line b{display:grid;place-items:center;width:34px;height:34px;border:2px solid var(--red-ink);border-radius:48% 52% 50% 50%/54% 48% 52% 46%;font-family:var(--display);font-size:1.0625rem;font-weight:800;line-height:1;color:var(--red-ink);rotate:-4deg;font-variant-numeric:tabular-nums}
+.darkroom .step-line h4{font-size:1.125rem;font-weight:700;line-height:1.3;color:var(--print-ink)}
+.darkroom .step-line p{grid-column:1/-1;margin-top:10px;font-size:.9375rem;line-height:1.6;color:#45484c}
+.darkroom .bench-note{max-width:70ch;margin-top:40px;font-size:.875rem;line-height:1.65;color:var(--fg-quiet)}
+.darkroom .bench-note strong{color:var(--fg);font-weight:650;margin-right:.4em}
+
+/* ---- the visitor's own jobs: hung like the finished decks, each held by a clip ---- */
+.darkroom .notebook .history{margin-top:clamp(64px,7vw,104px);padding:0;border:0}
+.darkroom .notebook .history>h2{margin:0}
+.darkroom .notebook .history>.fineprint{margin-top:12px;color:var(--fg-quiet);font-size:1rem}
+.darkroom .job-wall{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:56px 40px;margin-top:44px}
+.darkroom .job-print{position:relative;display:flex;flex-direction:column;margin:0;padding:12px 12px 14px;border:0;border-radius:1px;background:#fbfaf7;color:var(--print-ink);box-shadow:0 22px 30px -18px rgba(24,30,18,.75),0 2px 6px rgba(24,30,18,.26);rotate:-1.1deg;transition:rotate .5s var(--ease),scale .5s var(--ease)}
+.darkroom .job-print:nth-child(3n+2){rotate:.9deg}
+.darkroom .job-print:nth-child(3n){rotate:-.4deg}
+.darkroom .job-print:is(:hover,:focus-within){rotate:0deg;scale:1.02;z-index:2}
+/* a bulldog clip */
+.darkroom .job-print::before{content:"";position:absolute;z-index:2;left:50%;top:-13px;width:44px;height:22px;margin-left:-22px;border-radius:3px 3px 2px 2px;background:linear-gradient(#3a3531,#211e1b);box-shadow:0 2px 3px rgba(40,34,30,.45),inset 0 1px 0 rgba(255,255,255,.18)}
+.darkroom .job-cover{position:relative;display:block;aspect-ratio:16/9;margin-bottom:12px;overflow:hidden;background:#e9e8e3;color:#55514a;text-decoration:none}
+.darkroom .job-cover:focus-visible{outline:3px solid var(--fg-strong);outline-offset:3px}
+/* No first slide yet: undeveloped paper, with the job's state where the image will be. */
+.darkroom .job-blank{position:absolute;inset:0;display:grid;place-items:center;padding:12px;font-size:.9375rem;font-weight:600;text-align:center;background:linear-gradient(135deg,#efeee9,#dddbd4)}
+.darkroom .job-cover img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;border:0;border-radius:0;margin:0}
+.darkroom .job-cover img[hidden]{display:none}
+.darkroom .job-print .job-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.darkroom .job-print h3{font-size:1.0625rem;font-weight:650;line-height:1.35;margin:0;overflow-wrap:anywhere}
+.darkroom .job-print .status{flex:none;padding:2px 9px;border:0;border-radius:2px;background:#e4e2dc;font-size:.8125rem;font-weight:600;line-height:1.5;white-space:nowrap;color:var(--print-ink)}
+.darkroom .job-print .status-complete{background:#d9e6d6;color:#1f4a2c}
+.darkroom .job-print .status-failed{background:#f3d9d3;color:#8a2417}
+.darkroom .job-print p{margin:4px 0 0;font-size:.875rem;line-height:1.55;color:var(--print-quiet)}
+.darkroom .job-print .job-links{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:auto;padding-top:10px}
+.darkroom .job-print .download{display:inline;margin:0;padding:0;background:none;color:var(--red-ink);font-size:.9375rem;font-weight:650;text-decoration:underline;text-underline-offset:.3em}
+.darkroom .notebook .history-more{display:block;margin:28px 0 0;padding:10px 0;border:0;background:none;color:var(--fg-strong);font-size:1rem;font-weight:650;text-decoration:underline;text-underline-offset:.3em}
+
+/* ---- footer: the foot of the same wall ---- */
+.darkroom .landing-footer{display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px;margin:0;padding:28px var(--gutter) 30px;border:0;background:none;font-size:.875rem;letter-spacing:0;color:var(--fg-quiet)}
+.darkroom .landing-footer .landing-brand{color:var(--fg-strong)}
+.darkroom .landing-footer>span:nth-child(2){margin-right:auto}
+.darkroom .diagram-dialog{color:var(--print-ink)}
+
+/* ---- narrower rooms ---- */
+@media (max-aspect-ratio:5/4){
+  .darkroom .pool-copy{width:min(84vw,720px);top:clamp(96px,13svh,150px)}
+  .darkroom .pool-copy h1{font-size:clamp(2.3rem,7vw,4.6rem)}
+}
+@media (max-aspect-ratio:4/5){
+  .darkroom .pool-copy{left:var(--gutter);right:var(--gutter);width:auto;top:92px}
+  .darkroom .pool-copy h1{font-size:clamp(2.05rem,9.6vw,3.4rem)}
+  .darkroom .pool-intro{font-size:1rem;margin-top:14px}
+  .darkroom .landing-primary{margin-top:18px;padding:12px 18px}
+  .darkroom .safelight{width:54px;height:34px}
+  .darkroom .safelight i{inset:7px 7px 6px}
+  .darkroom .print-tag{font-size:calc(12px / var(--float,.42))}
+  /* The prints sit two abreast under the headline; the tray is taller than the screen. */
+  .darkroom .case-stage{height:max(calc(100svh - var(--foot)),1040px);max-height:none}
+}
+@media (max-width:1099px){
+  .darkroom .case-stage{--lift:1.12}
+  /* The finished decks become two columns of prints; the notes and the visitor's own jobs go two abreast. */
+  .darkroom .wall-prints{aspect-ratio:auto;columns:2;column-gap:clamp(20px,5vw,44px);max-width:780px;margin-left:auto;margin-right:auto}
+  .darkroom .wall-prints>li{position:relative;left:auto;top:auto;width:auto;margin:0 0 clamp(30px,6vw,52px);break-inside:avoid;transform:rotate(calc(var(--lean) * .6))}
+  .darkroom .wall-prints>li:is(:hover,:focus-within) .sheet-2{transform:translate(calc(2.4% * var(--fan)),1.6%) rotate(calc(2.2deg * var(--fan)))}
+  .darkroom .wall-prints>li:is(:hover,:focus-within) .sheet-3{transform:translate(calc(4.8% * var(--fan)),3.2%) rotate(calc(4.4deg * var(--fan)))}
+  .darkroom .notes-wall{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .darkroom .sheet{grid-column:1/-1;grid-row:auto}
+  .darkroom .job-wall{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:900px){
+  .darkroom .landing-navigation{display:none}
+  .darkroom .landing-header{height:64px}
+  .darkroom .header-actions{gap:14px}
+  .darkroom .case-stage{--case-width:94vw;--case-height:clamp(380px,calc(100svh - 196px),620px);--lift:1}
+  .darkroom .wall-head{grid-template-columns:minmax(0,1fr)}
+  /* Too narrow for one line of four: two rows of cards, each taped on instead of pegged. */
+  .darkroom .step-line{grid-template-columns:repeat(2,minmax(0,1fr));gap:34px clamp(16px,2.4vw,34px);padding-top:0}
+  .darkroom .step-line::before{display:none}
+  .darkroom .step-line>li,.darkroom .step-line>li:nth-child(n){margin-top:0}
+  .darkroom .step-line>li::before{top:-11px;width:76px;height:22px;margin-left:-38px;border-radius:0;background:rgba(226,212,170,.9);box-shadow:0 1px 2px rgba(40,34,30,.3);rotate:-2deg}
+  .darkroom .pool-foot{justify-content:space-between;font-size:13px}
+  .darkroom .lift-hint{font-size:14px}
+  .darkroom .lift-bar button{font-size:14px;padding:0 11px}
+  .darkroom .lift-bar .lift-step{padding:0}
+}
+@media (max-width:640px){
+  .darkroom .pad .fields{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .darkroom .pad .fields>div{display:block;grid-row:auto}
+}
+@media (max-width:560px){
+  .darkroom .notes-wall,.darkroom .job-wall{grid-template-columns:minmax(0,1fr)}
+  .darkroom :is(.sheet,.sticky,.note-pad,.job-print),.darkroom .pad .file-upload{rotate:none}
+}
+@media (max-width:520px){
+  .darkroom .workspace-link{display:none}
+  .darkroom .step-line{grid-template-columns:minmax(0,1fr)}
+  .darkroom .lift-bar :is(.lift-replay,.lift-close){font-size:0;gap:0}
+  .darkroom .lift-bar svg{width:20px;height:20px}
+}
+@media (prefers-reduced-motion:reduce){
+  .darkroom .case-card::after{transition:none}
+  .darkroom .wall-prints>li,.darkroom .print-sheet,.darkroom .job-print{transition:none}
+  .darkroom .sticky{animation:none}
+}

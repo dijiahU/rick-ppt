@@ -7,6 +7,7 @@ permission escalation is provided here. All callbacks run on the calling thread.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from contextlib import ExitStack
 import copy
 import hashlib
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 import queue
 import re
 import signal
+import shutil
 import stat
 import subprocess
 import threading
@@ -242,6 +244,7 @@ class AppServer:
                  on_tool_result_sent: Callable[[dict, dict], None] | None = None,
                  enabled_mcp_servers: tuple[str, ...] = ()):
         self.cwd = Path(cwd).resolve(strict=True)
+        self._spelled_cwd = Path(cwd).absolute()
         self.config = copy.deepcopy(config)
         # Host-only opt-in for a dedicated auxiliary process. Ordinary author
         # and reviewer processes continue to disable every inherited server.
@@ -262,6 +265,9 @@ class AppServer:
         self.command = command or command_for(self.config)
         self.on_event, self.on_public, self.tick = on_event, on_public, tick
         self.on_tool_call = on_tool_call
+        self.on_turn_input = None
+        self._input_dir = None
+        self._frozen_inputs = {}
         self.on_tool_result_sent = on_tool_result_sent
         self.on_usage = on_usage
         self.secrets, self.request_timeout, self.max_line = secrets, request_timeout, max_line
@@ -305,6 +311,13 @@ class AppServer:
             # effective config in host memory and explicitly disable every name
             # in the per-thread overrides before creating a thread.
             effective = self.request("config/read", {"includeLayers": False})
+            if self.config.get("forced_login_method") == "chatgpt":
+                account = self.request("account/read", {"refreshToken": False}).get("account")
+                if (account or {}).get("type") != "chatgpt":
+                    raise TransportError("This run requires the local Codex ChatGPT login")
+                for field in ("model", "model_provider", "model_reasoning_effort", "forced_login_method"):
+                    if field in self.config and effective["config"].get(field) != self.config[field]:
+                        raise TransportError("Codex did not apply the requested " + field)
             for name in (effective.get("config", {}).get("mcp_servers") or {}):
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
                     raise TransportError("Cannot safely disable an unsupported effective MCP server name")
@@ -587,8 +600,8 @@ class AppServer:
         return list(self.events)[-count:] if count else []
 
     def start_thread(self, *, model: str | None = None, developer_instructions: str | None = None,
-                     dynamic_tools: list[dict] | None = None) -> dict:
-        params = {"cwd": str(self.cwd), "approvalPolicy": "never", "ephemeral": False, "config": self.config}
+                     dynamic_tools: list[dict] | None = None, ephemeral: bool = False) -> dict:
+        params = {"cwd": str(self.cwd), "approvalPolicy": "never", "ephemeral": ephemeral, "config": self.config}
         if model:
             params["model"] = model
         if developer_instructions is not None:
@@ -610,25 +623,132 @@ class AppServer:
             raise TransportError("Resumed thread did not accept the required task policy")
         return result
 
+    input_images_recording = "host-frozen-input/v1"
+
+    def _notify_input(self, state, info):
+        try:
+            self.on_turn_input(state, info)
+        except Exception:
+            # Observability is outside the model execution contract.
+            print("Turn input receipt capture failed; inspect private host storage.", flush=True)
+
+    def _freeze_input(self, relative, target):
+        """Copy one validated task-local inode to a private, read-only transport file."""
+        fd = os.open(self.cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in relative.parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            descriptor = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(descriptor, "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise TransportError("Initial image must be a regular task-local file")
+                target.parent.mkdir(mode=0o700, parents=True)
+                with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb") as output:
+                    shutil.copyfileobj(source, output, length=1024*1024)
+        finally:
+            os.close(fd)
+
+    def _observed_inputs(self, images, thread, message, rpc_id, text, output_schema):
+        originals = []
+        labels = []
+        for name in images or ():
+            path = Path(name)
+            if path.is_absolute():
+                if path.is_relative_to(self.cwd):
+                    relative = path.relative_to(self.cwd)
+                elif path.is_relative_to(self._spelled_cwd):
+                    relative = path.relative_to(self._spelled_cwd)
+                else:
+                    raise TransportError("Initial image is outside the task")
+            else:
+                relative = path
+            path = self.cwd / relative
+            if ".." in relative.parts or not relative.parts:
+                raise TransportError("Initial image is outside the task")
+            if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                raise TransportError("Unsupported initial image format")
+            labels.append(relative.as_posix())
+            originals.append(path)
+        identity = (thread, message or rpc_id)
+        fingerprint = hashlib.sha256(json.dumps([text,output_schema,labels],sort_keys=True).encode()).digest()
+        previous = self._frozen_inputs.get(identity)
+        if previous and previous[0] == fingerprint:
+            return previous[1]
+        entries = []
+        for index, (label, original) in enumerate(zip(labels, originals)):
+            # Reject any parent link instead of admitting its target as a trusted root.
+            if original.resolve(strict=True) != original or not original.is_file():
+                raise TransportError("Initial image must be a regular task-local file")
+            entry = {"index": index, "path": label, "detail": "high"}
+            try:
+                if self._input_dir is None:
+                    if Path(tempfile.gettempdir()).resolve().is_relative_to(self.cwd):
+                        raise OSError("No host-private temporary directory")
+                    self._input_dir = tempfile.TemporaryDirectory(prefix="pptx-turn-input-")
+                target = Path(self._input_dir.name) / uuid.uuid4().hex / original.name
+                self._freeze_input(Path(label), target)
+            except OSError:
+                # An unavailable private spool should not change whether the regular
+                # input can be submitted. No byte/hash claim is made for this path.
+                if original.resolve(strict=True) != original or not original.is_file():
+                    raise TransportError("Initial image is no longer a regular task-local file")
+                entry.update(wire_path=original, gap="input_image_freeze_unavailable")
+            else:
+                entry["wire_path"] = target
+            entries.append(entry)
+        if entries:
+            self._frozen_inputs[identity] = (fingerprint, entries)
+        return entries
+
     def start_turn(self, thread_id: str, text: str, *, client_message_id: str | None = None,
                    output_schema: dict | None = None, request_id: str | None = None,
                    images: list[Path | str] | None = None) -> dict:
         params = {"threadId": thread_id, "input": [{"type": "text", "text": text}]}
-        for name in images or []:
-            path = Path(name)
-            if not path.is_absolute():
-                path = self.cwd / path
-            resolved = path.resolve(strict=True)
-            if path.is_symlink() or not resolved.is_relative_to(self.cwd) or not resolved.is_file():
-                raise TransportError("Initial image must be a regular task-local file")
-            if resolved.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
-                raise TransportError("Unsupported initial image format")
-            params["input"].append({"type": "localImage", "path": str(resolved), "detail": "high"})
+        info = None
+        if self.on_turn_input is not None:
+            request_id = request_id or str(uuid.uuid4())
+            entries = self._observed_inputs(images, thread_id, client_message_id, request_id, text, output_schema)
+            info = {"transport": "codex-app-server", "observation": "host_frozen_local_image",
+                    "thread_id": thread_id, "client_message_id": client_message_id, "request_id": request_id}
+            with ExitStack() as files:
+                evidence = []
+                for entry in entries:
+                    path = entry["wire_path"]
+                    params["input"].append({"type": "localImage", "path": str(path), "detail": "high"})
+                    item = {k: v for k, v in entry.items() if k != "wire_path"}
+                    if not item.get("gap"):
+                        try:
+                            item["stream"] = files.enter_context(path.open("rb"))
+                        except OSError:
+                            item["gap"] = "input_image_capture_unavailable"
+                    evidence.append(item)
+                self._notify_input("prepared", {**info, "text": text, "images": evidence})
+        else:
+            for name in images or []:
+                path = Path(name)
+                if not path.is_absolute():
+                    path = self.cwd / path
+                resolved = path.resolve(strict=True)
+                if path.is_symlink() or not resolved.is_relative_to(self.cwd) or not resolved.is_file():
+                    raise TransportError("Initial image must be a regular task-local file")
+                if resolved.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                    raise TransportError("Unsupported initial image format")
+                params["input"].append({"type": "localImage", "path": str(resolved), "detail": "high"})
         if client_message_id:
             params["clientUserMessageId"] = client_message_id
         if output_schema is not None:
             params["outputSchema"] = output_schema
-        result = self.request("turn/start", params, request_id=request_id)
+        try:
+            result = self.request("turn/start", params, request_id=request_id)
+            turn_id = result["turn"]["id"]
+        except Exception as error:
+            if info is not None:
+                self._notify_input("rejected" if isinstance(error, RPCError) else "unknown", info)
+            raise
+        if info is not None:
+            self._notify_input("accepted", {**info, "turn_id": turn_id})
         turn = result["turn"]
         if turn.get("status") == "inProgress" and (thread_id, turn["id"]) not in self.completed_turns:
             self.active_turns[thread_id] = turn["id"]
@@ -744,3 +864,5 @@ class AppServer:
                 thread.join(timeout=1)
             self.process.stdout.close()
             self.process.stderr.close()
+        if self._input_dir is not None:
+            self._input_dir.cleanup()

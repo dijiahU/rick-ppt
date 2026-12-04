@@ -1,0 +1,11 @@
+/* Afternoon light through a window, behind a section's content. The panes are still; inside them the shadow of a
+   houseplant sways, two layers at different paces so the movement never looks mechanical. */
+.sunlight{position:absolute;z-index:-1;top:60px;right:-4vw;width:min(78vw,1120px);aspect-ratio:1000/760;background:url('/room/light.svg') center/100% 100% no-repeat;pointer-events:none}
+.sunlight.is-left{top:30px;right:auto;left:-14vw;width:min(74vw,980px)}
+.sun-leaves{position:absolute;inset:0;-webkit-mask:url('/room/light-mask.svg') center/100% 100% no-repeat;mask:url('/room/light-mask.svg') center/100% 100% no-repeat}
+.sun-leaves i{position:absolute;inset:0;background:url('/room/leaves-a.svg') center/100% 100% no-repeat;transform-origin:28% 104%;animation:sway-a 6.5s ease-in-out infinite alternate;will-change:transform}
+.sun-leaves i+i{background-image:url('/room/leaves-b.svg');transform-origin:43% 104%;animation:sway-b 9s ease-in-out -3s infinite alternate}
+@keyframes sway-a{0%{transform:rotate(-4.4deg) translateX(-12px)}36%{transform:rotate(2.4deg) translateX(7px)}62%{transform:rotate(.4deg) translateX(1px)}100%{transform:rotate(5.2deg) translateX(18px)}}
+@keyframes sway-b{0%{transform:rotate(4.6deg) translateX(14px)}44%{transform:rotate(-2deg) translateX(-5px)}70%{transform:rotate(1.3deg) translateX(4px)}100%{transform:rotate(-5.4deg) translateX(-16px)}}
+/* On a page people work on for a long time the shadow keeps still. */
+.sunlight.is-still .sun-leaves i{animation:none}

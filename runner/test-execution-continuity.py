@@ -286,7 +286,7 @@ class DeckComplete(unittest.TestCase):
 
 class Phase(unittest.TestCase):
     def run_phase(self, mode='rebuild', resume=False, missing_thread=False, name='research', pause=False,
-                  revision_at_reset=False, bad_receipt=False, reject_steer=False,allow_handoff=False,browser=False):
+                  revision_at_reset=False, bad_receipt=False, reject_steer=False,allow_handoff=False,browser=False,capture_images=False):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         root=Path(temp.name);job=root/'job';job.mkdir()
         for name_ in ('media-requests','font-requests','render-requests','tmp'):(job/name_).mkdir()
@@ -300,18 +300,30 @@ class Phase(unittest.TestCase):
         journal=Journal(root/'state',task['id'],plugin_version='test');self.addCleanup(journal.close)
         if resume:
             journal.begin_phase(name,job,thread_id='old');journal.interrupt()
-        run=workflow.Execution(bridge,cfg,task,job,SimpleNamespace(check=lambda:None),reporter,journal=journal)
+        trajectory=None
+        if capture_images:
+            (job/'review.png').write_bytes(b'first-version')
+            from trajectory import Trajectory
+            trajectory=Trajectory({},task,root/'trajectory')
+            for stream in (trajectory.events,trajectory.steps,trajectory.catalog):self.addCleanup(stream.close)
+        run=workflow.Execution(bridge,cfg,task,job,SimpleNamespace(check=lambda:None),reporter,journal=journal,trajectory=trajectory)
         self.addCleanup(run.trace.close)
         conversation=Mock();conversation.context.return_value=None;run.conversation=conversation
         if pause:conversation.poll.side_effect=TaskPaused('Owner stopped')
         run.prefetch=Mock()
         observed=[]
+        native_server=workflow.AppServer
         class Server:
+            input_images_recording=native_server.input_images_recording
             def __init__(self,**kw):
                 self.kw=kw;self.active_turns={};self.completed_turns={};self.threads=[];self.prompts=[]
                 self.steps=0;self.turns=0;self.steers=0;self.interrupts=0;self.tool_specs=[];observed.append(self)
+                if capture_images:
+                    self.native=native_server(cwd=job,config=kw['config'])
+                    self.archive=trajectory.root
             def __enter__(self):return self
-            def __exit__(self,*args):pass
+            def __exit__(self,*args):
+                if capture_images:self.native.close()
             def start_thread(self,**kwargs):
                 self.tool_specs.extend(kwargs.get('dynamic_tools',[]))
                 thread='new-'+str(len(self.threads));self.threads.append(thread)
@@ -321,7 +333,13 @@ class Phase(unittest.TestCase):
                 self.threads.append(thread);return {'thread':{'id':thread}}
             def start_turn(self,thread,prompt,**kw):
                 self.turns+=1;turn='turn-'+str(self.turns);self.active_turns[thread]=turn
-                self.prompts.append(prompt);return {'id':turn}
+                self.prompts.append(prompt)
+                if capture_images:
+                    if len(self.threads)>1:(job/'review.png').write_bytes(b'rebuilt-version')
+                    self.native.on_turn_input=self.on_turn_input
+                    with patch.object(self.native,'request',return_value={'turn':{'id':turn,'status':'inProgress'}}):
+                        return self.native.start_turn(thread,prompt,**kw)
+                return {'id':turn}
             def steer(self,*args,**kw):
                 self.steers+=1
                 if reject_steer and self.steers==1:raise RPCError('turn/steer',{'code':-32000,'message':'compacting'})
@@ -356,7 +374,7 @@ class Phase(unittest.TestCase):
                     journal.accept_message('new-revision','Preserve new requirement',cursor=1,changes_input=True)
             conversation.poll.side_effect=poll
         with patch.object(workflow,'AppServer',Server):
-            try:result=run.phase(name,prompt,thread='old' if resume else None)
+            try:result=run.phase(name,prompt,thread='old' if resume else None,images=['review.png'] if capture_images else [])
             except Exception as e:error=e
         return observed[0],result,error,journal,job
 
@@ -366,6 +384,17 @@ class Phase(unittest.TestCase):
         self.assertEqual((s.steers,s.interrupts,len(s.threads)),(1,1,2))
         self.assertIn('PRESERVED_REQUIREMENT',s.prompts[-1]);self.assertTrue((job/'outline.json').is_file())
         self.assertEqual(journal.state['phase']['thread_id'],s.threads[-1])
+
+    def test_actual_rebuild_captures_each_threads_current_image_once(self):
+        server,_,error,_,_=self.run_phase(capture_images=True)
+        self.assertIsNone(error)
+        events=[json.loads(line) for line in (server.archive/'events.jsonl').read_text().splitlines()]
+        accepted=[e for e in events if e['kind']=='phase.input_images']
+        self.assertEqual([e['data']['thread_id'] for e in accepted],server.threads)
+        self.assertEqual([e['data']['images'][0]['path'] for e in accepted],['review.png']*2)
+        self.assertEqual([(server.archive/'raw-blobs'/e['data']['images'][0]['sha256']).read_bytes() for e in accepted],
+                         [b'first-version',b'rebuilt-version'])
+        self.assertEqual(len({e['phase_id'] for e in accepted}),2)
 
     def test_page_image_context_is_registered_only_for_the_continuing_author(self):
         for phase in ('author','research','visual-1'):

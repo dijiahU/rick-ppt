@@ -44,8 +44,9 @@ def available(cfg, slot=None):
         return cli(cfg) is not None
     import model_slots
     try:
-        if not model_slots.second_model(cfg, slot):
-            return False
+        value = model_slots.slot_config(cfg, slot)
+        if value.get('adapter') == 'codex_cli':
+            return bool(value.get('one_shot') and shutil.which('codex'))
         return model_slots.available(cfg, slot)
     except (ValueError, OSError):
         return False
@@ -101,6 +102,20 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
         except (model_slots.SlotUnavailable, ValueError) as error:
             raise ClaudeUnavailable(str(error)) from None
         adapter = value.get('adapter', 'claude_cli')
+        if adapter == 'codex_cli' and (value.get('one_shot') or cfg.get('_single_codex')):
+            if not value.get('one_shot'):
+                raise ClaudeUnavailable('This Codex slot uses the workflow session')
+            from codex_evidence import ask as ask_codex
+            started = time.monotonic()
+            try:
+                text = ask_codex(value['model'], value['effort'], prompt, images,
+                                 schema=schema, timeout=timeout)
+                structured = json.loads(text) if schema is not None else None
+            except (RuntimeError, OSError, ValueError) as error:
+                raise ClaudeUnavailable('Codex evaluation failed: ' + str(error)) from error
+            return {'text': text, 'structured': structured, 'usage': None, 'cost_usd': None,
+                    'seconds': round(time.monotonic() - started, 1), 'model': value['model'],
+                    'adapter': adapter}
         if adapter == 'openai_api':
             import model_api
             try:

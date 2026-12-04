@@ -57,6 +57,7 @@ class Trajectory(ArtifactArchive):
         self.execution=execution_identity(cfg)
         if historical:self.execution.update(mode='historical-recovery',entrypoint=None)
         self.completed_tools=set()
+        self.input_pending={};self.input_accepted={};self.input_uncertain={}
         self.child_runs=[]
         self.archive_init()
         self.register(Path(cfg['plugin']),'plugin') if cfg.get('plugin') else None
@@ -151,14 +152,77 @@ class Trajectory(ArtifactArchive):
         if time.monotonic()-self.last_sample<2:return
         self.last_sample=time.monotonic();self.snapshot(root,'interval')
 
-    def begin(self,name,root,prompt,command,*,parent_thread=None,schema=None):
+    def begin(self,name,root,prompt,command,*,parent_thread=None,schema=None,input_images_recording=None):
         self.stage=name;self.phase_id=str(uuid.uuid4());self.thread=parent_thread;self.turn=0;self.offset=0
         self.current_root=Path(root);self.register(root,'task' if not self.phases else None)
         prompt_ref=self.blob(prompt.encode());before=self.snapshot(root,'phase.before')
         phase={'id':self.phase_id,'name':name,'parent_run_id':self.run_id,'resume_thread_id':parent_thread,
                'supplied_prompt':prompt_ref,'output_schema':schema,'launch_argv':command,'before_snapshot':before,
                'started_at':int(time.time()*1000),'thread_id':None,'observed_tools':{}}
+        if input_images_recording and not self.historical:
+            phase['input_images_recording']=input_images_recording
         self.phases.append(phase);self.emit('phase.input',phase);self.checkpoint()
+
+    def turn_input(self,state,info):
+        """Observe the transport's private handles; never open paths supplied by a log or model."""
+        if self.historical or not self.phases:
+            return
+        request=info['request_id']
+        if state=='prepared':
+            scope=self.roots[self.current_root.resolve()]
+            images=[]
+            for item in info['images']:
+                index=item['index'];path=Path(item['path'])
+                image={'index':index,'detail':item['detail']}
+                if path.is_absolute() or not path.parts or '..' in path.parts:
+                    image['gap']='unscoped_input_image'
+                else:
+                    image.update(scope=scope,path=path.as_posix())
+                    if item.get('gap') or 'stream' not in item:
+                        image['gap']=item.get('gap','input_image_capture_unavailable')
+                    else:
+                        source={'scope':scope,'path':path.as_posix(),'request_id':request,'index':index,
+                                'capture_id':uuid.uuid4().hex}
+                        entry=self.artifact_stream(item['stream'],path.name,'input-images',source)
+                        ref=entry and entry['original']
+                        if ref and ref['raw_sha256'] and ref['sha256']==ref['raw_sha256']:
+                            image.update(artifact_id=entry['id'],sha256=ref['raw_sha256'])
+                        else:
+                            image['gap']='input_image_bytes_unavailable'
+                if 'gap' in image:
+                    self.gap(image['gap'],{'request_id':request,'index':index})
+                images.append(image)
+            prompt=self.blob(info['text'].encode())
+            payload={k:info[k] for k in ('thread_id','client_message_id','request_id','transport','observation')}
+            payload.update(images=images,prompt_ref=prompt,prompt_sha256=prompt['sha256'])
+            seq=self.emit('phase.input_images_prepared',payload)
+            self.input_pending[request]={**payload,'prepared_event_seq':seq}
+            return
+        captured=self.input_pending.pop(request,None)
+        if captured is None:
+            self.gap('turn_input_preparation_missing',{'request_id':request,'outcome':state})
+            return
+        identity=(captured['thread_id'],captured['client_message_id'] or request)
+        if state!='accepted':
+            self.emit('phase.input_images_unconfirmed',{'request_id':request,'outcome':state,
+                      'prepared_event_seq':captured['prepared_event_seq']})
+            if state=='unknown':
+                self.input_uncertain.setdefault(identity,[]).append(captured)
+            return
+        turn=info['turn_id'];key=(captured['thread_id'],turn)
+        if key in self.input_accepted:
+            self.emit('phase.input_images_replay',{'request_id':request,'turn_id':turn,'thread_id':key[0],
+                      'prepared_event_seq':captured['prepared_event_seq'],'original_event_seq':self.input_accepted[key]})
+            return
+        for earlier in self.input_uncertain.pop(identity,[]):
+            prior=[(x.get('path'),x.get('sha256'),x.get('gap')) for x in earlier['images']]
+            current=[(x.get('path'),x.get('sha256'),x.get('gap')) for x in captured['images']]
+            if prior!=current or earlier['prompt_sha256']!=captured['prompt_sha256']:
+                self.gap('ambiguous_turn_input_retry',{'request_id':request,'turn_id':turn})
+                self.emit('phase.input_images_unconfirmed',{'request_id':request,'outcome':'ambiguous_retry',
+                          'turn_id':turn,'prepared_event_seq':captured['prepared_event_seq']})
+                return
+        self.input_accepted[key]=self.emit('phase.input_images',{**captured,'turn_id':turn})
 
     def consume(self,event):
         if not isinstance(event,dict):return
@@ -232,8 +296,20 @@ class Trajectory(ArtifactArchive):
             except (OSError,subprocess.SubprocessError):pass
         if self.cfg.get('plugin'):self.snapshot(Path(self.cfg['plugin']),'runtime.plugin')
         host=Path(__file__).resolve().parent
-        for name in ('runner.py','workflow.py','phase_context.py','execution_identity.py','execution_continuity.py','trajectory.py','trajectory_artifacts.py','trajectory_replay.py','assets.py','web_media.py','auxiliary_tools.py','model_backend.py','chat_proxy.py','chat_protocol.py','render_inputs.py','soffice-proxy.py','progress.py','outline.py','attachments.py','office_policy.py','resilience.py','render-container/Dockerfile','media-container/Dockerfile','media-container/normalize.py'):
+        for name in ('runner.py','workflow.py','phase_context.py','execution_identity.py','execution_continuity.py','trajectory.py','trajectory_artifacts.py','trajectory_replay.py','training_export.py','training_images.py','training_input_images.py','assets.py','web_media.py','auxiliary_tools.py','model_backend.py','chat_proxy.py','chat_protocol.py','render_inputs.py','soffice-proxy.py','progress.py','outline.py','attachments.py','office_policy.py','resilience.py','render-container/Dockerfile','media-container/Dockerfile','media-container/normalize.py'):
             if (host/name).is_file():self.artifact_path(host,Path(name),'runtime-source')
+        # This transport is loaded by runner/durable.py from this fixed sibling path.
+        # Archive only this file; do not add the repository as an input/snapshot scope.
+        from progress import read_scoped
+        transport=Path('workflow/app_server.py')
+        try:
+            source=read_scoped(host.parent,transport,2*1024*1024)
+        except FileNotFoundError:
+            pass
+        except (OSError,ValueError) as error:
+            self.gap('transport_source_unavailable',type(error).__name__)
+        else:
+            self.artifact(source,transport.name,'runtime-source',{'scope':'host-source','path':transport.as_posix()})
         packages={}
         for name in ('lxml','Pillow'):
             try:packages[name]=importlib.metadata.version(name)
@@ -275,6 +351,14 @@ class Trajectory(ArtifactArchive):
         if self.active:self.gap('unmatched_started_items',{'count':len(self.active)})
         self.checkpoint();self.events.close();self.steps.close();self.catalog.close()
         private_write(self.root/'README.md',README.encode())
+        # Training-ready projection of the same run. Kept off the delivery path:
+        # an export failure must never turn a valid presentation into a failed job.
+        if not self.historical:
+            try:
+                from training_export import write_episode
+                write_episode(self.root)
+            except Exception:
+                pass
         return self.root
 
 
@@ -324,4 +408,9 @@ examples, split by task/source rather than individual steps, then map to the
 chosen training format. Failed/revised attempts are retained as such. CLI output
 may already be truncated upstream; exact model context and hosted search/image
 observations may not be exposed. Those limitations are not silently filled in.
+
+episode.json is a derived, training-shaped projection of this same run (schema
+pptx-sft-episode/v1, see docs/training-data.md). It is never authoritative:
+events.jsonl, artifacts.jsonl and manifest.json remain the record of what was
+actually observed.
 '''

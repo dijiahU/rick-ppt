@@ -346,6 +346,7 @@ class Execution:
         if public:self.reporter.offset=0
         started=time.monotonic();server=None;active_thread=None;primary_turn=None;events=[];api_calls=[]
         progress_resetting=False;progress_deferred=False;retired_threads=set();host_handoff=None;stopping_for_handoff=False
+        pending_turn_inputs=set()
         client_message_id=str(uuid.uuid4())
         if review_attempt:review_attempt.started(phase_id,path,client_message_id)
         def event(value):
@@ -366,7 +367,8 @@ class Execution:
             self.lease.check()
             self.bridge.render_requests(root,trajectory=self.trajectory,tick=self.lease.check)
             importer.poll(activity);self.trace.poll(trace_stream)
-            record(self.trajectory,'poll',trajectory_stream);record(self.trajectory,'sample',root)
+            if not pending_turn_inputs:record(self.trajectory,'poll',trajectory_stream)
+            record(self.trajectory,'sample',root)
             if public:self.media.poll();self.fonts.poll();self.reporter.poll(activity)
             else:self.reporter.flush(force=now-self.reporter.last_sent>45)
             if self.conversation:
@@ -462,11 +464,23 @@ class Execution:
                 meter_options={'on_usage':meter.api_sink(name,profile)} if meter and profile else {}
                 selected,provider_env,api_calls=resources.enter_context(provider_session(profile,**meter_options))
                 config.update(selected)
+                from model_slots import pin_codex_session
+                pin_codex_session(self.cfg,config)
                 server=resources.enter_context(AppServer(cwd=root,config=config,env=env,on_event=event,on_public=public_event,tick=tick,
                            secrets=tuple(x for x in (self.cfg.get('token'),self.task.get('lease')) if x),
                            provider_env=provider_env,on_tool_call=tool_call if specs else None,
                            **({'enabled_mcp_servers':('node_repl',)} if main_browser else {}),
                            **visual_options,**usage_options))
+                input_options={}
+                if self.trajectory is not None and getattr(server,'input_images_recording',None)=='host-frozen-input/v1':
+                    def observe_turn_input(state,info):
+                        if state=='prepared':
+                            pending_turn_inputs.add(info['request_id'])
+                        else:
+                            pending_turn_inputs.discard(info['request_id'])
+                        record(self.trajectory,'turn_input',state,info)
+                    server.on_turn_input=observe_turn_input
+                    input_options['input_images_recording']=server.input_images_recording
                 try:response=server.resume_thread(thread) if thread else server.start_thread(**tool_options)
                 except RPCError as error:
                     if not thread or error.code not in (-32602,-32000):raise
@@ -486,7 +500,7 @@ class Execution:
                 importer.thread=active_thread
                 if public and self.journal:self.journal.bind_session(active_thread)
                 if review_attempt:review_attempt.bind(active_thread)
-                record(self.trajectory,'begin',name,root,prompt,self.cfg.get('_harness_command',['codex','app-server','--listen','stdio://']),parent_thread=thread,schema=schema)
+                record(self.trajectory,'begin',name,root,prompt,self.cfg.get('_harness_command',['codex','app-server','--listen','stdio://']),parent_thread=thread,schema=schema,**input_options)
                 if chat_ids:
                     # AppServer.deliver records real request/turn acknowledgements.
                     for identifier in chat_ids:
@@ -598,7 +612,7 @@ class Execution:
                                 active_thread=server.start_thread(**tool_options)['thread']['id']
                                 importer.thread=active_thread;self.journal.bind_session(active_thread)
                                 prompt=fresh_prompt(self.cfg,root,name,original_prompt,self.conversation.context())
-                                record(self.trajectory,'begin',name,root,prompt,self.cfg.get('_harness_command',['codex','app-server','--listen','stdio://']),schema=schema)
+                                record(self.trajectory,'begin',name,root,prompt,self.cfg.get('_harness_command',['codex','app-server','--listen','stdio://']),schema=schema,**input_options)
                                 turn=server.start_turn(active_thread,prompt,client_message_id=str(uuid.uuid4()),output_schema=schema,**initial)
                                 primary_turn=turn['id'];self.journal.bind_session(active_thread,primary_turn)
                                 output_progress.applied('rebuild')

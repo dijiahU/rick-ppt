@@ -48,7 +48,7 @@ def check_decisions(cfg, job, outline, *, stage, artifact=None, required=True, m
     result = policy.validate_plan(plan, outline, stage=stage, root=job,
                                   artifact=artifact, mode=mode,
                                   require_variation=require_variation,
-                                  generation_enabled=not profile or retained_tools(profile) or profile.get('image_generation', False),
+                                  generation_enabled=not cfg.get('_single_codex') and (not profile or retained_tools(profile) or profile.get('image_generation', False)),
                                   search_enabled=search_enabled,**extra)
     return {**result, 'decision_plan_sha256': hashlib.sha256(raw).hexdigest()}
 

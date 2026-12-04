@@ -14,6 +14,7 @@ __pycache__/
 .dev.vars.*
 .wrangler/
 *.local.json
+runner/settings.local.json.bak-*
 *.local.jsonl
 *.pem
 *.key
@@ -35,6 +36,7 @@ deploy/bin/codex
 deploy/bin/python3
 deploy/*.so
 trajectory/
+dataset/
 
 # Development artifacts are not part of this source distribution
 tests/

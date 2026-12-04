@@ -267,6 +267,8 @@ class DesignCritique:
             config['model'] = self.cfg.get('default_model', DEFAULT_TASK_MODEL)
             # Runs in the background, so a deeper look costs the author no waiting.
             config['model_reasoning_effort'] = self.cfg.get('critique_reasoning_effort', 'high')
+            from model_slots import pin_codex_session
+            pin_codex_session(self.cfg, config)
             from model_backend import apply_service_tier
             apply_service_tier(config, self.cfg, task_only=True)
             meter = self.cfg.get('_usage_ledger')

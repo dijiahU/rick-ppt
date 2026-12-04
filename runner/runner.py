@@ -244,6 +244,10 @@ def prepare(cfg):
             capabilities['workflow_decisions'].update(mode='delivery-contract-open-design',
                 use='Record exact page coverage, protected template elements, behavior/assets and actual reference applications. Composition/style/form are open choices, not required categories. Tools derive page reference links and notes; actual visual quality is reviewed on rendered pages.')
         (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
+    if cfg.get('_single_codex'):
+        capabilities=json.loads((job/'capabilities.json').read_text())
+        capabilities['image_generation']={'mode':'disabled','optional':True}
+        (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
     prepare_fonts(job,cfg)
     font_catalog=ROOT/'render-fonts.local.json'
     if font_catalog.is_file():
@@ -522,7 +526,8 @@ def _run_job(cfg,task,lease):
     existing=(state_root/task['id']/'events'/'00000000000000000001.json').exists()
     from durable import HOST_JOURNAL_LIMITS
     from model_backend import bind_task,profile_for_task,task_default_model,task_default_reasoning_effort,DEFAULT_TASK_MODEL,DEFAULT_TASK_REASONING_EFFORT,task_service_tier,profile_with_task_tier
-    cfg=dict(cfg)
+    from model_slots import local_benchmark_settings
+    cfg=local_benchmark_settings(cfg,task)
     from customer_models import customer_profile
     customer=customer_profile(state_root,task,lambda path,**options:request(cfg,path,**options))
     if customer is not None:
@@ -547,6 +552,10 @@ def _run_job(cfg,task,lease):
     if not cfg.get('_model_profile'):
         cfg['_task_default_model']=task_default_model(state_root,task['id'],existing,cfg.get('default_model',DEFAULT_TASK_MODEL),cfg.get('default_reasoning_effort',DEFAULT_TASK_REASONING_EFFORT))
         cfg['_task_default_reasoning_effort']=task_default_reasoning_effort(state_root,task['id'])
+    if cfg.get('_single_codex') and (selected is not None or
+            (cfg.get('_task_default_model'),cfg.get('_task_default_reasoning_effort')) !=
+            (cfg['default_model'],cfg['default_reasoning_effort'])):
+        raise ValueError('Existing task model differs from the local benchmark profile')
     # Per-task Fast choice from the website, pinned at first admission. It takes
     # precedence over the worker default_service_tier for every Codex session of
     # this task. The API profile identity above stays unchanged for resume checks.

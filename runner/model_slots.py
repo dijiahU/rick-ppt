@@ -75,6 +75,40 @@ class SlotUnavailable(RuntimeError):
     """The slot is configured but cannot run here (missing CLI, key or command)."""
 
 
+def local_benchmark_settings(cfg, task):
+    """Apply the operator's benchmark settings to this local task only."""
+    path = cfg.get('presentbench_profile')
+    if (not path or cfg.get('deployment_environment') != 'local'
+            or not (task.get('title') or '').startswith('[PresentBench] ')):
+        return dict(cfg)
+    if task.get('execution_backend') != 'codex' or task.get('funding_mode') == 'user_api':
+        raise ValueError('PresentBench requires a Codex-funded task')
+    profile = json.loads(Path(path).read_text())
+    model, effort = profile['model'], profile['reasoning_effort']
+    if (profile['backend'] != 'codex' or profile['login_method'] != 'chatgpt'
+            or not model or effort not in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')):
+        raise ValueError('Invalid local PresentBench profile')
+    slots = {name: {'adapter': 'codex_cli', 'model': model, 'effort': effort}
+             for name in TEXT_SLOTS}
+    for name in ('advisor', 'critique'):
+        slots[name]['one_shot'] = True
+    result = {**cfg, '_single_codex': True, 'model_slots': slots, 'default_model': model,
+              'visual_backend': 'gpt', 'critique_backend': 'gpt',
+              'browser_research': {**(cfg.get('browser_research') or {}),
+                                   'headless': False, 'model': model, 'reasoning_effort': effort}}
+    for stage in ('default', 'author', 'research', 'review', 'critique'):
+        result[stage + '_reasoning_effort'] = effort
+    result.pop('_model_profile', None)
+    return result
+
+
+def pin_codex_session(cfg, config):
+    if cfg.get('_single_codex'):
+        config.update(model=cfg['default_model'], model_provider='openai', forced_login_method='chatgpt',
+                      model_reasoning_effort=cfg['default_reasoning_effort'])
+        config['features']['image_generation'] = False
+
+
 def _legacy(cfg, slot):
     """Translate the pre-2026-11 settings into a slot, so an old worker keeps its behaviour."""
     claude = {'adapter': 'claude_cli', 'model': cfg.get('claude_model', 'opus')}

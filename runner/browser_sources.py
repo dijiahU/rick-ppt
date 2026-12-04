@@ -387,6 +387,8 @@ class BrowserSources:
             policy = self.cfg['browser_research']
             config.update(model=policy.get('model', self.cfg.get('default_model', 'gpt-6.2-sol')),
                           model_reasoning_effort=policy.get('reasoning_effort', HELPER_REASONING_EFFORT))
+            from model_slots import pin_codex_session
+            pin_codex_session(self.cfg, config)
             from model_backend import apply_service_tier
             apply_service_tier(config, self.cfg)
             # This route/encoding was observed in the site's own search UI.
