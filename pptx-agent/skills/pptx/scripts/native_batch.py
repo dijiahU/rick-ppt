@@ -211,7 +211,9 @@ def _prepare(root, parts, document):
             # Per-object values (including explicit null) override defaults.
             # The expanded call uses the same validation, scopes and native API.
             operation = {**copy.deepcopy(defaults.get(op, {})), **operation}
-            for key in ('ink', 'fill', 'stroke', 'colors'):
+            if op == 'shape' and operation.get('gradient') is not None:
+                operation.setdefault('fill', None)
+            for key in ('ink', 'fill', 'stroke', 'colors', 'gradient'):
                 if key in operation:
                     operation[key] = deck_style.resolve(operation[key], style)
             operation = _pixel_geometry(operation, frame)

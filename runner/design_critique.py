@@ -12,114 +12,92 @@ OpenAI-compatible endpoint (`openai_api`), or another installed CLI (`cli`); the
 backend is the fallback.
 """
 import json
+import os
 import shutil
 import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
-from design_inputs import outline_pages, read_deck_plan, read_page_plans
+import design_director
+import design_prompts
+from design_inputs import outline_pages, read_deck_plan, read_page_plans, write_plan_file
 from durable import AppServer, task_configuration
 from model_backend import DEFAULT_TASK_MODEL
 from progress import read_scoped
 from trajectory import record
 
 TOOL = 'pptx_design_critique'
-MAX_CALLS = 3  # cover, the first body page that sets the style, final whole-deck pass (2026-11-21: per-page critique duplicated review and added edit loops)
+MAX_CALLS = 6
+BACKGROUND_WAIT_SECONDS = 360
 MAX_IMAGES = 6
 IMAGE_TYPES = ('.png', '.jpg', '.jpeg', '.webp')
 
-PROMPT = '''You are a demanding art director. A designer has just rendered the slides attached
-below ({pages}). You never saw their reasoning; judge only the pictures (any design sheet below states intent, not proof).
-
-The deck: {brief}
-
-{references}{style}{deck_plan}{plans}Standard: what a master of this register would make for exactly this audience and
-setting (for restrained genres think Swiss and editorial information design, Vignelli,
-FT graphics, Kenya Hara: simple, but every proportion and every empty area decided),
-never a generic AI-generated deck and never merely an average example of the genre.
-A clean page built from the usual parts (title bar, tinted cards, boxes joined by
-lines, dot timelines) is not yet the standard, however tidy; neither is a bare page
-where everything sits boxed inside the margins with no recurring graphic device, no
-element bleeding, overlapping or breaking the grid, and text set flat. Simple is not
-plain.
-
-Registers: restrained genres (lessons, work and weekly reports, academic talks, training)
-look best on white or a quiet tint taken from the deck's imagery, with dark text, one primary colour and at most
-one accent, real pictures and clear charts, a few graphic devices with a job; standard genres
-(proposals, reviews, explainers) add a coloured cover or section style; expressive
-genres (product launches, pitches, brand decks) may use bold colour, full-bleed photos
-and dark surfaces. Content pages are calmer than the cover in every register. Every page is
-held to the craft of a good poster or magazine spread in its register; a restrained page
-reaches it by precision, not effects.
-
-The generic AI look is made of defaults. For each page name the elements a generic
-AI-generated deck would have made the same way (layout, card, kicker, icon, colour,
-equal sizes, centring) and say what a designer would decide instead for this content,
-using the attached real references where they apply.
-
-Write in {language}. {audience_check}Start with "DECK DIRECTION": is the register right for this genre and
-setting, and keep or change the overall direction (surface and palette, type, image
-treatment), in two to four sentences. With three or more pages add "RHYTHM": which pages
-carry weight and which rest, and whether they all weigh the same. Then for each page:
-"GLANCE": what a viewer takes away in three seconds and where the eye goes first, second
-and third, judged from the picture alone (the designer compares it with what the page
-was meant to say); a score out of 10 against that standard; "ASKS": three to five
-questions generated from this page's own content and picture, never from a reusable
-checklist. Each question points at a visible region or object (the empty lower half, the
-right-hand card, the cropped umbrella, the caption under the chart) and is answered with
-a decision: keep, or change to a named alternative. Ask about emptiness against
-breathing, whether this page would look like an ordinary generated deck and which
-element gives it away, whether the image should be cropped, inset, full-bleed or
-replaced, whether the type suits this subject and register, and which detail (rule,
-corner mark, leader line, node, contour, texture, icon treatment, caption style) would
-make the page belong to this deck. Reuse a question only when the page genuinely has the
-same symptom; do not ask what any slide could be asked.
-"DETAIL": the one small decision that would make this page unmistakably this deck, and
-the one generic default (equal cards, floating labels, stock palette, default icon set,
-undecorated callout) to remove; "KEEP": the one thing that
-works and must survive the changes; and up to six numbered instructions the designer
-can execute immediately. Each instruction names the object
-or region, the exact change (size, position, colour, crop, replace with a real
-photo or a generated illustration or a library icon, delete, regroup, realign) and the
-visible result it should produce. For a set of consecutive pages, also name the
-structural device that repeats and one content-led alternative that breaks the
-repetition without changing the deck's language. Look for these symptoms but turn each
-into this page's question rather than reporting the list: subjects described in text
-instead of shown, small or missing pictures, pictograms or objects drawn from
-primitive shapes, the same card grid repeated, default-looking palettes (navy or dark
-"tech" themes on unrelated subjects), weak focal point, crowded or empty areas,
-misalignment, unattached labels, small text for the viewing setting. Skip what is
-already good; do not praise. No facts or content changes beyond presentation.
-
-Fixed project constraints (never suggest otherwise): font choice is open ({fonts}); suggest a
-different face only when it does not suit the script, register or requested style (Japanese text
-needs a Japanese face, not SimSun or DengXian); hierarchy from size, spacing and weights; a tinted ground is fine when it is the deck's
-declared background in deck-style.json (taken from its imagery or references), never a
-default off-white; slides stay native and editable.
-'''
+PROMPT = design_prompts.CRITIQUE_PROMPT_TEMPLATE
 
 
 def enabled(cfg):
     return cfg.get('design_critique', True) is not False and not cfg.get('_customer_funded')
 
 
+def _read_object(job, name):
+    try:
+        data = json.loads(read_scoped(job, name, 2 * 1024 * 1024))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 class DesignCritique:
-    def __init__(self, cfg, job, *, tick=None, trajectory=None, reporter=None):
+    def __init__(self, cfg, job, *, tick=None, trajectory=None, reporter=None, art_session=None):
         self.cfg = cfg; self.job = Path(job).resolve(strict=True)
         self.tick = tick; self.trajectory = trajectory; self.reporter = reporter
         self.folder = self.job / 'design-critique'
-        self.lock = threading.Lock(); self.started = 0; self.ready = []; self.running = 0
-        self.previous = len(list(self.folder.glob('*.json'))) if self.folder.is_dir() else 0
+        self.lock = threading.Lock(); self.started = 0; self.ready = []
+        self.art_session = art_session
+        self.condition = threading.Condition(self.lock)
+        self.pending = deque()
+        self.threads = self.pending
+        self.next_ticket = self.serving_ticket = 0
+        self.closed = False
+        self.submitted_pages = set()
+        receipts = list(self.folder.glob('*.json'))
+        self.previous = len(receipts)
+        for path in receipts:
+            pages = _read_object(self.job, path.relative_to(self.job)).get('pages')
+            if isinstance(pages, list):
+                self.submitted_pages.update(p for p in pages if type(p) is int and p > 0)
+
+    def scheduled_checkpoints(self):
+        brief = design_director.read_director_brief(self.job) or {}
+        if not brief.get('critique_checkpoints'):
+            return []
+        total = _read_object(self.job, 'request.json').get('pages')
+        return design_director.normalize_checkpoints(brief['critique_checkpoints'], total)
+
+    def due_checkpoint(self, next_page_number):
+        checkpoints = self.scheduled_checkpoints()
+        with self.lock:
+            return next((cp for cp in checkpoints if cp['after_page'] < next_page_number
+                         and not self.submitted_pages.issuperset(cp['pages'])), None)
+
+    def _call_limit(self, checkpoints):
+        return max(int(self.cfg.get('design_critique_max_calls', MAX_CALLS)), len(checkpoints))
 
     def specs(self):
+        reviewer = ('the task’s art director in the ongoing session'
+                    if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique')
+                    else 'a fresh reviewer')
         return [{'type': 'function', 'name': TOOL, 'description': (
-            'Independent art-director critique of rendered pages by a fresh reviewer. Pass task-local render images and '
+            f'Art-director critique of rendered pages by {reviewer}. Pass task-local render images and '
             'optionally real reference examples of this genre. By default it runs in the background and returns at once: '
             'keep working, and the finished instructions arrive with your next pptx_page_design_context result (or the '
-            'next call of this tool). Set wait=true to block for the result, e.g. for the final whole-deck pass. '
-            'At most three requests per task: the cover, the first body page that sets the style, and a final whole-deck pass; other pages need none.'),
+            'next study or critique call). Follow the director checkpoint groups when scheduled: submit all listed '
+            'renders in page order, continue after async submission, and use wait=true on the final group to '
+            'collect pending feedback. '
+            f'At most {self._call_limit(self.scheduled_checkpoints())} requests per task.'),
             'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['images'], 'properties': {
                 'images': {'type': 'array', 'minItems': 1, 'maxItems': MAX_IMAGES, 'items': {'type': 'string'},
                            'description': 'Task-relative paths of page renders, in page order.'},
@@ -127,13 +105,17 @@ class DesignCritique:
                           'description': 'Page numbers of those renders. Pass these when reviewing a subset so the critic receives the matching design sheets.'},
                 'reference_images': {'type': 'array', 'maxItems': 3, 'items': {'type': 'string'},
                                      'description': 'Optional task-relative images of real examples to compare against.'},
-                'wait': {'type': 'boolean', 'description': 'Block until the critique is ready (default false).'}}}}]
+                'wait': {'type': 'boolean', 'description': 'Override the checkpoint mode. True also collects pending background feedback.'}}}}]
 
     def deliver(self):
         """Finished background critiques not yet handed to the author, as one text block."""
         with self.lock:
-            ready, self.ready = self.ready, []
-            running = self.running
+            return self._take_ready()
+
+    def _take_ready(self):
+        """Caller holds the lock while draining the one-shot feedback queue."""
+        ready, self.ready = self.ready, []
+        running = len(self.threads)
         if not ready:
             return ''
         text = '\n\n'.join(ready)
@@ -151,64 +133,194 @@ class DesignCritique:
             raise ValueError(f'{name}: use a task-local PNG/JPEG/WebP file')
         return path
 
-    def _registered_references(self):
-        """Real works the author inspected and registered, so the critic compares against them."""
-        try:
-            plan = json.loads(read_scoped(self.job, 'decision-plan.json', 2 * 1024 * 1024))
-        except (OSError, ValueError):
-            return []
-        found = []
-        for ref in plan.get('references') or []:
-            evidence = ref.get('evidence') if isinstance(ref, dict) else None
-            if isinstance(evidence, str) and ref.get('inspection') == 'local_image':
-                try:
-                    found.append(self._image(evidence))
-                except (OSError, ValueError):
-                    continue
-            if len(found) == 3:
-                break
-        return found
+    def _reference_applications(self, pages):
+        outline = outline_pages(self.job)
+        numbers = {outline[p - 1]['id']: p for p in pages if 1 <= p <= len(outline)}
+        plan = _read_object(self.job, 'decision-plan.json')
+        applications = []
+        refs = plan.get('references')
+        if not isinstance(refs, list):
+            return applications
+        for ref in refs:
+            if not isinstance(ref, dict):
+                continue
+            targets = set()
+            apps = ref.get('applications')
+            for app in apps if isinstance(apps, list) else ():
+                if isinstance(app, dict) and isinstance(app.get('pages'), list):
+                    targets.update(numbers[p] for p in app['pages'] if isinstance(p, str) and p in numbers)
+            applications.append((ref, sorted(targets)))
+        return applications
+
+    def _registered_references(self, pages=None, *, applications=None):
+        if applications is None:
+            applications = self._reference_applications(pages or [])
+        matching, fallback = [], []
+        for ref, targets in applications:
+            if ref.get('inspection') != 'local_image' or not isinstance(ref.get('evidence'), str):
+                continue
+            try:
+                path = self._image(ref['evidence'])
+            except (OSError, ValueError):
+                continue
+            group = matching if targets else fallback
+            if path not in group:
+                group.append(path)
+        return (matching or fallback)[:3]
+
+    def _borrowing_principles(self, applications):
+        receipts = _read_object(self.job, 'design-study/migrate.json')
+        def key(path):
+            return os.path.normpath(path.replace('\\', '/')) if isinstance(path, str) else None
+        by_path = {key(path): row for path, row in receipts.items() if isinstance(row, dict)}
+        rows = []
+        for ref, targets in applications:
+            if not targets:
+                continue
+            receipt = by_path.get(key(ref.get('evidence'))) or by_path.get(key(ref.get('source'))) or {}
+            principle, distance = receipt.get('principle'), ref.get('distance')
+            if not isinstance(principle, str) or not principle.strip():
+                continue
+            migrations = receipt.get('migrations')
+            migration = next((m.get('page') for m in migrations if isinstance(m, dict) and m.get('distance') == distance),
+                             None) if isinstance(migrations, list) else None
+            rows.append({'id': ref.get('id'), 'pages': targets, 'distance': distance, 'principle': principle,
+                         'migration_page': migration, 'evidence': ref.get('evidence')})
+        return 'APPLIED BORROWING PRINCIPLES:\n' + json.dumps(rows, ensure_ascii=False) + '\n\n' if rows else ''
 
     def handle(self, params):
         args = params.get('arguments') or {}
-        with self.lock:
-            if self.previous + self.started >= MAX_CALLS:
-                return self.reply(False, 'Design critique limit reached for this task; apply the earlier instructions.')
+        schedule = self.scheduled_checkpoints()
+        wait = args.get('wait')
         try:
             images = [self._image(n) for n in args.get('images') or []][:MAX_IMAGES]
             references = [self._image(n) for n in args.get('reference_images') or []][:3]
-        except (OSError, ValueError) as error:
-            return self.reply(False, str(error))
-        if not images:
-            return self.reply(False, 'Pass at least one rendered page image.')
-        if not references:
-            references = self._registered_references()
-        pages = args.get('pages') or list(range(1, len(images) + 1))
-        with self.lock:
-            self.started += 1
-        if args.get('wait'):
-            reply = self._run(images, references, pages, self.tick)
-            earlier = self.deliver()
-            if earlier:
-                reply['contentItems'][0]['text'] = earlier + '\n\n' + reply['contentItems'][0]['text']
-            return reply
-        with self.lock:
-            self.running += 1
+            if not images:
+                raise ValueError('Pass at least one rendered page image.')
+            pages = args.get('pages', list(range(1, len(images) + 1)))
+            if (not isinstance(pages, list) or len(pages) != len(images)
+                    or any(type(p) is not int or p < 1 for p in pages) or len(set(pages)) != len(pages)):
+                raise ValueError('Pass one distinct positive page number for each submitted render.')
+        except (OSError, ValueError, TypeError) as error:
+            reply = self.reply(False, str(error))
+        else:
+            checkpoint = next((cp for cp in schedule if cp['pages'] == sorted(pages)), None)
+            if wait is None:
+                wait = (checkpoint['mode'] == 'sync' if checkpoint else
+                        self.cfg.get('critique_sync_early_pages', False) and any(p in (1, 2) for p in pages))
+            reply = self._submit(images, references, pages, wait, self._call_limit(schedule),
+                                 checkpoint['focus'] if checkpoint else '')
+        return self._collect_background(reply) if wait else reply
+
+    def _submit(self, images, references, pages, wait, limit, focus):
         def background():
+            with self.condition:
+                self.condition.wait_for(lambda: self.closed or ticket == self.serving_ticket)
+                if self.closed:
+                    try:
+                        self.pending.remove(thread)
+                    except ValueError:
+                        pass
+                    self.condition.notify_all()
+                    return
+            text = None
             try:
-                reply = self._run(images, references, pages, None, report=False)
+                reply = self._run(images, references, pages, None, report=False, checkpoint_focus=focus)
                 text = reply['contentItems'][0]['text']
             except Exception as error:  # a failed critique must never break authoring
                 text = f'Critique of pages {pages} failed ({type(error).__name__}); continue with your own render check.'
-            with self.lock:
-                self.ready.append(f'[pages {", ".join(map(str, pages))}]\n' + text)
-                self.running -= 1
-        threading.Thread(target=background, name='pptx-design-critique', daemon=True).start()
-        earlier = self.deliver()
-        return self.reply(True, (earlier + '\n\n' if earlier else '') + f'Critique of pages {pages} started in the background. '
-                          'Keep working; its instructions will arrive with your next pptx_page_design_context result.')
+            finally:
+                with self.condition:
+                    if text is not None:
+                        self.ready.append(f'[pages {", ".join(map(str, pages))}]\n' + text)
+                    try:
+                        self.pending.remove(thread)
+                    except ValueError:
+                        pass
+                    self.serving_ticket += 1
+                    self.condition.notify_all()
 
-    def _run(self, images, references, pages, tick, report=True):
+        deadline = time.monotonic() + BACKGROUND_WAIT_SECONDS
+        while True:
+            with self.lock:
+                if self.closed:
+                    return self.reply(False, 'Design critique closed for this task.')
+                if self.previous + self.started >= limit:
+                    return self.reply(False, 'Design critique limit reached for this task; apply the earlier instructions.')
+                if wait or len(self.pending) < 2:
+                    if not wait:
+                        ticket = self.next_ticket
+                        thread = threading.Thread(target=background, name='pptx-design-critique', daemon=True)
+                        try:
+                            thread.start()
+                        except RuntimeError as error:
+                            return self.reply(False, f'Could not start background critique: {error}. Retry submission.')
+                        self.next_ticket += 1
+                        self.pending.append(thread)
+                        earlier = self._take_ready()
+                    self.started += 1
+                    self.submitted_pages.update(pages)
+                    break
+                oldest = self.pending[0]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self.reply(False, 'Background critique queue is full. Retry when a critique finishes.')
+            oldest.join(timeout=remaining)
+        if not wait:
+            return self.reply(True, (earlier + '\n\n' if earlier else '') + f'Critique of pages {pages} started in the background. '
+                              'Keep working; its instructions will arrive with your next page context, study or critique call.')
+        # Drain queued background groups strictly before running the sync critique so wait=true never overtakes earlier groups.
+        with self.lock:
+            queued = tuple(self.pending)
+        for thread in queued:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+        with self.lock:
+            if self.closed:
+                return self.reply(False, 'Design critique closed for this task.')
+        return self._run(images, references, pages, self.tick, checkpoint_focus=focus)
+
+    def _collect_background(self, reply):
+        with self.lock:
+            pending = tuple(self.threads)
+        deadline = time.monotonic() + BACKGROUND_WAIT_SECONDS
+        for thread in pending:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+        with self.lock:
+            earlier = self._take_ready()
+            remaining = len(self.threads)
+        if earlier:
+            reply['contentItems'][0]['text'] = earlier + '\n\n' + reply['contentItems'][0]['text']
+        if remaining:
+            reply['contentItems'][0]['text'] += f'\n{remaining} background critique(s) still pending after the wait.'
+        return reply
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify_all()
+            pending = tuple(self.pending)
+        deadline = time.monotonic() + BACKGROUND_WAIT_SECONDS
+        for thread in pending:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+
+    def _upcoming_pages(self, pages):
+        outline = outline_pages(self.job)
+        brief = design_director.read_director_brief(self.job) or {}
+        blueprint = brief.get('page_blueprint')
+        planned = {row['page']: row for row in blueprint if isinstance(row, dict) and type(row.get('page')) is int
+                   } if isinstance(blueprint, list) else {}
+        rows = []
+        for n in range(max(pages) + 1, max(pages) + 4):
+            slide = outline[n - 1] if n <= len(outline) else {}
+            design = planned.get(n, {})
+            if slide or design:
+                row = {'page': n, 'role': design.get('role') or slide.get('role') or slide.get('kind'),
+                       'title': slide.get('title') or design.get('title'),
+                       'intent': design.get('intent') or slide.get('summary')}
+                rows.append({key: value for key, value in row.items() if value})
+        return json.dumps(rows, ensure_ascii=False) if rows else ''
+
+    def _run(self, images, references, pages, tick, report=True, *, checkpoint_focus=''):
         request = json.loads(read_scoped(self.job, 'request.json', 200000))
         brief = json.dumps({k: request.get(k) for k in ('title', 'brief', 'style', 'pages', 'language') if request.get(k)},
                            ensure_ascii=False)[:6000]
@@ -217,6 +329,9 @@ class DesignCritique:
         record(self.trajectory, 'emit', 'design_critique.request', {'id': ident, 'images': [str(p.relative_to(self.job)) for p in images]})
         if self.reporter and report:
             self.reporter.event('working', 'Independent design critique of the first rendered pages', state='started', category='review')
+        applications = self._reference_applications(pages)
+        if not references:
+            references = self._registered_references(pages, applications=applications)
         with tempfile.TemporaryDirectory(prefix='pptx-critique-') as temp:
             work = Path(temp).resolve()
             copies = []; copies_source = []
@@ -225,6 +340,9 @@ class DesignCritique:
                 copies_source.append((path, target.name))
             ref_text = ('The first %d attached image(s) are real reference examples of this genre; the rest are the '
                         'designer\'s pages.\n\n' % len(references)) if references else ''
+            if references:
+                ref_text += 'Reference images in attachment order: ' + json.dumps(
+                    [str(p.relative_to(self.job)) for p in references], ensure_ascii=False) + '.\n\n'
             style = ''
             try:
                 deck = json.loads(read_scoped(self.job, 'deck-style.json', 20000))
@@ -264,21 +382,35 @@ class DesignCritique:
                 pass
             from font_assets import deployment_defaults
             fonts = deployment_defaults()
-            prompt = PROMPT.format(pages='pages ' + ', '.join(map(str, pages)), brief=brief, references=ref_text, language=language, style=style,
-                                   deck_plan=deck_plan, audience_check=audience_check, plans=plans,
-                                   fonts=f"defaults {fonts['east_asian']} for Chinese and {fonts['latin']} for Latin, DengXian and Arial for display")
+            common = dict(pages='pages ' + ', '.join(map(str, pages)), references=ref_text, language=language,
+                style=style, plans=plans,
+                fonts=f"defaults {fonts['east_asian']} for Chinese and {fonts['latin']} for Latin, DengXian and Arial for display",
+                checkpoint_focus=('CHECKPOINT FOCUS:\n' + checkpoint_focus + '\n\n') if checkpoint_focus else '',
+                borrowing_principles=self._borrowing_principles(applications))
             text = backend = None
             # A second model's eye (2026-11-21): the configured critique model answers when
             # available; the author backend is the fallback.
             import claude_vision
-            if claude_vision.available(self.cfg, 'critique'):
+            answer = None
+            if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
+                prompt = design_prompts.build_persistent_critique_prompt(**common, upcoming_pages=self._upcoming_pages(pages))
+                try:
+                    answer = self.art_session.ask(prompt, copies, timeout=360, stage='critique')
+                except claude_vision.ClaudeUnavailable as error:
+                    record(self.trajectory, 'emit', 'design_critique.session_fallback', {'id': ident, 'reason': str(error)})
+            if answer is None:
+                director = design_director.format_director_brief_for_prompt(self.job)
+                prompt = design_prompts.build_critique_prompt(**common, brief=brief, deck_plan=deck_plan, audience_check=audience_check,
+                    director_brief=('Art director brief (design-brief.json):\n' + director + '\n\n') if director else '')
+                if claude_vision.available(self.cfg, 'critique'):
                     try:
                         answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique')
-                        text, backend = answer['text'][:20000], str(answer.get('adapter') or 'claude') + ':' + answer['model']
-                        record(self.trajectory, 'emit', 'design_critique.claude', {'id': ident, 'usage': answer['usage'],
-                                                                                   'seconds': answer['seconds']})
                     except claude_vision.ClaudeUnavailable as error:
                         record(self.trajectory, 'emit', 'design_critique.fallback', {'id': ident, 'reason': str(error)})
+            if answer is not None:
+                text, backend = answer['text'][:20000], str(answer.get('adapter') or 'claude') + ':' + answer['model']
+                record(self.trajectory, 'emit', 'design_critique.claude', {'id': ident, 'usage': answer.get('usage'),
+                                                                           'seconds': answer.get('seconds')})
         if text is None:
           with tempfile.TemporaryDirectory(prefix='pptx-critique-gpt-') as temp:
             work = Path(temp).resolve()
@@ -305,8 +437,8 @@ class DesignCritique:
                 text = server.result_text(thread, turn)[:20000]
             backend = 'gpt:' + config['model']
         self.folder.mkdir(exist_ok=True)
-        (self.folder / f'{ident}.json').write_text(json.dumps({'pages': pages, 'critique': text, 'backend': backend,
-            'seconds': round(time.monotonic() - started, 1)}, ensure_ascii=False, indent=1))
+        receipt = {'pages': pages, 'critique': text, 'backend': backend, 'seconds': round(time.monotonic() - started, 1)}
+        write_plan_file(self.folder, f'{ident}.json', json.dumps(receipt, ensure_ascii=False, indent=1).encode('utf-8'))
         record(self.trajectory, 'emit', 'design_critique.result', {'id': ident, 'pages': pages, 'chars': len(text)})
         if self.reporter and report:
             self.reporter.event('edited', 'Design critique returned', state='completed', category='review')

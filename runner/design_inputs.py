@@ -33,7 +33,7 @@ ANCHOR_FIELDS = {
     'form': (4, 'form 写这页借用的现实物件或现实版式（小票、豆袋标签、工牌、车票、会议纪要、日历……）；确实没有就写“无：”加原因。'),
     'average': (6, 'average 写这页内容最常见、最平均的做法（例如“标题加三张等宽卡片”“标题加两行公式和填空线”），这一页不采用它，至少 6 个字。'),
 }
-PLAN_FIELDS = {*PLAN_TEXT, *ANCHOR_FIELDS, 'reading_order', 'reference'}
+PLAN_FIELDS = {*PLAN_TEXT, *ANCHOR_FIELDS, 'reading_order', 'reference', 'detail_watch'}
 CRAFT_REFERENCES = {f'craft-{move}' for move in reference_library.CRAFT_MOVES}
 CRAFT_REPEAT = ('已有 {count} 页参考同一个 {ref}。按这页真正缺的东西选：缺视觉主体用 craft-2（把答案放大成字图），'
                 '缺分区用 craft-1（第二个面），层级乱用 craft-5，对不齐用 craft-4，整套缺统一记号用 craft-3；'
@@ -231,6 +231,7 @@ class PageDesignInputs:
                                   'average': {'type': 'string', 'description': 'For page_plan: the most common, average layout for this content, which this page will not use.'},
                                   'device': {'type': 'string', 'description': 'For ordinary plans, describe in at least four characters how this page uses a second surface, display type or recurring mark from quiet_system.'},
                                   **{field: {'type': 'string'} for field in PLAN_TEXT},
+                                  'detail_watch': {'type': 'string', 'description': 'Optional sentence naming one visible detail to verify on the render.'},
                                   'hero': {'type': 'string', 'description': 'Name the focal element and how much of the page it occupies.'},
                                   'visual_idea': {'type': 'string', 'description': 'Describe the visible idea in at least 12 characters and name a concrete word or number from takeaway or hero.'},
                                   'rejected': {'type': 'string', 'description': 'In at least 8 characters, name an alternative and why it makes the page harder to read.'},
@@ -296,7 +297,7 @@ class PageDesignInputs:
             issues.append('page_id 必须对应大纲中的唯一页面。')
         if issues:
             return self.reply(False, {'status': 'invalid', 'issues': issues})
-        plan = {field: args[field].strip() for field in (*PLAN_TEXT, *ANCHOR_FIELDS, 'device', 'reference')
+        plan = {field: args[field].strip() for field in (*PLAN_TEXT, *ANCHOR_FIELDS, 'device', 'reference', 'detail_watch')
                 if isinstance(args.get(field), str) and args[field].strip()}
         plan.update(kind=args['kind'], reading_order=[phrase.strip() for phrase in args['reading_order']])
         try:
@@ -338,6 +339,8 @@ class PageDesignInputs:
         if plan:
             details['plan'] = {field: plan.get(field) for field in ('takeaway', 'hero', 'reading_order', 'visual_idea',
                                                                      'anchor', 'form', 'average')}
+            if 'detail_watch' in plan:
+                details['plan']['detail_watch'] = plan['detail_watch']
             details['plan_check'] = PLAN_CHECK
         return {**details, **context}
 

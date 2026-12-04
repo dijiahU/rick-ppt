@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "description": "Curated Design Case Vault: reusable high-craft slide transformations, editorial layouts, and world-anchored visual metaphors for Neon Art Director retrieval.",
+  "cases": [
+    {
+      "id": "case-01-latte-cost-ledger",
+      "title": "Cost Breakdown: From 3 Equal Cards to Swiss Ledger (V2) & Thermal Café Receipt (V3)",
+      "archetype": "data_breakdown",
+      "medium": "pure_layout_no_photo",
+      "registers": ["restrained", "standard", "expressive"],
+      "v2_vs_v3_rule": "Use V2 Swiss editorial ledger for formal/board/financial/academic talks; push to V3 stylized native-vector thermal receipt for consumer, retail, brand, or storytelling talks.",
+      "rejected_default": "Cool grey background, navy+orange palette, 3 equal-width rounded white cards with 01/02/03 circle badges giving 49% and 10% identical visual weight, and a bottom takeaway pill burying the $0.58 profit.",
+      "transferable_principle": "Lead with the punchline figure in decoupled multi-weight typography, encode proportions at true physical scale (proportional ribbon + bracket callout), lock bottom-left metadata flush with the ledger base so whitespace breathes, and optionally cast the breakdown as a crisp native-vector real-world receipt with inline share bars and an angled ink margin stamp.",
+      "world_anchor": "Thermal café receipt with serrated zigzag tear edges, minimal line cup emblem, inline micro-bars, barcode, and tilted terracotta rubber stamp (zero clipart).",
+      "assets": {
+        "v0_default": "cases/case-01-latte-cost-ledger/case1-v0-default.png",
+        "v1_refactor": "cases/case-01-latte-cost-ledger/case1-v1-refactor.png",
+        "v2_editorial": "cases/case-01-latte-cost-ledger/case1-v2-master.png",
+        "v3_world_anchor": "cases/case-01-latte-cost-ledger/case1-v3-receipt.png",
+        "source_pptx": "cases/case-01-latte-cost-ledger/plan-examples-demo.pptx"
+      }
+    },
+    {
+      "id": "case-02-text-only-principles",
+      "title": "Pure Text Principles: From 2x2 Boxed Icon Cards to Swiss Typographic Index",
+      "archetype": "text_only_principles",
+      "medium": "pure_layout_no_photo",
+      "registers": ["restrained", "standard"],
+      "v2_vs_v3_rule": "When a slide has zero photos and zero numbers, do not invent decorative cards or generic icons. Use extreme typographic scale contrast (5x+) and hairline structure; for expressive/editorial talks, optionally anchor to a copy-editor proof sheet or cockpit checklist.",
+      "rejected_default": "Centered title + orange dash over a 2x2 grid of identical rounded white cards with circled 01–04 icons.",
+      "transferable_principle": "Split asymmetrically (~38/62): anchor a giant 40pt+ serif manifesto statement on the left pole with a bottom-locked colophon, and set the 3–4 rules on the right as full-width hairline index rows with muted large numerals (accenting only rule 01) and crisp sans headlines—zero boxes, zero icons.",
+      "world_anchor": "Swiss book colophon & editorial index spread (optional expressive variants: red-pencil proof sheet, aviation checklist).",
+      "assets": {
+        "v0_default": "cases/case-02-text-only-principles/text-case-v0-default.png",
+        "v2_editorial": "cases/case-02-text-only-principles/text-case-v2-editorial.png",
+        "source_pptx": "cases/case-02-text-only-principles/case2-text-principles.pptx"
+      }
+    },
+    {
+      "id": "case-03-espresso-fullbleed-gradient",
+      "title": "Breaking Stiff 50/50 Text-Left / Image-Right via Full-Bleed Photo + Native Gradient Veil",
+      "archetype": "photo_and_specs",
+      "medium": "full_bleed_photography",
+      "registers": ["standard", "expressive", "celebratory"],
+      "v2_vs_v3_rule": "Whenever you have a strong photograph with natural dark or quiet negative space on one side, never shrink it into a bordered right-hand box.",
+      "rejected_default": "Left column stacking 3 rounded white cards; right column shrinking a moody photograph inside a white-matted rectangle with a centered Fig. 1 caption.",
+      "transferable_principle": "Bleed the photograph 100% edge-to-edge, apply a smooth multi-stop native OOXML linear gradient veil (gradFill, opaque-to-transparent) over the image's dark/quiet side so display typography reads cleanly while the focal subject stays 100% untouched, and replace boxed cards with one unboxed horizontal hairline spec strip.",
+      "world_anchor": "Editorial magazine full-bleed feature spread with darkroom vignette.",
+      "assets": {
+        "v0_default": "cases/case-03-espresso-fullbleed-gradient/case2-v0-default.png",
+        "v1_fullbleed": "cases/case-03-espresso-fullbleed-gradient/case2-v1-gradient.png"
+      }
+    }
+  ]
+}

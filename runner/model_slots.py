@@ -23,6 +23,7 @@ Adapters
     codex_cli   the existing Codex agent for a whole phase (author/research/review turn);
                 `provider` points that session at another OpenAI-compatible endpoint
     claude_cli  one-shot Claude Code CLI call (`claude -p`), images and JSON schema
+    agy_cli     one-shot agy CLI call with staged images and a JSON schema file
     openai_api  one-shot HTTP call to an OpenAI-compatible endpoint, images as data URLs
     cli         one-shot call to any installed CLI; `{prompt}`/`{model}`/`{images}` in
                 the command, or the prompt on stdin
@@ -36,9 +37,9 @@ import os
 import shutil
 from pathlib import Path
 
-SLOTS = ('author', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_generation')
+SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_generation')
 TEXT_SLOTS = tuple(s for s in SLOTS if s != 'image_generation')
-ADAPTERS = ('codex_cli', 'claude_cli', 'openai_api', 'cli')
+ADAPTERS = ('codex_cli', 'claude_cli', 'agy_cli', 'openai_api', 'cli')
 
 # OpenAI-compatible endpoints. `wire` is the API shape; `key_env` is the conventional variable.
 API_PRESETS = {
@@ -133,12 +134,25 @@ def slot_config(cfg, slot):
     if configured is not None:
         if not isinstance(configured, dict):
             raise ValueError('model_slots.' + slot + ' must be an object')
-        chosen = {**chosen, **configured}
+        # An agy slot has its own binary and model defaults, even on a legacy Claude worker.
+        chosen = dict(configured) if configured.get('adapter') == 'agy_cli' else {**chosen, **configured}
     return validate(slot, chosen)
 
 
 def validate(slot, value):
     """Reject a slot that cannot be dispatched, with the field that is wrong."""
+    if value.get('adapter') == 'agy_cli':
+        extra = value.keys() - {'adapter', 'model', 'effort', 'executable', 'settings_override'}
+        if extra:
+            raise ValueError(f'model_slots.{slot}: unknown agy_cli fields: ' + ', '.join(sorted(extra)))
+        for key in ('model', 'executable'):
+            if key in value and not (isinstance(value[key], str) and value[key].strip()):
+                raise ValueError(f'model_slots.{slot}.{key} must be a non-empty string')
+        if 'effort' in value and value['effort'] not in ('low', 'medium', 'high', 'xhigh', 'max'):
+            raise ValueError(f'model_slots.{slot}.effort must be low, medium, high, xhigh or max')
+        if 'settings_override' in value and not isinstance(value['settings_override'], dict):
+            raise ValueError(f'model_slots.{slot}.settings_override must be an object')
+        return {'model': 'gemini-4-neon-high', 'settings_override': {'modelProvider': ''}, **value}
     value = {k: v for k, v in value.items() if v is not None}
     adapter = value.get('adapter', 'codex_cli')
     if adapter not in ADAPTERS and adapter != 'host':
@@ -202,6 +216,12 @@ def resolve(cfg, slot):
     adapter = value.get('adapter', 'codex_cli')
     if adapter == 'openai_api':
         return {**value, 'api_key': _key_for(slot, value)}
+    if adapter == 'agy_cli':
+        binary = value.get('executable') or cfg.get('agy_cli') or shutil.which('agy') or Path.home() / '.local/bin/agy'
+        path = Path(binary).expanduser()
+        if not path.is_file():
+            raise SlotUnavailable(f'model_slots.{slot}: the agy CLI is not installed')
+        return {**value, 'executable': str(path.absolute())}
     if adapter == 'claude_cli':
         from claude_vision import cli as claude_executable
         executable = value.get('executable') or claude_executable(cfg)
@@ -235,7 +255,7 @@ def describe(cfg):
             report[slot] = {'error': str(error)[:160]}
             continue
         row = {'adapter': value.get('adapter', 'codex_cli')}
-        for key in ('model', 'preset', 'base_url', 'command'):
+        for key in ('model', 'effort', 'preset', 'base_url', 'command'):
             if value.get(key) is not None:
                 row[key] = value[key] if key != 'command' else value[key][:1] + ['…']
         row['available'] = available(cfg, slot)

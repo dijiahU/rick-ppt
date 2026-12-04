@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 from review_materials import prepare_review_materials
 from review_sessions import ReviewSessionError
@@ -43,6 +44,68 @@ class ReviewMaterialsTests(unittest.TestCase):
 
     def save(self):
         (self.root / 'review-index.json').write_text(json.dumps(self.index))
+
+    def test_review_slot_instructions_contact_order_and_generated_tell_routing(self):
+        import design_completion
+        import workflow
+        skill = self.root / 'plugin/skills/pptx'
+        (skill / 'assets').mkdir(parents=True)
+        (skill / 'references').mkdir()
+        (skill / 'assets/workflow-choices.json').write_text('{"version":4}')
+        for guide in ('visual-review.md', 'design-completion.md'):
+            (skill / 'references' / guide).write_text('review fixture')
+        (self.root / 'design-brief.json').write_text('{}')
+        self.index['page_contacts'] *= 2
+        (self.root / 'unselected.jpg').touch()
+        self.index['page_contacts'].append({'path': 'unselected.jpg'})
+        run = object.__new__(workflow.Execution)
+        run.job, run.stages, run.threads, run.trace = self.root, [], [], Mock()
+        cases = [('visual', 7, 'agy_cli'), ('visual', 6, 'agy_cli'), ('visual', 7, 'claude_cli'),
+                 ('content-first', 7, 'agy_cli'), ('content-first', 7, 'claude_cli')]
+        for role, count, adapter in cases:
+            with self.subTest(role=role, count=count, adapter=adapter):
+                numbers = list(range(1, count + 1))
+                self.index['slides'] = [{'page': n} for n in numbers]
+                self.index['reading_pages'] = []
+                for n in numbers:
+                    name = f'reading-page-{n}.png'
+                    (self.root / name).write_bytes(name.encode())
+                    (self.root / f'page-{n}.png').touch()
+                    self.index['reading_pages'].append({'page': n, 'path': name, 'bytes': len(name),
+                                                        'sha256': hashlib.sha256(name.encode()).hexdigest()})
+                self.save()
+                files = {p.name for p in self.root.iterdir() if p.is_file() and p.name != 'unselected.jpg'}
+                slot = 'visual_review' if role == 'visual' else 'content_review'
+                run.cfg = {'plugin': str(self.root / 'plugin'), 'model_slots': {slot: {'adapter': adapter}}}
+                sessions = Mock(identity={'artifact': {'sha256': 'a' * 64}}, source_identity=None)
+                sessions.role.return_value.cached.return_value = None
+                result = {'findings': [], 'pages_reviewed': numbers, 'summary': 'review', 'limitations': []}
+                if role == 'visual':
+                    result['design_assessment'] = {'audience_fit': 'clear audience', 'sequence': 'clear sequence',
+                                                   'reference_transfer': 'clear reference', 'readiness': 'ready',
+                                                   'primary_findings': []}
+                with patch('claude_vision.available', return_value=True), \
+                        patch('claude_vision.ask', return_value={'model': 'fake', 'seconds': 0, 'structured': result}) as ask, \
+                        patch('design_completion.normalize_derived', wraps=design_completion.normalize_derived) as normalize:
+                    run.review_pass(role, 'review', 'Review.', self.root, files, sessions, lambda: None, count)
+                _, prompt, images, _ = ask.call_args.args
+                expected = [f'page-{n}.png' if role == 'visual' else f'reading-page-{n}.png' for n in numbers]
+                expected.append('native-state-contact-1.jpg')
+                long_agy_visual = role == 'visual' and adapter == 'agy_cli' and count >= 7
+                if long_agy_visual:
+                    expected.insert(0, 'contact-1.jpg')
+                self.assertEqual([p.name for p in images], expected)
+                self.assertEqual('MULTI-PAGE INSPECTION' in prompt, long_agy_visual)
+                self.assertEqual('DESIGN-CONVERSATION VISUAL REVIEW LENS' in prompt, role == 'visual')
+                self.assertEqual("deck's stated occasion" in prompt, role == 'visual')
+                self.assertEqual('SINGLE-PASS REVIEW: use read_file' in prompt, adapter == 'agy_cli')
+                self.assertEqual('Use read_file only on the isolated' in prompt, adapter == 'agy_cli')
+                self.assertEqual('files named above cannot be opened' in prompt, adapter != 'agy_cli')
+                self.assertEqual('do not run shell commands or open files' in prompt, adapter != 'agy_cli')
+                if role == 'visual':
+                    self.assertEqual(normalize.call_args.kwargs['route_generated_tells'], adapter == 'agy_cli')
+                else:
+                    normalize.assert_not_called()
 
     def test_blind_and_visual_receive_all_reading_pages_and_state_overview(self):
         for role in ('content-first', 'visual'):

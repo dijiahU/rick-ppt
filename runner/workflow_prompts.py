@@ -1,9 +1,10 @@
 """Prompt text for the native PPTX research and authoring stages."""
 import json
 
+import design_director
 from author_context import enabled as continuous_author
 from decision_routing import click_reveal_required
-from design_roles import reference_transfer_enabled, role_instruction
+from design_roles import CURATION_INSTRUCTION, DETAIL_INSTRUCTION, reference_transfer_enabled, role_instruction
 from language import language_instruction
 from model_backend import retained_tools
 from phase_context import prepared_phase_context
@@ -46,6 +47,22 @@ def common_prompt(cfg, task, job, payload, skill, *, prepared_tools, policy, fre
     return base
 
 
+def _director_instruction(job):
+    brief = design_director.format_director_brief_for_prompt(job)
+    if not brief:
+        return ''
+    return ('\n\nART DIRECTOR BRIEF (design-brief.json)\n'
+            'Keep the audience feeling, quiet_system and narrative rhythm. Vary each page’s structural_device and '
+            'verify the facts. When critique_checkpoints are present, they replace the default schedule. Follow '
+            'each group’s pages and mode: submit async groups to Neon via pptx_design_critique with wait=false, '
+            'continue the next page immediately and apply feedback as it arrives. Submit the final group with '
+            'wait=true before saving. Treat palette_hex as provisional: '
+            'finalize deck-style.json from the actual hero images and outside references. For brains, organs, '
+            'people, animals and plants, use authoritative high-resolution images with native leader lines or '
+            'pptx_generate_image. Never hand-draw organic subjects with raw OOXML Bezier paths.\n'
+            + CURATION_INSTRUCTION + DETAIL_INSTRUCTION + '\n' + brief + '\n')
+
+
 def research_prompt(cfg, job, base, *, free_design):
     research=(base+' Research the content with references/content.md, write source-notes.md and an ordered outline, then publish the outline. Stop when the outline is well supported and further searching adds little; later gaps can be researched while authoring. Conclude with a short readiness summary.') if free_design else base+' You are in the content stage. Follow references/content.md. For topic_research, keep audience questions provisional and discover broadly before choosing pages: relevant uses, finished artifacts, firsthand experiences, debates, visual works and cross-field connections can change the questions and direction. Subject-specific examples are starting points, not an exhaustive taxonomy or source whitelist. Do not restrict all discovery to official domains or primary-source filters; useful secondary collections and social/creator material can locate original evidence. Deepen promising cases and relationships, then verify selected claims against evidence appropriate to them. Judge audience value as well as credibility; an easy-to-cite example is not automatically a good page. Compare relevant perspectives; repeated summaries of one source are not independent confirmation. Keep concise discoveries, supported explanation, examples and uncertainty in source-notes.md, then build the ordered reader-facing outline and provisional visual direction together. Repetitive results within one source family can call for a different vocabulary, angle or community when a valuable question or visual need remains. Stop when essential questions and useful selected material support the outline and further exploration adds little. Supplied-only, targeted verification and scoped edits retain their limits. No fixed time/token ratio, source/platform quota, exhaustive channel search or extra stage. Write the existing source-notes.md and outline.json formats, publish with public-progress.py outline, and do not create slides yet. Conclude with a concise content readiness summary.'
     research+='' if free_design else ' From the researched explanation, add a compact per-page content-and-layout plan in source-notes.md: key takeaway, evidence/source location, must-preserve qualifiers and numerical example labels, units and symbols, actors, inputs/outputs, operation order, diagram relationships, and a suitable visual arrangement. Mark examples as examples (e.g. 3-bit example or group size e.g.32) rather than universal values. Choose hierarchy, grid, typography and whitespace to make the meaning visible; do not create a separate design research stage or pilot slides. For a scoped edit, record only the requested changes and relevant source invariants.'
@@ -55,10 +72,12 @@ def research_prompt(cfg, job, base, *, free_design):
         research+=' After writing outline.json, initialize the decision record with scripts/workflow_decisions.py --template --outline outline.json. Fill the exact scaffold fields with listed IDs; do not substitute aliases such as primary_form or audience_strategy. Finish only after the planning CLI returns ok=true.'
     if planning_context:
         research+=' PLANNING SUBMISSION: one planning_commit call with a JSON holding outline, decisions and source_notes (or source_notes_file when the manifest advertises it); it validates and writes all three. Then publish the outline. Fix only reported validation errors.'
+    if free_design:
+        research += _director_instruction(job)
     return role_instruction(cfg,'research')+research+planning_context
 
 
-def author_prompt(cfg, payload, skill, base, *, policy, free_design, visual_requests):
+def author_prompt(cfg, payload, skill, base, *, policy, free_design, visual_requests, job=None):
     author=base+' Research is done: read source-notes.md and outline.json. Build native editable pages in order and publish each rendered preview before moving on. For animated pages check the click groups against the planned entry and final states (fast path in ANIMATION.md: reuse normal renders and host-provided state simulations; no routine full playback, and never claim untested playback). Keep outline.json in sync and republish it after content changes. Finish with the author check; the host runs the independent reviews afterward.'
     if payload.get('mode','create')=='create' and (skill.parent/'scripts/candidate_save.py').is_file():
         author+=' Export the complete deck and write delivery.json with scripts/candidate_save.py.'
@@ -84,4 +103,6 @@ def author_prompt(cfg, payload, skill, base, *, policy, free_design, visual_requ
         author+=' At section boundaries compare saved pages for rhythm and coherence.'
     elif policy and policy.load_catalog()['version']>=3:
         author+=' Choose and implement the concrete canvas treatment before writing reusable rendering helpers: do not collapse different strategy/intent IDs into the same prose-filled boxes. Read references/content-led-composition.md. Use the existing role/visual_action to resolve audience question, concrete focus/scale/reading path/enclosure meaning, and entry-click-final pacing before objects. On the first actual render, inspect whether the intended focal object leads, the comparison/change/dependency is visible, and each quotation or image contributes to that understanding with its necessary limits. Correct an observed weak expression before proceeding, alongside fit and factual checks; do not postpone it all to independent review. Recompose or remove duplicated wording when appropriate, rather than enlarging every headline. Quotes may introduce a dispute, supply evidence, label a comparison or close an explanation; images need a truthful identity/context or verified detail. Avoid a repeated quote band and incidental imagery. At natural section milestones compare saved completed-page previews, including opening grammar, density and reading path, without rerendering them. Repair repetitive reading tasks within the requested style; retain consistent encoding for related comparisons. Record only consequential corrections in existing source/page notes, not a new checklist, score, fixed layout rotation or approval step. Use returned native_canvas handles directly for connecting, grouping and revealing; semantic groups need no visible card background. Do not build a universal filled-node helper or repeatedly parse XML for new IDs. Use references/native-canvas.md and scripts/native_canvas.py for installed-font measurement, clipping prevention, native image crop/front-back layering and editable one-unit bars when helpful. Do not silently shrink text or remove needed evidence to fit. After composing, shorten duplicate headlines, long labels and explanation that the actual image/relationship/chart now carries; necessary qualifications stay visible. Reconsider a failed asset against the same audience need instead of silently downgrading it to cards. Record each applied work, creator, source, observed property, borrowed principle and concrete page operation in the decision-plan.json references register. Update decision-plan reference IDs/applications together. The host supplies scoped reference images to the existing visual review. Briefly name actually applied works/ideas in the completion summary, or state honestly that no outside artwork was applied.'
+    if free_design and job is not None:
+        author += _director_instruction(job)
     return role_instruction(cfg,'author')+author

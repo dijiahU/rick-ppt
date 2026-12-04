@@ -91,6 +91,72 @@ def _ask_cli(value, prompt, images, schema, timeout):
             'adapter': 'cli'}
 
 
+def _ask_agy(value, prompt, images, schema, timeout):
+    """Run one agy stream-json turn against copies of the selected images."""
+    import model_api
+
+    started = time.monotonic()
+    model = value['model']
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'PPTX_')) and k != 'GEMINI_API_KEY'}
+    try:
+        with tempfile.TemporaryDirectory(prefix='pptx-agy-') as temp:
+            work = Path(temp).resolve() / 'work'
+            work.mkdir()
+            listed = []
+            for i, image in enumerate(images):
+                source = Path(image)
+                target = work / f'{i:02d}-{source.name}'
+                shutil.copyfile(source, target)
+                listed.append(f'{source.name} -> {target}')
+            if listed:
+                prompt = ('First use read_file to inspect every image listed below. Only read these images. '
+                          'Do not run terminal commands, write or modify files, or access anything else inside '
+                          'or outside this directory. Answer from the visible pixels and the instructions below.\n'
+                          + '\n'.join(listed) + '\n\n' + prompt)
+            command = [value['executable'], '--input-format', 'stream-json', '--output-format', 'stream-json',
+                       '--model', model, '--disable-slash-commands', '--sandbox',
+                       '--settings', json.dumps(value['settings_override'], ensure_ascii=False),
+                       '--print-timeout', f'{max(1, int(timeout))}s', '--add-dir', str(work)]
+            if value.get('effort'):
+                command += ['--effort', value['effort']]
+            if schema is not None:
+                schema_path = work / 'schema.json'
+                schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding='utf-8')
+                command += ['--json-schema', str(schema_path)]
+            line = json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n'
+            done = subprocess.run(command, input=line.encode('utf-8'), capture_output=True, cwd=work,
+                                  env=env, timeout=timeout + 30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ClaudeUnavailable(f'agy call failed: {type(error).__name__}') from error
+
+    result = None
+    for line in done.stdout.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('event') == 'result':
+            result = row.get('result')
+    if done.returncode or not isinstance(result, dict) or result.get('status') != 'SUCCESS':
+        detail = done.stderr.decode('utf-8', 'replace').strip()
+        if not detail and isinstance(result, dict):
+            detail = str(result.get('error') or result.get('response') or result.get('status') or '')
+        raise ClaudeUnavailable(f'agy call failed (exit {done.returncode}): {detail or "missing result"}'[:300])
+    text = result.get('response') or ''
+    structured = result.get('structured_output')
+    if structured is None and schema is not None:
+        structured = model_api._extract_json(text)
+        if structured is None:
+            raise ClaudeUnavailable('agy returned no structured report')
+    raw_usage = result.get('usage') or {}
+    usage = {'input_tokens': raw_usage.get('input_tokens') or 0,
+             'cached_input_tokens': raw_usage.get('cache_read_tokens') or 0,
+             'output_tokens': raw_usage.get('output_tokens') or 0,
+             'reasoning_output_tokens': raw_usage.get('thinking_tokens') or 0}
+    return {'text': text, 'structured': structured, 'usage': usage, 'cost_usd': None,
+            'seconds': round(time.monotonic() - started, 1), 'model': model, 'adapter': 'agy_cli'}
+
+
 def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=None):
     """One call, answered by the slot's model when a slot is named."""
     binary = cli(cfg)
@@ -124,6 +190,8 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
                 raise ClaudeUnavailable(str(error)) from None
         if adapter == 'cli':
             return _ask_cli(value, prompt, images, schema, timeout)
+        if adapter == 'agy_cli':
+            return _ask_agy(value, prompt, images, schema, timeout)
         binary = value.get('executable') or binary
         model = value.get('model') or model
     if binary is None:

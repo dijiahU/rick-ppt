@@ -8,6 +8,134 @@ import design_study
 
 
 class DesignStudyTest(unittest.TestCase):
+    def candidates(self, count):
+        items = []
+        for n in range(count):
+            name = f'candidate-{n}.png'
+            Image.new('RGB', (18, 9), (90 + n, 40, 60)).save(self.job / name)
+            items.append({'file': name, 'label': 'Study ' + str(n)})
+        return items
+
+    def test_numbered_contact_sheets_and_real_samples(self):
+        manifest, paths = design_study.build_contact_sheets(self.job, self.candidates(11), self.job / 'design-study')
+        self.assertEqual([p.name for p in paths], ['contact-sheet-1.jpg', 'contact-sheet-2.jpg'])
+        self.assertEqual([m['id'] for m in manifest], [f'#{n:02d}' for n in range(1, 12)])
+        for n, item in enumerate(manifest):
+            self.assertIn('%02X283C' % (90 + n), item['sampled_hex'])
+            with Image.open(paths[n // 9]) as sheet:
+                self.assertEqual(sheet.size, (1260, 900))
+                x, y = n % 3 * 420, (n % 9) // 3 * 300
+                badge = sheet.crop((x + 3, y + 3, x + 56, y + 30)).convert('L')
+                self.assertLess(badge.getextrema()[0], 60)
+                self.assertGreater(badge.getextrema()[1], 240)
+
+    def test_curation_persists_verified_receipts_and_previews_sheet(self):
+        candidates = self.candidates(5)
+        rows = [{'distance': d, 'roles': 'ink + margin', 'page': 'caption in margin'} for d in ('near', 'middle', 'far')]
+        def selected(n, **other):
+            return {'id': f'#{n:02d}', 'file': candidates[n-1]['file'], 'role': 'reference_design',
+                    'decision': 'Wide margin', 'principle': 'Scale governs reading.', 'migrations': rows, **other}
+        result = {'selected': [selected(1, file='slight/subdir/candidate-0.png'), selected(2, migrations=[]),
+                               selected(3, role='hero_photo'), selected(5, file='imagined.png')],
+                  'rejected': [{'id': '#04', 'reason': 'duplicate'}],
+                  'refined_palette': {'background': 'ffffff', 'text': '111111', 'muted': 'aaaaaa',
+                                      'primary': '284565', 'accent': 'F06030', 'rationale': 'sampled shadows'}}
+        session = mock.Mock()
+        session.ask.return_value = {'model': 'fake', 'adapter': 'agy_cli', 'structured': result}
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        with mock.patch.object(claude_vision, 'ask') as once:
+            reply = tool.handle({'arguments': {'curate': {'candidates': candidates, 'goal': 'detail'}}})
+            once.assert_not_called()
+        self.assertTrue(reply['success'], reply)
+        value = json.loads(reply['contentItems'][0]['text'])
+        self.assertEqual(value, json.loads((self.job / 'design-study/curation.json').read_text()))
+        self.assertEqual([r['file'] for r in value['selected']], [c['file'] for c in candidates[:3]])
+        self.assertEqual(value['recorded_migrations'], [c['file'] for c in candidates[:2]])
+        self.assertEqual(value['refined_palette'], result['refined_palette'])
+        self.assertEqual(value['rejected'], result['rejected'])
+        self.assertIn('palette_cliche_warning', value)
+        self.assertEqual(value['by'], 'agy_cli:fake')
+        preview = base64.b64decode(reply['contentItems'][1]['imageUrl'].split(',')[1])
+        self.assertEqual(preview, (self.job / value['contact_sheets'][0]).read_bytes())
+        receipts = json.loads((self.job / tool.RECEIPTS).read_text())
+        self.assertEqual(set(receipts), set(value['recorded_migrations']))
+        first = receipts['candidate-0.png']
+        self.assertEqual((first['status'], first['source'], first['migrations']), ('reviewed', 'curation', rows))
+        self.assertEqual(receipts['candidate-1.png']['status'], 'partial')
+        self.assertIs(session.ask.call_args.kwargs['schema'], design_study.design_prompts.CURATION_SCHEMA)
+        scripts = Path(__file__).resolve().parents[1] / 'pptx-agent/skills/pptx/scripts'
+        with mock.patch.object(sys, 'path', [str(scripts), *sys.path]):
+            import candidate_save
+            plan = {'references': [{'source': 'candidate-0.png', 'applications': [{'pages': ['intro']}],
+                                    'principle': first['principle'], 'distance': 'near'}]}
+            self.assertEqual(candidate_save.unreviewed_references(plan, self.job), ([], []))
+            self.assertEqual(candidate_save.paraphrased_principles(plan, self.job), [])
+
+        # An unavailable second batch must not replace the previous result's numbered sheets.
+        session.ask.side_effect = claude_vision.ClaudeUnavailable('unavailable')
+        with mock.patch.object(claude_vision, 'available', return_value=False):
+            self.assertFalse(tool._curate({'candidates': candidates[::-1]})['success'])
+        self.assertEqual(preview, (self.job / value['contact_sheets'][0]).read_bytes())
+        self.assertEqual(value, json.loads((self.job / 'design-study/curation.json').read_text()))
+
+        # A subsequent partial curation must never downgrade an already reviewed migration receipt,
+        # and a failure writing curation.json must leave migrate.json and prior curation intact.
+        downgrade = {'selected': [selected(1, migrations=[])], 'rejected': [],
+                     'refined_palette': result['refined_palette']}
+        session.ask.side_effect = None
+        session.ask.return_value = {'model': 'fake', 'adapter': 'agy_cli', 'structured': downgrade}
+        self.assertTrue(tool._curate({'candidates': candidates[:2]})['success'])
+        receipts_after = json.loads((self.job / tool.RECEIPTS).read_text())
+        self.assertEqual(receipts_after['candidate-0.png']['status'], 'reviewed')
+        self.assertEqual(receipts_after['candidate-0.png']['migrations'], rows)
+
+        prior_curation = (self.job / 'design-study/curation.json').read_text()
+        prior_migrate = (self.job / tool.RECEIPTS).read_text()
+        with mock.patch.object(design_study, 'write_plan_file', side_effect=OSError('disk full')):
+            self.assertFalse(tool._curate({'candidates': candidates[:2]})['success'])
+        self.assertEqual((self.job / 'design-study/curation.json').read_text(), prior_curation)
+        self.assertEqual((self.job / tool.RECEIPTS).read_text(), prior_migrate)
+
+    def test_curation_rejects_invalid_images_before_advisor(self):
+        items = self.candidates(2)
+        (self.job / 'broken.png').write_bytes(b'not an image')
+        (self.job / 'escape').symlink_to(self.job.parent)
+        for bad in ('../', str(self.job / items[1]['file']), 'escape', 'broken.png', 'missing'):
+            with self.subTest(bad=bad), mock.patch.object(claude_vision, 'ask') as ask:
+                reply = self.tool.handle({'arguments': {'curate': {'candidates': [items[0], {'file': bad}]}}})
+                self.assertFalse(reply['success'])
+                ask.assert_not_called()
+
+    def test_curation_session_failure_rebuilds_stateless_context(self):
+        items = self.candidates(2)
+        (self.job / 'design-brief.json').write_text('{"feeling":"delight"}')
+        session = mock.Mock()
+        session.ask.side_effect = claude_vision.ClaudeUnavailable('offline')
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        answer = {'model': 'advisor', 'structured': {'selected': [{'id': '#01', **items[0], 'role': 'hero_photo'}],
+                  'rejected': [{'id': '#02', 'reason': 'duplicate'}], 'refined_palette': {'primary': '112233'}}}
+        with mock.patch.object(claude_vision, 'available', return_value=True), \
+                mock.patch.object(claude_vision, 'ask', return_value=answer) as once:
+            self.assertTrue(tool._curate({'candidates': items})['success'])
+        self.assertNotIn('delight', session.ask.call_args.args[0])
+        self.assertIn('delight', once.call_args.args[1])
+        self.assertEqual(once.call_args.kwargs['slot'], 'advisor')
+
+    def test_single_migration_reuses_session_and_can_fall_back(self):
+        session = mock.Mock()
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        answer = {'model': 'fake', 'structured': {'decision': 'read margin', 'principle': 'scale',
+                  'migrations': [{'distance': d, 'page': d} for d in ('near', 'middle', 'far')]}}
+        session.ask.side_effect = [answer, claude_vision.ClaudeUnavailable('failed')]
+        with mock.patch.object(claude_vision, 'available', return_value=True), \
+                mock.patch.object(claude_vision, 'ask', return_value=answer) as once:
+            args = {'file': 'references/r.png', 'page_job': 'Read the margin'}
+            self.assertTrue(tool._migrate(args)['success'])
+            once.assert_not_called()
+            self.assertTrue(tool._migrate(args)['success'])
+            self.assertEqual(once.call_args.kwargs['slot'], 'advisor')
+        self.assertEqual(session.ask.call_count, 2)
+
     def setUp(self):
         self.job = Path(tempfile.mkdtemp())
         im = Image.new('RGB', (1200, 675), (240, 236, 228))
@@ -112,6 +240,33 @@ class DesignStudyTest(unittest.TestCase):
     def test_rejects_paths_outside_the_task(self):
         reply = self.tool.handle({'arguments': {'file': '../../etc/hosts'}})
         self.assertFalse(reply['success'])
+
+    def test_migrate_uses_advisor_context_and_preserves_receipt(self):
+        from unittest.mock import patch
+        import design_prompts
+        style = {'register': 'expressive', 'colors': {'background': '112233'}}
+        brief = {'feeling': 'curiosity', 'visual_direction': {'register': 'expressive'}}
+        rows = [{'distance': d, 'roles': 'object and caption', 'page': 'place object at left'}
+                for d in ('near', 'middle', 'far')]
+        answer = {'model': 'fake', 'adapter': 'agy_cli', 'structured': {
+            'decision': 'oversize crop', 'principle': 'bleed', 'migrations': rows}}
+        args = {'file': 'references/r.png', 'page_job': 'Locate the sample', 'content': 'Two samples'}
+        for valid in (True, False):
+            with self.subTest(valid=valid):
+                for file, value in [('deck-style.json', style), ('design-brief.json', brief)]:
+                    (self.job / file).write_text(json.dumps(value) if valid else '{invalid')
+                with patch('claude_vision.available', return_value=True), \
+                        patch('claude_vision.ask', return_value=answer) as ask, \
+                        patch('design_prompts.build_advisor_prompt', wraps=design_prompts.build_advisor_prompt) as build:
+                    reply = self.tool.handle({'arguments': {'migrate': args}})
+                build.assert_called_once_with(args['page_job'], args['content'], deck_style=style if valid else None,
+                                              director_brief=brief if valid else None)
+                self.assertEqual('curiosity' in ask.call_args.args[1], valid)
+                self.assertEqual('112233' in ask.call_args.args[1], valid)
+                self.assertIs(ask.call_args.args[3], self.tool.MIGRATION_SCHEMA)
+                result = json.loads(reply['contentItems'][0]['text'])
+                self.assertEqual(result['migrations'], rows)
+                self.assertEqual(json.loads((self.job / self.tool.RECEIPTS).read_text())[args['file']], result)
 
     def test_asset_check_displays_the_actual_crop_at_the_intended_width(self):
         tool = self.tool

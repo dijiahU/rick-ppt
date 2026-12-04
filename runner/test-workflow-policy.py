@@ -1,6 +1,9 @@
 import hashlib,io,json,tempfile,threading,time,unittest,uuid,zipfile
+import sys
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from workflow import Execution,fidelity_task,_repair_candidate,phase_time_limit
 from progress import Reporter
 from resilience import LeaseKeeper,TaskPaused
@@ -17,6 +20,83 @@ def deck(files):
 def report():return {'summary':'Independent check','pages_reviewed':[1],'findings':[],'limitations':['No real PowerPoint player']}
 
 class PolicyTests(unittest.TestCase):
+    def test_author_tool_checkpoint_gate_and_study_feedback(self):
+        from design_critique import DesignCritique, TOOL as CRITIQUE
+        from design_inputs import TOOL as PAGE
+        from design_study import TOOL as STUDY
+        class ToolsRegistered(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as resources:
+            root = Path(temp).resolve()
+            job = root / 'job'
+            job.mkdir()
+            slide_ids = ['cover', 'map', 'survey', 'end']
+            (job / 'outline.json').write_text(json.dumps({'slides': [{'id': i} for i in slide_ids]}))
+            (job / 'design-brief.json').write_text(json.dumps({'critique_checkpoints': [
+                {'after_page': 2, 'pages': [1, 2], 'mode': 'async', 'focus': 'Light'},
+                {'after_page': 3, 'pages': [3], 'mode': 'sync', 'focus': 'Text'}]}))
+            for name in ('cover.png', 'map.png'):
+                (job / name).touch()
+            cfg = {'plugin': str(Path(__file__).resolve().parents[1] / 'pptx-agent'), 'python': sys.executable,
+                   'token': 'offline', '_author_context_mode': 'continuous', 'browser_research': {'enabled': False}}
+            bridge = SimpleNamespace(ROOT=root, environment=lambda _: {}, render_requests=Mock())
+            run = Execution(bridge, cfg, {'id': 'fixture'}, job, Mock(), Mock(), trace=Mock())
+            resources.callback(run.prefetch.close)
+            critique = DesignCritique(cfg, job)
+            with patch('design_critique.DesignCritique', return_value=critique), \
+                    patch('workflow.AppServer', side_effect=ToolsRegistered) as server, self.assertRaises(ToolsRegistered):
+                run.phase('author', 'Build from the outline.')
+            tool_call = server.call_args.kwargs['on_tool_call']
+            def page(**args):
+                return tool_call({'tool': PAGE, 'arguments': args})
+            def ok(params):
+                return critique.reply(True, 'tool result')
+            release, entered = threading.Event(), threading.Event()
+            def background(*args, **kwargs):
+                entered.set()
+                release.wait(3)
+                return critique.reply(True, 'Adjust the seam.')
+            with patch('design_inputs.PageDesignInputs.handle', side_effect=ok) as handle, \
+                    patch('design_study.DesignStudy.handle', side_effect=ok), \
+                    patch.object(critique, '_run', side_effect=background):
+                critique.ready.append('Earlier feedback.')
+                for action in ({}, {'action': 'context'}, {'action': 'page_plan'}):
+                    response = page(page_id='survey', **action)
+                    self.assertFalse(response['success'])
+                    message = response['contentItems'][0]['text']
+                    for word in ('pptx_design_critique', '"pages": [1, 2]', '"images"', '"wait": false',
+                                 'non-blocking', 'retry page 3'):
+                        self.assertIn(word, message)
+                    if not action:
+                        self.assertIn('Earlier feedback.', response['contentItems'][1]['text'])
+                handle.assert_not_called()
+                for kwargs in ({'page_id': 'map'}, {'action': 'deck_plan', 'page_id': 'survey'},
+                               {'page_id': 'unknown'}, {'action': 'page_plan'}):
+                    self.assertTrue(page(**kwargs)['success'])
+                with patch.dict(cfg, enforce_critique_checkpoints=False):
+                    self.assertTrue(page(page_id='survey')['success'])
+                try:
+                    started = tool_call({'tool': CRITIQUE, 'arguments': {
+                        'images': ['cover.png', 'map.png'], 'pages': [1, 2], 'wait': False}})
+                    self.assertTrue(started['success'])
+                    self.assertTrue(entered.wait(1))
+                    self.assertTrue(page(page_id='survey', action='page_plan')['success'])
+                    with patch('workflow.AppServer', side_effect=ToolsRegistered) as resumed, self.assertRaises(ToolsRegistered):
+                        run.phase('repair-1', 'Continue the same job.')
+                    tool_call = resumed.call_args.kwargs['on_tool_call']
+                    self.assertTrue(page(page_id='survey')['success'])
+                    self.assertIn('"wait": true', page(page_id='end')['contentItems'][0]['text'])
+                    with critique.lock:
+                        pending = tuple(critique.threads)
+                finally:
+                    release.set()
+                for thread in pending:
+                    thread.join(2)
+                result = tool_call({'tool': STUDY, 'arguments': {}})
+                self.assertEqual(result['contentItems'][0]['text'], 'tool result')
+                self.assertIn('Adjust the seam.', result['contentItems'][1]['text'])
+                self.assertEqual(len(tool_call({'tool': STUDY, 'arguments': {}})['contentItems']), 1)
+
     def test_execution_source_proofs_are_bound_to_its_trajectory_task(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();job=root/'author';job.mkdir()

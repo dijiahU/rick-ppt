@@ -184,6 +184,14 @@ def role_contract(cfg,stage):
             'guide':'references/art-direction.md'}
 
 
+CURATION_INSTRUCTION = (
+    'After gathering 4–12 candidate references or photos, prefer one pptx_study_reference curate call so the art '
+    'director can select from contact sheets, return refined_palette and record migrations together in the same session. ')
+DETAIL_INSTRUCTION = (
+    'When submitting page_plan, add an optional one-sentence detail_watch and use the native_batch or native_canvas '
+    'shape gradient for a full-bleed image that needs a dark overlay. ')
+
+
 def role_instruction(cfg,stage):
     contract=role_contract(cfg,stage)
     if contract is None:return ''
@@ -206,7 +214,7 @@ def role_instruction(cfg,stage):
     return ('AUTHOR. You design and build the whole deck in page order and make later repairs. Use the planned page tasks as '
             'a starting point; improve a weak plan rather than executing it literally. Read art-direction.md once. '
             +style_context_instruction(cfg, 'author')+visual_presence_instruction(cfg, 'author')+
-            ('For a reference-informed key page, call pptx_study_reference migrate first: it returns the decision, the '
+            (CURATION_INSTRUCTION + 'For an individual reference without a curation receipt, call pptx_study_reference migrate: it returns the decision, the '
              'principle and near / middle / far versions of your page. Apply one and record it. '
              'Before building around an essential photo or illustration, use asset_check or open the actual image at its intended '
              'crop and size; point to the detail the audience needs. If it is absent, change the view, asset or native explanation. '
@@ -214,6 +222,7 @@ def role_instruction(cfg,stage):
              if transfer else '')+
             ('Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for individual pages. '
              'For the cover, key pages and closing page, submit the design sheet with page_plan before building so the host can check it on submission. '
+             + DETAIL_INSTRUCTION
              if page_tools and cfg.get('_harness_transport') != 'dsh-sdk' else '')+
             ('After rendering a page call pptx_page_design_context with its page_id and workspace to see the actual render (or open '
              'the preview in the image viewer) and fix weak or broken parts before moving on. ' if page_tools else

@@ -1,0 +1,253 @@
+"""Offline director tests, including the handoff to research and authoring."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import claude_vision
+import design_director as director
+import design_prompts
+import workflow
+import workflow_prompts
+
+
+class DirectorTests(unittest.TestCase):
+    def test_vault_summary_and_bad_indexes(self):
+        summary = director.load_case_vault_summary({})
+        self.assertIn('case-01-latte-cost-ledger', summary)
+        self.assertIn('pure_layout_no_photo', summary)
+        self.assertIn('case-03-espresso-fullbleed-gradient', summary)
+        self.assertLessEqual(len(summary), 2400)
+        cfg = {'case_vault_dir': self.job}
+        self.assertEqual(director.load_case_vault_summary(cfg), '')
+        for raw in ('{', 'null', '{"cases": null}'):
+            (self.job / 'index.json').write_text(raw)
+            self.assertEqual(director.load_case_vault_summary(cfg), '')
+
+    def test_session_priority_and_director_fallback(self):
+        answer = {**self.answer, 'conversation_id': 'private-id'}
+        answer['structured']['vault_inspirations'] = [{'case_id': 'case-01-latte-cost-ledger'}]
+        session = Mock()
+        session.ask.side_effect = [answer, claude_vision.ClaudeUnavailable('offline')]
+        with patch.object(claude_vision, 'ask', return_value=answer) as once:
+            first = director.run_director(self.cfg, self.job, self.payload, art_session=session)
+            once.assert_not_called()
+            self.assertEqual(set(first['director_meta']), {'input_revision', 'model', 'adapter', 'seconds'})
+            self.assertIn('vault_inspirations', director.format_director_brief_for_prompt(self.job))
+            args, kwargs = session.ask.call_args
+            self.assertIn('case-01-latte-cost-ledger', args[0])
+            self.assertEqual(kwargs, {'stage': 'director', 'timeout': 360, 'schema': design_prompts.DIRECTOR_SCHEMA})
+            self.assertIsNotNone(director.run_director(self.cfg, self.job, self.payload, input_revision=1, art_session=session))
+            self.assertEqual(once.call_args.kwargs['slot'], 'director')
+
+    def test_workflow_closes_critique_before_session_on_return_and_raise(self):
+        for fail in (False, True):
+            run = SimpleNamespace(trajectory=None)
+            hooks = Mock()
+            def stages(*args):
+                self.assertIs(args[-1], hooks.session)
+                self.assertIs(run._art_director_session, hooks.session)
+                run._design_critique = hooks.critique
+                if fail:
+                    raise RuntimeError('fixture')
+                return 'complete'
+            with patch.object(workflow.art_director_session, 'ArtDirectorSession', return_value=hooks.session), \
+                    patch.object(workflow, '_run_workflow_stages', side_effect=stages):
+                args = (run, None, self.cfg, {}, self.job, self.payload, None, None)
+                if fail:
+                    with self.assertRaisesRegex(RuntimeError, 'fixture'):
+                        workflow._run_workflow(*args)
+                else:
+                    self.assertEqual(workflow._run_workflow(*args), 'complete')
+                self.assertEqual([call[0] for call in hooks.method_calls], ['critique.close', 'session.close'])
+
+    def test_visual_review_uses_only_the_one_shot_slot(self):
+        session = Mock()
+        run = SimpleNamespace(cfg=self.cfg, stages=[], threads=[], trace=Mock(), _art_director_session=session)
+        with patch.object(claude_vision, 'ask', return_value=self.answer) as once:
+            report = workflow.Execution.claude_review(run, 'visual', 'Review the slide', self.job, [], {}, Mock())
+        self.assertEqual(report, self.answer['structured'])
+        self.assertEqual(once.call_args.kwargs['slot'], 'visual_review')
+        self.assertEqual(session.mock_calls, [])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.job = self.root / 'job'
+        self.job.mkdir()
+        self.cfg = {'plugin': str(self.root / 'plugin'), 'python': sys.executable, 'agy_cli': sys.executable,
+                    'model_slots': {'director': {'adapter': 'agy_cli'}}}
+        self.payload = {'mode': 'create', 'title': 'Maps', 'brief': 'Compare two surveys',
+                        'pages': 2, 'language': 'zh-CN', 'style': 'Editorial'}
+        self.answer = {'structured': {'audience': '制图师', 'visual_direction': {'quiet_system': {'mark': '测量标记'}},
+                                      'page_blueprint': [{'page': 1, 'structural_device': 'map bleed',
+                                                          'research_needs': 'Find the original survey.'}]},
+                       'model': 'chosen', 'adapter': 'agy_cli', 'seconds': 1.2}
+
+    def test_enabled_only_for_available_independent_create_slot(self):
+        self.assertTrue(director.enabled(self.cfg, self.payload))
+        self.assertFalse(director.enabled({}, self.payload))
+        for config, payload in [({'design_director': False}, self.payload),
+                                ({'_customer_funded': True}, self.payload), ({'agy_cli': '/missing'}, self.payload),
+                                ({}, {'mode': 'edit'}), ({}, {'brief': '一比一复刻'})]:
+            with self.subTest(config=config, payload=payload):
+                self.assertFalse(director.enabled({**self.cfg, **config}, payload))
+        self.assertTrue(director.enabled(self.cfg, {}))
+
+    def test_normalize_checkpoint_groups_and_reject_invalid_rows(self):
+        cp = {'after_page': 3, 'pages': [3, 1, 1], 'mode': 'async', 'focus': '  光线  '}
+        last = {'after_page': 5, 'pages': [4, 5], 'mode': 'sync', 'focus': 'Closing'}
+        invalid = [None, {}, *({**cp, **change} for change in (
+            {'after_page': 0}, {'after_page': True}, {'after_page': 6}, {'pages': []}, {'pages': [1, 0]},
+            {'pages': [True]}, {'pages': [1, 4]}, {'pages': '2'}, {'pages': [1.0]}, {'focus': ' '},
+            {'focus': None}, {'mode': 'other'}))]
+        self.assertEqual(director.normalize_checkpoints([last, *invalid, cp], 5),
+                         [{**cp, 'pages': [1, 3], 'focus': '光线'}, last])
+        self.assertEqual(director.normalize_checkpoints([last]), [last])
+        self.assertEqual(director.normalize_checkpoints(None, 5), [])
+        self.assertEqual(cp['pages'], [3, 1, 1])
+
+    def test_navy_orange_warning_uses_both_hsv_ranges(self):
+        for primary, accent, expected in [
+            ('284565', 'C84B20', True), ('#004444', '#FF000D', True),
+            ('284565', '8866EE', False), ('CCCCEE', 'F06030', False),
+            ('505050', 'F06030', False), ('335500', 'F06030', False),
+            ('284565', 'FFCCCC', False), ('284565', '662200', False),
+            ('284565', 'F0C020', False), ('zz4565', 'C84B20', False), ('284565', None, False),
+        ]:
+            with self.subTest(primary=primary, accent=accent):
+                self.assertIs(director.is_generic_navy_orange({'primary': primary, 'accent': accent}), expected)
+        self.assertFalse(director.is_generic_navy_orange(None))
+
+    def test_schedule_and_palette_warning_survive_long_blueprint(self):
+        cp = {'after_page': 2, 'pages': [2, 1, 2], 'focus': '照明', 'mode': 'sync'}
+        brief = self.answer['structured']
+        brief['critique_checkpoints'] = [{**cp, 'after_page': 3}, cp]
+        brief['visual_direction']['palette_hex'] = {'primary': '284565', 'accent': 'F06030'}
+        brief['page_blueprint'] *= 100
+        with patch.object(claude_vision, 'ask', return_value=self.answer):
+            result = director.run_director(self.cfg, self.job, self.payload)
+        self.assertEqual(result, director.read_director_brief(self.job))
+        self.assertEqual(result['critique_checkpoints'], [{**cp, 'pages': [1, 2]}])
+        warning = result['visual_direction']['palette_cliche_warning']
+        summary = director.format_director_brief_for_prompt(self.job, max_chars=1000)
+        self.assertIn('critique_checkpoints', summary)
+        self.assertIn('照明', summary)
+        self.assertIn(warning, summary)
+        guidance = workflow_prompts._director_instruction(self.job)
+        for text in ('wait=false', 'continue the next page', 'wait=true', 'palette_hex', 'actual hero images',
+                     'deck-style.json', 'native leader lines', 'pptx_generate_image', 'OOXML Bezier'):
+            self.assertIn(text, guidance)
+        brief['visual_direction']['palette_hex']['accent'] = 'FFFFFF'
+        with patch.object(claude_vision, 'ask', return_value=self.answer):
+            normal = director.run_director(self.cfg, self.job, self.payload, input_revision=1)
+        self.assertNotIn('palette_cliche_warning', normal['visual_direction'])
+
+    def test_only_job_images_sent_in_order_and_revision_is_reused(self):
+        files = ['photo.PNG', 'note.pdf', 'absent.jpg', 'escape.png', '../outside.jpg',
+                 'two.jpeg', 'three.webp', 'four.jpg', 'extra.png']
+        (self.root / 'outside.jpg').touch()
+        (self.job / 'escape.png').symlink_to(self.root / 'outside.jpg')
+        for name in ('photo.PNG', 'note.pdf', 'two.jpeg', 'three.webp', 'four.jpg', 'extra.png'):
+            (self.job / name).touch()
+        self.payload['attachments'] = [{'name': name, 'ext': Path(name).suffix[1:], 'path': name} for name in files]
+        with patch.object(claude_vision, 'ask', return_value=self.answer) as ask:
+            saved = director.run_director(self.cfg, self.job, self.payload, input_revision=7)
+            cfg, prompt, images = ask.call_args.args
+            self.assertIs(cfg, self.cfg)
+            self.assertIn('Simplified Chinese', prompt)
+            self.assertIn('note.pdf (pdf): note.pdf', prompt)
+            self.assertNotIn('outside.jpg', prompt)
+            self.assertEqual(images, [self.job / n for n in ('photo.PNG', 'two.jpeg', 'three.webp', 'four.jpg')])
+            self.assertEqual(ask.call_args.kwargs, {'schema': design_prompts.DIRECTOR_SCHEMA, 'timeout': 360,
+                                                    'slot': 'director'})
+            self.assertEqual(director.read_director_brief(self.job), saved)
+            self.assertEqual(saved['director_meta'], {'input_revision': 7, 'model': 'chosen',
+                                                      'adapter': 'agy_cli', 'seconds': 1.2})
+            self.assertEqual(director.run_director(self.cfg, self.job, self.payload, input_revision=7), saved)
+            self.assertEqual(ask.call_count, 1)
+            revised = director.run_director(self.cfg, self.job, self.payload, input_revision=8)
+            self.assertEqual(revised['director_meta']['input_revision'], 8)
+            self.assertEqual(ask.call_count, 2)
+
+    def test_skip_is_recorded_on_unavailable_or_non_object(self):
+        trace = Mock()
+        for reply in [claude_vision.ClaudeUnavailable('offline'), None, {'structured': []}, {'structured': {}}]:
+            with self.subTest(reply=reply), patch.object(claude_vision, 'ask', side_effect=[reply]), \
+                    patch.object(director, 'record') as record:
+                self.assertIsNone(director.run_director(self.cfg, self.job, self.payload, trace=trace))
+                self.assertEqual(record.call_args.args[2], 'design_director.skipped')
+                self.assertEqual(trace.emit.call_args.args, ('phase', 'design_director.skipped'))
+                self.assertFalse((self.job / director.FILE).exists())
+
+    def test_invalid_brief_structure_never_persisted_and_falls_back(self):
+        bad_session = Mock()
+        bad_session.can_serve.return_value = True
+        bad_session.ask.return_value = {'structured': {'page_blueprint': 123, 'visual_direction': {}},
+                                        'model': 'chosen', 'adapter': 'agy_cli', 'seconds': 0.5}
+        with patch.object(director.claude_vision, 'ask', return_value=self.answer) as fallback:
+            saved = director.run_director(self.cfg, self.job, self.payload, input_revision=1, art_session=bad_session)
+        fallback.assert_called_once()
+        self.assertEqual(saved['page_blueprint'], self.answer['structured']['page_blueprint'])
+
+        bad_only = {'structured': {'page_blueprint': 123, 'visual_direction': {}},
+                    'model': 'chosen', 'adapter': 'agy_cli', 'seconds': 0.5}
+        (self.job / director.FILE).unlink()
+        with patch.object(director.claude_vision, 'ask', return_value=bad_only):
+            self.assertIsNone(director.run_director(self.cfg, self.job, self.payload, input_revision=2))
+        self.assertFalse((self.job / director.FILE).exists())
+
+    def test_prompts_only_receive_a_readable_brief_in_free_design(self):
+        skill = self.root / 'plugin/skills/pptx/SKILL.md'
+        def prompts(free_design):
+            return [workflow_prompts.research_prompt(self.cfg, self.job, '', free_design=free_design),
+                    workflow_prompts.author_prompt(self.cfg, self.payload, skill, '', policy=None,
+                                                   free_design=free_design, visual_requests=None, job=self.job)]
+        label = 'ART DIRECTOR BRIEF (design-brief.json)'
+        for raw in (None, '{', '[]'):
+            if raw is not None:
+                (self.job / director.FILE).write_text(raw)
+            self.assertIsNone(director.read_director_brief(self.job))
+            self.assertTrue(all(label not in p for p in prompts(True)))
+        (self.job / director.FILE).write_text(json.dumps({**self.answer['structured'], 'director_meta': {}}))
+        for prompt in prompts(True):
+            self.assertIn(label, prompt)
+            self.assertIn('制图师', prompt)
+            self.assertIn('map bleed', prompt)
+            self.assertIn('Find the original survey.', prompt)
+            self.assertNotIn('director_meta', prompt)
+        self.assertEqual(len(director.format_director_brief_for_prompt(self.job, max_chars=10)), 10)
+        self.assertTrue(all(label not in p for p in prompts(False)))
+        self.assertNotIn(label, workflow_prompts.author_prompt(self.cfg, self.payload, skill, '', policy=None,
+                                                               free_design=True, visual_requests=None))
+
+    def test_workflow_runs_director_before_research_and_checkpoints_brief(self):
+        run = Mock(conversation=None, journal=SimpleNamespace(state={'input_revision': 4, 'inbox': {}}),
+                   correction_recovery=workflow.RecoveryRoute())
+        run.reusable_author.return_value = run.reusable.return_value = False
+        def research(stage, prompt, **kwargs):
+            self.assertEqual(stage, 'research')
+            self.assertIn('制图师', prompt)
+            self.assertEqual(director.read_director_brief(self.job)['director_meta']['input_revision'], 4)
+        run.phase.side_effect = research
+        class ResearchComplete(Exception):
+            pass
+        run.complete_phase.side_effect = ResearchComplete
+        with patch.object(workflow, 'reviewed_delivery', return_value=None), \
+                patch('tool_preparation.prepare_tool_manifest', return_value=None), \
+                patch.object(workflow, 'choice_policy') as policy, patch.object(workflow, 'common_prompt', return_value=''), \
+                patch.object(workflow, 'recover_local_api_planning', return_value=False), \
+                patch.object(workflow, 'validated_planning'), patch.object(claude_vision, 'ask', return_value=self.answer), \
+                self.assertRaises(ResearchComplete):
+            policy.return_value.load_catalog.return_value = {'version': 4}
+            workflow._run_workflow(run, None, self.cfg, self.payload, self.job, self.payload, None, Mock())
+        run.complete_phase.assert_called_once_with('research', ['outline.json', 'source-notes.md', 'decision-plan.json',
+                                                               'design-brief.json'], 'author')
+
+
+if __name__ == '__main__':
+    unittest.main()

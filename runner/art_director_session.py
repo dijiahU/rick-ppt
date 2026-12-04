@@ -1,0 +1,256 @@
+"""One task's serialized stream-json conversation with the configured agy art director."""
+import atexit
+import copy
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import weakref
+
+import claude_vision
+import model_api
+import model_slots
+from trajectory import record
+
+_ACTIVE_SESSIONS = weakref.WeakSet()
+
+
+def _close_active_sessions():
+    for session in list(_ACTIVE_SESSIONS):
+        try:
+            session.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_active_sessions)
+
+
+def _agy_slot(cfg, slot):
+    try:
+        if model_slots.slot_config(cfg, slot).get('adapter') == 'agy_cli':
+            value = model_slots.resolve(cfg, slot)
+            if os.access(value['executable'], os.X_OK):
+                return value
+    except (ValueError, OSError, model_slots.SlotUnavailable):
+        pass
+    return None
+
+
+def enabled(cfg, payload=None):
+    if (cfg.get('persistent_art_director', True) is False or cfg.get('_customer_funded')
+            or cfg.get('claude_review', True) is False):
+        return False
+    if payload is not None:
+        from workflow import fidelity_task
+        if payload.get('mode', 'create') != 'create' or fidelity_task(payload):
+            return False
+    return any(_agy_slot(cfg, slot) for slot in ('director', 'advisor', 'critique'))
+
+
+class ArtDirectorSession:
+    def __init__(self, cfg, job, *, slot='director', trajectory=None):
+        self.config = None
+        for name in dict.fromkeys((slot, 'director', 'critique', 'advisor')):
+            self.config = copy.deepcopy(_agy_slot(cfg, name))
+            if self.config:
+                break
+        self.trajectory = trajectory
+        self.lock = threading.Lock()
+        self.closed = False
+        self.process = None
+        self.conversation_id = None
+        self.seq = 0
+        self._temp = tempfile.TemporaryDirectory(prefix='pptx-art-director-')
+        self.staging_root = Path(self._temp.name).resolve()
+        self._buffer = bytearray()
+        _ACTIVE_SESSIONS.add(self)
+
+    def can_serve(self, cfg, slot):
+        if self.closed or slot not in ('director', 'advisor', 'critique') or not self.config or not enabled(cfg):
+            return False
+        value = _agy_slot(cfg, slot)
+        return value is not None and all(self.config.get(key) == value.get(key)
+                                         for key in ('executable', 'model', 'effort', 'settings_override'))
+
+    def _start(self, timeout):
+        value = self.config
+        command = [value['executable'], '--input-format', 'stream-json', '--output-format', 'stream-json',
+                   '--model', value['model'], '--disable-slash-commands', '--sandbox',
+                   '--settings', json.dumps(value['settings_override'], ensure_ascii=False),
+                   '--print-timeout', '0s', '--add-dir', str(self.staging_root)]
+        if value.get('effort'):
+            command.extend(['--effort', value['effort']])
+        if self.conversation_id:
+            command.extend(['--conversation', self.conversation_id])
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'PPTX_')) and k != 'GEMINI_API_KEY'}
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, bufsize=0, cwd=self.staging_root, env=env,
+                                        start_new_session=True)
+        self._buffer.clear()
+        os.set_blocking(self.process.stdin.fileno(), False)
+        os.set_blocking(self.process.stdout.fileno(), False)
+
+    def _stop(self, graceful=False):
+        proc = self.process
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+            if graceful:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            # Signal the private group even if the CLI already exited with helpers alive.
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    # Some sandboxes deny group signals after the group disappears.
+                    # Popen polls before signalling and reaps an already-exited CLI.
+                    proc.send_signal(sig)
+                if sig == signal.SIGTERM:
+                    try:
+                        proc.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        pass
+            proc.wait()
+        finally:
+            proc.stdout.close()
+            self.process = None
+
+    def _exchange(self, prompt, deadline):
+        proc = self.process
+        data = memoryview((json.dumps({'event': 'user', 'message': {'content': prompt}},
+                                      ensure_ascii=False) + '\n').encode())
+        with selectors.DefaultSelector() as selector:
+            def wait_io():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise TimeoutError('agy turn timed out')
+
+            selector.register(proc.stdin, selectors.EVENT_WRITE)
+            while data:
+                wait_io()
+                data = data[os.write(proc.stdin.fileno(), data[:8192]):]
+            selector.unregister(proc.stdin)
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                newline = self._buffer.find(b'\n')
+                if newline < 0:
+                    wait_io()
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise EOFError('agy closed stdout')
+                    self._buffer.extend(chunk)
+                    continue
+                line = self._buffer[:newline]
+                del self._buffer[:newline + 1]
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                result = row.get('result')
+                result = result if isinstance(result, dict) else {}
+                cid = row.get('conversation_id') or result.get('conversation_id')
+                if isinstance(cid, str) and cid:
+                    self.conversation_id = cid
+                if row.get('event') == 'result':
+                    if result.get('status') != 'SUCCESS':
+                        raise claude_vision.ClaudeUnavailable('agy result: ' + str(result.get('status')))
+                    return result
+
+    def ask(self, prompt, images=(), *, schema=None, timeout=360, stage='turn'):
+        with self.lock:
+            if self.closed or not self.config:
+                raise claude_vision.ClaudeUnavailable('Art director session unavailable')
+            started = time.monotonic()
+            turn_deadline = started + timeout
+            self.seq += 1
+            folder = self.staging_root / f'turn-{self.seq:03d}'
+            listed = []
+            try:
+                try:
+                    folder.mkdir()
+                    for i, image in enumerate(images):
+                        source = Path(image)
+                        target = folder / f'{i:02d}-{source.name}'
+                        shutil.copyfile(source, target)
+                        listed.append(f'{source.name} -> {target}')
+                except OSError as error:
+                    raise claude_vision.ClaudeUnavailable(f'Could not stage art director images: {error}') from error
+                if listed:
+                    prompt = ('First use read_file to inspect every image listed below. Only read these images. '
+                              'Do not run terminal commands, write or modify files, or access anything else.\n'
+                              + '\n'.join(listed) + '\n\n' + prompt)
+                if schema is not None:
+                    prompt = claude_vision._schema_prompt(prompt, schema)
+                reconnected = corrected = False
+                usage_fields = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cache_read_tokens',
+                                'output_tokens': 'output_tokens', 'reasoning_output_tokens': 'thinking_tokens'}
+                usage = dict.fromkeys(usage_fields, 0)
+                while True:
+                    if time.monotonic() >= turn_deadline:
+                        self._stop()
+                        raise claude_vision.ClaudeUnavailable('agy turn timed out')
+                    try:
+                        if self.process is None:
+                            self._start(timeout)
+                        result = self._exchange(prompt, turn_deadline)
+                    except TimeoutError as error:
+                        self._stop()
+                        raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
+                    except (EOFError, OSError) as error:
+                        self._stop()
+                        if not self.conversation_id or reconnected or time.monotonic() >= turn_deadline:
+                            raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
+                        reconnected = True
+                        record(self.trajectory, 'emit', 'art_director.reconnected',
+                               {'stage': stage, 'conversation_id': self.conversation_id})
+                        continue
+                    raw = result.get('usage') or {}
+                    for key, source in usage_fields.items():
+                        usage[key] += raw.get(source) or 0
+                    text = result.get('response') or ''
+                    structured = model_api._extract_json(text) if schema is not None else None
+                    if schema is None or structured is not None:
+                        break
+                    if corrected or time.monotonic() >= turn_deadline:
+                        raise claude_vision.ClaudeUnavailable('agy returned no JSON after one correction')
+                    prompt = claude_vision._schema_prompt('Correct your previous answer. Return only the requested JSON.', schema)
+                    corrected = True
+                details = {'conversation_id': self.conversation_id, 'seconds': round(time.monotonic() - started, 2),
+                           'model': self.config['model'], 'usage': usage}
+                record(self.trajectory, 'emit', 'art_director.turn', {'stage': stage, 'turn': self.seq, **details})
+                return {'text': text, 'structured': structured, 'cost_usd': None, 'adapter': 'agy_cli',
+                        'persistent': True, **details}
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            try:
+                self._stop(graceful=True)
+            finally:
+                self._temp.cleanup()
+                record(self.trajectory, 'emit', 'art_director.closed', {'conversation_id': self.conversation_id})
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

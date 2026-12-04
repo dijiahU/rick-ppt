@@ -29,7 +29,7 @@ SHAPE_GEOMETRIES = ('rect', 'roundRect', 'ellipse', 'triangle', 'diamond')
 # Shared batch-interface metadata; these are allowed fields, not chosen values.
 BATCH_STYLE_FIELDS = {
     'text': {'font_file', 'index', 'latin_font', 'latin_index', 'size', 'ink', 'padding'},
-    'shape': {'fill', 'stroke', 'line_width'},
+    'shape': {'fill', 'stroke', 'line_width', 'gradient'},
     'connector': {'ink', 'line_width'},
     'path': {'fill', 'stroke', 'line_width', 'dash'},
     'icon': {'ink', 'line_scale'},
@@ -89,9 +89,44 @@ def target(workspace,number,value):
     if type(value) is not int or value<=0:raise ValueError('Use a returned native handle or positive object ID')
     return value
 
-def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name):
+def _linear_gradient(parent, gradient):
+    if not isinstance(gradient, dict):
+        raise ValueError('gradient must be an object')
+    angle = gradient.get('angle', 0)
+    if type(angle) not in (int, float) or not 0 <= angle <= 359:
+        raise ValueError('gradient angle must be between 0 and 359')
+    if 'stops' in gradient:
+        stops = gradient['stops']
+        if set(gradient) - {'angle', 'stops'} or not isinstance(stops, list) or not 2 <= len(stops) <= 8:
+            raise ValueError('gradient needs 2–8 stops and an optional angle')
+    else:
+        if not {'from', 'to'} <= gradient.keys() or set(gradient) - {'from', 'to', 'from_opacity', 'to_opacity', 'angle'}:
+            raise ValueError('gradient needs from and to colors')
+        stops = [{'pos': pos, 'color': gradient[key], 'opacity': gradient.get(key + '_opacity', 1)}
+                 for pos, key in ((0, 'from'), (100, 'to'))]
+    fill = node(parent, A, 'gradFill', rotWithShape='1')
+    stop_list = node(fill, A, 'gsLst')
+    validated = []
+    for stop in stops:
+        if not isinstance(stop, dict) or set(stop) - {'pos', 'color', 'opacity'}:
+            raise ValueError('Each gradient stop needs a position and color')
+        pos, opacity = stop.get('pos'), stop.get('opacity', 1)
+        if type(pos) not in (int, float) or not 0 <= pos <= 100:
+            raise ValueError('Gradient stop position must be between 0 and 100')
+        if type(opacity) not in (int, float) or not 0 <= opacity <= 1:
+            raise ValueError('Gradient stop opacity must be between 0 and 1')
+        validated.append((pos, color(stop.get('color')), opacity))
+    for pos, rgb, opacity in sorted(validated, key=lambda stop: stop[0]):
+        rgb_node = node(node(stop_list, A, 'gs', pos=round(pos * 1000)), A, 'srgbClr', val=rgb)
+        node(rgb_node, A, 'alpha', val=round(opacity * 100000))
+    node(fill, A, 'lin', ang=round(angle * 60000), scaled='1')
+
+
+def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name,gradient=None):
     # Every visual choice is explicit. A semantic object need not be a card.
     if geometry not in SHAPE_GEOMETRIES:raise ValueError('Unsupported explicit geometry')
+    if gradient is not None and fill is not None:
+        raise ValueError('Choose either fill or gradient, not both')
     if fill is not None:color(fill)
     if stroke is not None:color(stroke)
     if not math.isfinite(line_width) or line_width<=0:raise ValueError('Positive line width required')
@@ -99,7 +134,12 @@ def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name):
     _,path,tree,shapes=page(workspace,number);ident=next_id(tree)
     sp=node(shapes,P,'sp');nv=node(sp,P,'nvSpPr');node(nv,P,'cNvPr',id=ident,name=name);node(nv,P,'cNvSpPr');node(nv,P,'nvPr')
     pr=node(sp,P,'spPr');transform(pr,box);node(node(pr,A,'prstGeom',prst=geometry),A,'avLst')
-    solid(pr,fill) if fill is not None else node(pr,A,'noFill')
+    if gradient is not None:
+        _linear_gradient(pr, gradient)
+    elif fill is not None:
+        solid(pr, fill)
+    else:
+        node(pr, A, 'noFill')
     ln=node(pr,A,'ln',w=round(line_width*12700));solid(ln,stroke) if stroke is not None else node(ln,A,'noFill')
     write(path,tree);return handle(workspace,number,ident)
 

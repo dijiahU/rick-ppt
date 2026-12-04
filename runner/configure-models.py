@@ -3,14 +3,15 @@
     python configure-models.py --show
     python configure-models.py --set visual_review '{"adapter":"claude_cli","model":"opus"}'
     python configure-models.py --preset content_review deepseek deepseek-chat
+    python configure-models.py --agy director gemini-4-neon-high
     python configure-models.py --cli critique 'gemini --model {model} -p {prompt} {images}'
     python configure-models.py --key content_review          # hidden prompt, private key file
     python configure-models.py --test content_review         # one real call, no deck
     python configure-models.py --clear visual_review
 
-Slots: author, research_helper, content_review, visual_review, critique, advisor,
+Slots: author, director, research_helper, content_review, visual_review, critique, advisor,
 image_generation. Adapters: codex_cli (the author's Codex session; `provider` points it at
-another OpenAI-compatible endpoint), claude_cli, openai_api, cli (any installed CLI).
+another OpenAI-compatible endpoint), claude_cli, agy_cli, openai_api, cli (any installed CLI).
 
 The key is never accepted on the command line and never printed: --key reads it hidden and
 saves it to runner/keys/<slot>.key with mode 0600, which the slot then names. Settings stay
@@ -62,6 +63,8 @@ def main():
                         help='an OpenAI-compatible provider from model_slots.API_PRESETS')
     parser.add_argument('--cli', nargs=2, metavar=('SLOT', 'COMMAND'), action='append', default=[],
                         help='any installed CLI; use {prompt}, {model}, {images} placeholders')
+    parser.add_argument('--agy', nargs=2, metavar=('SLOT', 'MODEL'), action='append', default=[],
+                        help='use this model through the agy CLI')
     parser.add_argument('--key', metavar='SLOT', action='append', default=[],
                         help='read an API key hidden and save it to keys/<slot>.key (private)')
     parser.add_argument('--test', metavar='SLOT', action='append', default=[],
@@ -81,6 +84,10 @@ def main():
         slots[slot] = {'adapter': 'openai_api', 'preset': provider, 'model': model}
     for slot, command in args.cli:
         slots[slot] = {'adapter': 'cli', 'command': command.split(), 'prompt_mode': 'arg'}
+    for slot, model in args.agy:
+        if slot not in model_slots.SLOTS:
+            parser.error('Unknown model slot: ' + slot)
+        slots[slot] = {'adapter': 'agy_cli', 'model': model}
     for slot in args.key:
         KEYS.mkdir(mode=0o700, exist_ok=True)
         key = getpass.getpass(f'{slot} API key (hidden, saved to {KEYS.relative_to(HERE)}/{slot}.key): ')
@@ -93,7 +100,7 @@ def main():
     for slot in args.clear:
         slots.pop(slot, None)
         print('Cleared', slot)
-    changed = any((args.set, args.preset, args.cli, args.key, args.clear))
+    changed = any((args.set, args.preset, args.cli, args.agy, args.key, args.clear))
     if changed:
         save_slots(args.settings, slots)
         print('Saved', args.settings)

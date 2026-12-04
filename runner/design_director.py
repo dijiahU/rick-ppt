@@ -1,0 +1,203 @@
+"""Optional art direction before research, cached for the current input revision."""
+import colorsys
+import json
+import re
+from pathlib import Path
+
+import claude_vision
+import design_prompts
+import model_slots
+from design_inputs import write_plan_file
+from language import LANGUAGES
+from progress import read_scoped
+from trajectory import record
+
+FILE = 'design-brief.json'
+
+
+def load_case_vault_summary(cfg, *, max_chars=2400):
+    root = Path(cfg.get('case_vault_dir') or Path(__file__).resolve().parent.parent / 'case-vault')
+    try:
+        data = json.loads((root / 'index.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return ''
+    if not isinstance(data, dict) or not isinstance(data.get('cases'), list):
+        return ''
+    lines = []
+    for case in data['cases']:
+        if not isinstance(case, dict) or not case.get('id'):
+            continue
+        fields = []
+        for key in ('id', 'title', 'archetype', 'medium', 'registers', 'transferable_principle', 'v2_vs_v3_rule'):
+            value = case.get(key)
+            if isinstance(value, list):
+                value = ', '.join(map(str, value))
+            if isinstance(value, str) and value.strip():
+                fields.append(value.strip())
+        lines.append(' | '.join(fields))
+    return '\n'.join(lines)[:max(0, max_chars)]
+
+
+def normalize_checkpoints(raw, total_pages=None):
+    if not isinstance(raw, list):
+        return []
+    checkpoints = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        after, pages = item.get('after_page'), item.get('pages')
+        mode, focus = item.get('mode'), item.get('focus')
+        if (type(after) is not int or after < 1 or (type(total_pages) is int and after > total_pages)
+                or not isinstance(pages, list) or not pages
+                or any(type(p) is not int or not 1 <= p <= after for p in pages)
+                or mode not in ('async', 'sync') or not isinstance(focus, str) or not focus.strip()):
+            continue
+        unique_pages = sorted(set(pages))
+        if len(unique_pages) > 6:
+            continue
+        checkpoints.append({'after_page': after, 'pages': unique_pages, 'mode': mode, 'focus': focus.strip()})
+    return sorted(checkpoints, key=lambda cp: cp['after_page'])
+
+
+def is_generic_navy_orange(palette_hex):
+    if not isinstance(palette_hex, dict):
+        return False
+    colours = []
+    for key in ('primary', 'accent'):
+        value = palette_hex.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r'#?[0-9A-Fa-f]{6}', value):
+            return False
+        rgb = bytes.fromhex(value.removeprefix('#'))
+        h, s, v = colorsys.rgb_to_hsv(*(channel / 255 for channel in rgb))
+        colours.append((h * 360, s, v))
+    (primary_hue, primary_sat, primary_value), (accent_hue, accent_sat, accent_value) = colours
+    return (180 <= primary_hue <= 245 and primary_sat >= 0.25 and primary_value <= 0.45
+            and (accent_hue <= 42 or accent_hue >= 350) and accent_sat >= 0.45 and accent_value >= 0.50)
+
+
+def enabled(cfg, payload):
+    from workflow import fidelity_task
+    return (payload.get('mode', 'create') == 'create' and not fidelity_task(payload)
+            and not cfg.get('_customer_funded') and cfg.get('design_director', True) is not False
+            and model_slots.second_model(cfg, 'director') and claude_vision.available(cfg, 'director'))
+
+
+def read_director_brief(job):
+    try:
+        brief = json.loads(read_scoped(job, FILE, 2 * 1024 * 1024))
+    except (OSError, ValueError):
+        return None
+    return brief if isinstance(brief, dict) else None
+
+
+def format_director_brief_for_prompt(job, *, max_chars=8000):
+    brief = read_director_brief(job)
+    if not brief or max_chars <= 0:
+        return ''
+    lines = []
+    # A long page blueprint can exhaust the prompt budget. Put the schedule and palette first.
+    keys = dict.fromkeys(('critique_checkpoints', 'visual_direction', 'vault_inspirations',
+                          *design_prompts.DIRECTOR_SCHEMA['properties']))
+    for key in keys:
+        value = brief.get(key)
+        if key == 'critique_checkpoints':
+            value = normalize_checkpoints(value)
+        if not value:
+            continue
+        if key == 'page_blueprint' and isinstance(value, list):
+            lines.append('page_blueprint:')
+            for page in value:
+                if isinstance(page, dict):
+                    parts = [str(page[k]) for k in ('role', 'weight', 'structural_device', 'intent', 'visual_idea') if page.get(k)]
+                    if page.get('research_needs'):
+                        parts.append('Research: ' + str(page['research_needs']))
+                    lines.append(f"  {page.get('page', '?')}. " + ' | '.join(parts))
+        else:
+            content = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            lines.append(f'{key}: {content}')
+    return '\n'.join(lines)[:max_chars]
+
+
+def _valid_director_brief(structured):
+    if not isinstance(structured, dict):
+        return False
+    bp = structured.get('page_blueprint')
+    vd = structured.get('visual_direction')
+    if (not isinstance(bp, list) or not bp
+            or not all(isinstance(row, dict) and type(row.get('page')) is int and row['page'] >= 1 for row in bp)):
+        return False
+    if not isinstance(vd, dict) or not vd:
+        return False
+    if 'critique_checkpoints' in structured and not isinstance(structured['critique_checkpoints'], list):
+        return False
+    if 'vault_inspirations' in structured and not isinstance(structured['vault_inspirations'], list):
+        return False
+    return True
+
+
+def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=None, reporter=None, art_session=None):
+    job = Path(job).resolve()
+    cached = read_director_brief(job)
+    meta = (cached or {}).get('director_meta')
+    if isinstance(meta, dict) and meta.get('input_revision') == input_revision and _valid_director_brief(cached):
+        return cached
+
+    notes, images = [], []
+    for item in payload.get('attachments') or []:
+        if not isinstance(item, dict) or not isinstance(item.get('path'), str):
+            continue
+        try:
+            path = (job / item['path']).resolve()
+            relative = path.relative_to(job)
+            if len(images) < 4 and path.suffix.lower() in claude_vision.MEDIA and path.is_file():
+                images.append(path)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        notes.append(f"{item.get('name') or path.name} ({item.get('ext') or item.get('type') or path.suffix}): {relative}")
+
+    language = LANGUAGES.get(payload.get('language'), 'the deck language')
+    prompt = design_prompts.build_director_prompt(payload, '\n'.join(notes), language,
+                                                  case_vault_summary=load_case_vault_summary(cfg))
+    if reporter is not None:
+        reporter.event('working', 'Art Director shaping deck brief and visual world', state='started', category='design')
+    try:
+        answer = None
+        if art_session is not None and art_session.can_serve(cfg, 'director'):
+            try:
+                candidate = art_session.ask(prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, stage='director')
+                if not isinstance(candidate, dict) or not _valid_director_brief(candidate.get('structured')):
+                    raise claude_vision.ClaudeUnavailable('Director session returned invalid brief structure')
+                answer = candidate
+            except claude_vision.ClaudeUnavailable as error:
+                record(trajectory, 'emit', 'design_director.session_fallback', {'reason': str(error)})
+        if answer is None:
+            answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, slot='director')
+        if not isinstance(answer, dict) or not _valid_director_brief(answer.get('structured')):
+            raise claude_vision.ClaudeUnavailable('Director returned no valid structured brief')
+        if 'model' not in answer or 'seconds' not in answer:
+            raise claude_vision.ClaudeUnavailable('Director returned no call metadata')
+        brief = {**answer['structured'], 'director_meta': {
+            'input_revision': input_revision, 'model': answer['model'], 'adapter': answer.get('adapter'),
+            'seconds': answer['seconds']}}
+        brief['critique_checkpoints'] = normalize_checkpoints(brief.get('critique_checkpoints'), payload.get('pages'))
+        direction = brief.get('visual_direction')
+        if isinstance(direction, dict) and is_generic_navy_orange(direction.get('palette_hex')):
+            brief['visual_direction'] = {**direction, 'palette_cliche_warning': (
+                'Dark navy/slate blue with orange/coral is a common AI palette. Sample the actual hero '
+                'photographs and outside references before finalizing deck-style.json.')}
+        write_plan_file(job, FILE, json.dumps(brief, ensure_ascii=False, indent=2).encode('utf-8'))
+        detail = {'input_revision': input_revision, 'model': answer['model'], 'adapter': answer.get('adapter'),
+                  'seconds': answer['seconds'], 'pages': len(brief.get('page_blueprint') or []),
+                  'usage': answer.get('usage')}
+        record(trajectory, 'emit', 'design_director.result', detail)
+        if trace is not None:
+            trace.emit('phase', 'design_director.result', state='completed', detail=detail)
+        if reporter is not None:
+            reporter.event('edited', 'Art Director brief ready', state='completed', category='design')
+    except (claude_vision.ClaudeUnavailable, OSError) as error:
+        detail = {'input_revision': input_revision, 'reason': str(error)[:300]}
+        record(trajectory, 'emit', 'design_director.skipped', detail)
+        if trace is not None:
+            trace.emit('phase', 'design_director.skipped', detail=detail)
+        return None
+    return brief

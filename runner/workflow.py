@@ -14,6 +14,10 @@ import threading
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
 
+import art_director_session
+import design_director
+import design_prompts
+import model_slots
 from admin_trace import AdminTrace
 from trajectory import record, Trajectory
 from assets import AssetImporter
@@ -387,7 +391,7 @@ class Execution:
                         and not chat_ids and not getattr(self,'review_role',None) and not continuous_author(self.cfg))
         auxiliary=AuxiliaryTools(self.cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
                                  reporter=self.reporter if public else None) if (retained or local_search) and not getattr(self,'review_role',None) else None
-        from design_inputs import PageDesignInputs, TOOL as PAGE_DESIGN_TOOL
+        from design_inputs import PageDesignInputs, TOOL as PAGE_DESIGN_TOOL, outline_pages
         page_inputs=(PageDesignInputs(self.cfg,root,self.trajectory)
                      if (stage_role(name)=='author' or (continuous_author(self.cfg) and stage_role(name)=='research')) and root==self.job and not chat_ids
                      and not getattr(self,'review_role',None) else None)
@@ -423,24 +427,50 @@ class Execution:
                 and not getattr(self,'review_role',None) and reflib_enabled(self.cfg) else None)
         reflib_specs=reflib.specs() if reflib else []
         from design_study import DesignStudy, TOOL as STUDY_TOOL
-        study=(DesignStudy(self.cfg,root,trajectory=self.trajectory)
+        study=(DesignStudy(self.cfg,root,trajectory=self.trajectory,art_session=getattr(self,'_art_director_session',None))
                if stage_role(name) in ('research','author') and root==self.job and not chat_ids
                and not getattr(self,'review_role',None) else None)
         reflib_specs+=study.specs() if study else []
         from design_critique import DesignCritique, TOOL as CRITIQUE_TOOL, enabled as critique_enabled
-        critique=(DesignCritique(self.cfg,root,tick=tick,trajectory=self.trajectory,reporter=self.reporter if public else None)
-                  if (stage_role(name)=='author' or (continuous_author(self.cfg) and stage_role(name)=='research'))
-                  and root==self.job and not chat_ids and not getattr(self,'review_role',None)
-                  and critique_enabled(self.cfg) else None)
+        critique = None
+        if page_inputs is not None and critique_enabled(self.cfg):
+            # A resumed author phase can start while the previous phase's critiques are still in flight.
+            critique = getattr(self, '_design_critique', None)
+            if critique is None:
+                self._design_critique = critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
+                    art_session=getattr(self, '_art_director_session', None))
+            critique.tick = tick
+            critique.reporter = self.reporter if public else None
         critique_specs=critique.specs() if critique else []
         specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+critique_specs+reflib_specs
         tool_options={'dynamic_tools':specs} if specs else {}
+        def with_critique_feedback(response):
+            ready = critique.deliver() if critique is not None else ''
+            if ready:
+                response['contentItems'].append({'type': 'inputText', 'text': ready})
+            return response
+
         def tool_call(params):
             if page_specs and params.get('tool')==PAGE_DESIGN_TOOL:
-                response=page_inputs.handle(params)
-                ready=critique.deliver() if critique else ''
-                if ready:response['contentItems'].append({'type':'inputText','text':ready})
-                return response
+                args = params.get('arguments')
+                if (critique is not None and self.cfg.get('enforce_critique_checkpoints', True)
+                        and isinstance(args, dict) and args.get('action') in (None, 'context', 'page_plan')
+                        and args.get('page_id')):
+                    target = next((n for n, page in enumerate(outline_pages(root), 1)
+                                   if page['id'] == args['page_id']), None)
+                    due = critique.due_checkpoint(target) if target is not None else None
+                    if due:
+                        sync = due['mode'] == 'sync'
+                        call = {'pages': due['pages'], 'images': [f'<render of page {n}>' for n in due['pages']],
+                                'wait': sync}
+                        message = (f'Checkpoint due before page {target}. Call pptx_design_critique with '
+                                   f'{json.dumps(call)}. Replace each image placeholder with the task-relative '
+                                   f'path of that page’s finished render. Focus: {due["focus"]}. ')
+                        message += (f'After the sync critique returns, retry page {target}.' if sync else
+                                    f'Submission is non-blocking. Immediately retry page {target} and continue '
+                                    'building it while the feedback arrives in the background.')
+                        return with_critique_feedback(critique.reply(False, message))
+                return with_critique_feedback(page_inputs.handle(params))
             if browser_specs and params.get('tool')==BROWSER_SOURCE_TOOL:
                 return browser_sources.handle(params)
             if library_specs and params.get('tool') in LIBRARY_TOOLS:
@@ -452,7 +482,7 @@ class Execution:
             if reflib and params.get('tool')==LIBRARY_REF_TOOL:
                 return reflib.handle(params)
             if study and params.get('tool')==STUDY_TOOL:
-                return study.handle(params)
+                return with_critique_feedback(study.handle(params))
             return auxiliary.handle(params) if auxiliary else AuxiliaryTools.reply(False,'This host tool is unavailable')
         def visual_sent(params,response):
             if page_specs:page_inputs.sent(params,response)
@@ -963,11 +993,15 @@ class Execution:
         import claude_vision,uuid
         note=('\n\nYou receive everything in this single message: files named above cannot be opened. Judge from the '
               'attached page images and the facts inlined here, and return only the JSON report.')
+        is_agy = model_slots.slot_config(self.cfg, slot).get('adapter') == 'agy_cli'
+        if is_agy:
+            note=('\n\nUse read_file only on the isolated image files listed at the top of this message. '
+                  'Do not run commands or open any other files. Return only the JSON report.')
         if previous is not None:
             note+=('\n\nFORMAT-ONLY CORRECTION. The host rejected your previous report: '+str(error)[:800]+
                    '. Keep your observations, findings and scores; fix only the fields that must agree. Previous report:\n'
                    +json.dumps(previous,ensure_ascii=False)[:60000])
-        answer=claude_vision.ask(self.cfg,prompt+note,[Path(root)/i for i in images],schema,timeout=600,slot=slot)
+        answer=claude_vision.ask(self.cfg,prompt+note,[Path(root)/i for i in images],schema,timeout=900 if is_agy else 600,slot=slot)
         ident=thread or 'claude-'+uuid.uuid4().hex
         turn='turn-'+uuid.uuid4().hex
         attempt.started(ident+'-'+turn,str(Path(root)/'claude-review'),ident)
@@ -991,6 +1025,9 @@ class Execution:
         from review_materials import prepare_review_materials
         expanded_context=(Path(self.cfg['plugin'])/'skills/pptx/scripts/planning_commit.py').is_file()
         prepared,images=prepare_review_materials(root,role,scoped=scoped,include_role_documents=expanded_context)
+        slot = 'visual_review' if role == 'visual' else 'content_review'
+        external_slot = model_slots.second_model(self.cfg, slot)
+        is_agy_cli = external_slot and model_slots.slot_config(self.cfg, slot).get('adapter') == 'agy_cli'
         # Full-size renders show small text, overlaps and endpoints for a few thousand more tokens;
         # host checks keep the prepared list, only the model receives the larger pages.
         full=lambda i:i.replace('reading-page-','page-',1)
@@ -998,6 +1035,17 @@ class Execution:
                       if role=='visual' and self.cfg.get('visual_full_images',True) else images)
         if not set(images)<=set(files):raise ReviewSessionError('Initial reviewer image is outside the frozen role inputs')
         if prepared:prompt+='\n'+prepared
+        if role == 'visual':
+            if is_agy_cli and count >= 7 and (root / 'review-index.json').is_file():
+                index = read_json(root, 'review-index.json', 8 * 1024 * 1024)
+                contacts = []
+                for receipt in index.get('page_contacts', []):
+                    path = receipt.get('path') if isinstance(receipt, dict) else None
+                    if isinstance(path, str) and path in files and (root / path).is_file():
+                        contacts.append(path)
+                model_images = list(dict.fromkeys(contacts + model_images))
+            prompt += design_prompts.build_visual_review_addon(
+                page_count=count, has_director_brief=(self.job / design_director.FILE).is_file(), is_agy_cli=is_agy_cli)
         inputs=selected_files(root,files,source_identity=sessions.source_identity)
         catalog=Path(self.cfg['plugin'])/'skills/pptx/assets/workflow-choices.json'
         require_design=role=='visual' and catalog.is_file() and json.loads(catalog.read_text())['version']>=3
@@ -1055,8 +1103,12 @@ class Execution:
         if (role=='visual' and self.cfg.get('visual_single_pass',True)) or (role=='content-first' and self.cfg.get('content_first_single_pass',True)):
             # 2026-11-21: one look at the attached pages finds the same issues as a tool-driven
             # pass at about a seventh of the tokens (review-bench); only the model's eye differs.
-            prompt+=('\nSINGLE-PASS REVIEW: do not run shell commands or open files. Use the attached page images and '
-                     'the facts in this message, inspect them once and return the JSON report directly.')
+            if is_agy_cli:
+                prompt+=('\nSINGLE-PASS REVIEW: use read_file to inspect all listed isolated images. Do not run '
+                         'commands or open any other files. Return the JSON report directly.')
+            else:
+                prompt+=('\nSINGLE-PASS REVIEW: do not run shell commands or open files. Use the attached page images and '
+                         'the facts in this message, inspect them once and return the JSON report directly.')
         ledger=sessions.role(role,prompt,inputs)
         checker=lambda value:validate_report(value,count,require_design=require_design,completion=completion,comparison=comparison,presentation=presentation,craft=craft,coverage=coverage,picture_counts=picture_counts,request_text=request_text,prior_ids=prior_ids,generated_look=generated_look,reading_order=reading_order)
         cached=ledger.cached(checker)
@@ -1084,9 +1136,7 @@ class Execution:
             # model configured for its slot (content_review / visual_review), with the same
             # prompt, images and schema; the author backend remains the fallback.
             import claude_vision
-            from model_slots import second_model
-            slot=('visual_review' if role=='visual' else 'content_review')
-            external_role=role in ('visual','content') or role in ('content-first','content-evidence') and second_model(self.cfg,slot)
+            external_role=role in ('visual','content') or role in ('content-first','content-evidence') and external_slot
             use_claude=external_role and claude_vision.available(self.cfg,slot)
             for formatting in range(2):
                 try:
@@ -1105,7 +1155,7 @@ class Execution:
                                             **({'images':model_images} if model_images and not formatting else {}))
                     if role=='visual' and completion:
                         from design_completion import normalize_derived
-                        result=normalize_derived(result,route_generated_tells=bool(self.cfg.get('_local_author_slot')))
+                        result=normalize_derived(result,route_generated_tells=bool(self.cfg.get('_local_author_slot') or is_agy_cli))
                     checker(result)
                     break
                 except ValueError as error:
@@ -1632,6 +1682,24 @@ def final_round_outcome(required,cfg):
     return 'deliver_open' if cfg.get('deliver_with_open_issues',True) else 'fail'
 
 def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
+    art_session = (art_director_session.ArtDirectorSession(cfg, job, trajectory=run.trajectory)
+                   if art_director_session.enabled(cfg, payload) else None)
+    run._art_director_session = art_session
+    try:
+        return _run_workflow_stages(run, bridge, cfg, task, job, payload, lease, reporter, art_session)
+    finally:
+        try:
+            critique = getattr(run, '_design_critique', None)
+            if critique is not None:
+                critique.close()
+        finally:
+            run._design_critique = None
+            run._art_director_session = None
+            if art_session is not None:
+                art_session.close()
+
+
+def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_session):
     if run.conversation:run.conversation.poll(force=True)
     cached=reviewed_delivery(run,job)
     if cached:
@@ -1673,9 +1741,16 @@ def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
             research_reusable=True
         except ValueError:pass
     if recovery.repair_round is None and not author_reusable and not research_reusable:
+        if design_director.enabled(cfg, payload):
+            revision = run.journal.state['input_revision'] if run.journal else task.get('input_revision', 0)
+            design_director.run_director(cfg, job, payload, input_revision=revision,
+                                         trajectory=run.trajectory, trace=run.trace, reporter=reporter, art_session=art_session)
         run.phase('research',research_prompt(cfg,job,base,free_design=free_design),content=True,timeout=2700)
         planned=validated_planning(run,cfg,job,task,payload,base,required=decisions_required,require_variation=require_variation)
-        run.complete_phase('research',['outline.json','source-notes.md']+(['decision-plan.json'] if policy else []),'author')
+        artifacts = ['outline.json','source-notes.md']+(['decision-plan.json'] if policy else [])
+        if (job / design_director.FILE).is_file():
+            artifacts.append(design_director.FILE)
+        run.complete_phase('research',artifacts,'author')
     if recovery.repair_round is None:
         outline=validate_outline(read_json(job,'outline.json',MAX_OUTLINE_BYTES),task.get('pages'));reporter.set_outline(outline);reporter.flush(force=True)
         check_decisions(cfg,job,outline,stage='planning',required=decisions_required,mode=payload.get('mode','create'),require_variation=require_variation)
@@ -1683,7 +1758,7 @@ def _run_workflow(run,bridge,cfg,task,job,payload,lease,reporter):
         # Refresh actual research handoff availability after planning/recovery,
         # not only before the researcher has written its notes. No new phase.
         prepare_tool_manifest(cfg,job)
-    author=author_prompt(cfg,payload,skill,base,policy=policy,free_design=free_design,visual_requests=visual_requests)
+    author=author_prompt(cfg,payload,skill,base,policy=policy,free_design=free_design,visual_requests=visual_requests,job=job)
     from design_feedback import enabled,load_baseline,save_baseline,baseline_is_current,optional_response,polish_response
     baseline=load_baseline(run) if enabled(cfg) and getattr(run,'records',None) is not None else None
     retained=None

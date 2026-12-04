@@ -11,11 +11,22 @@ import io
 import json
 import math
 from pathlib import Path
+import threading
+import tempfile
+import uuid
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
+import design_prompts
+import claude_vision
+from design_director import is_generic_navy_orange, read_director_brief
+from design_inputs import write_plan_file
+from language import LANGUAGES
+from progress import read_scoped
+
 TOOL = 'pptx_study_reference'
 GRID = 12  # analysis cells per side
+_RECEIPT_LOCK = threading.Lock()
 
 
 def _load(path):
@@ -276,9 +287,74 @@ def compare(reference, page):
     return buffer.getvalue()
 
 
+def build_contact_sheets(job, candidates, out_dir, *, per_sheet=9) -> tuple[list[dict], list[Path]]:
+    job = Path(job).resolve(strict=True)
+    out_dir = (job / out_dir).resolve()
+    if not out_dir.is_relative_to(job) or not 1 <= per_sheet <= 9:
+        raise ValueError('Use a task-local output directory and 1–9 tiles per sheet')
+    if not isinstance(candidates, list) or not 2 <= len(candidates) <= 16:
+        raise ValueError('Pass 2–16 candidate images')
+    manifest, tiles = [], []
+    for i, item in enumerate(candidates, 1):
+        if not isinstance(item, dict) or not isinstance(item.get('file'), str) or Path(item['file']).is_absolute():
+            raise ValueError('Candidate file must be a task-relative path')
+        path = (job / item['file']).resolve(strict=True)
+        if not path.is_relative_to(job) or not path.is_file():
+            raise ValueError('Candidate file must be inside the task')
+        picture = _load(path)
+        rel = str(path.relative_to(job))
+        tile = ImageOps.contain(picture, (412, 266), Image.Resampling.LANCZOS)
+        if min(tile.size) == 0:
+            tile = picture.resize((max(1, tile.width), max(1, tile.height)), Image.Resampling.LANCZOS)
+        # Sample original pixels before JPEG compression or contact-sheet labels.
+        picture.thumbnail((64, 64), Image.Resampling.NEAREST, reducing_gap=None)
+        common = sorted(picture.getcolors(4096), reverse=True)[:5]
+        manifest.append({**{k: item[k] for k in ('label', 'role', 'target_pages') if k in item},
+                         'id': f'#{i:02d}', 'file': rel,
+                         'sampled_hex': ['%02X%02X%02X' % rgb for _, rgb in common]})
+        tiles.append(tile)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    font = ImageFont.load_default(18)
+    paths = []
+    for offset in range(0, len(tiles), per_sheet):
+        sheet = Image.new('RGB', (1260, 900), 'white')
+        draw = ImageDraw.Draw(sheet)
+        for n, tile in enumerate(tiles[offset:offset + per_sheet]):
+            x, y = n % 3 * 420, n // 3 * 300
+            item = manifest[offset + n]
+            sheet.paste(tile, (x + (420 - tile.width) // 2, y + (270 - tile.height) // 2))
+            draw.rectangle((x + 3, y + 3, x + 55, y + 29), fill='#202020')
+            draw.text((x + 8, y + 5), item['id'], fill='white', font=font)
+            draw.rectangle((x, y + 270, x + 419, y + 299), fill='#eeeeee')
+            label = str(item.get('label') or Path(item['file']).name)[:64].replace('\n', ' ')
+            while label and draw.textlength(label, font=font) > 350:
+                label = label[:-1]
+            draw.text((x + 6, y + 275), item['id'] + '  ' + label, fill='#202020', font=font)
+        path = out_dir / f'contact-sheet-{len(paths) + 1}.jpg'
+        buffer = io.BytesIO()
+        sheet.save(buffer, 'JPEG', quality=90)
+        write_plan_file(out_dir, path.name, buffer.getvalue())
+        paths.append(path)
+    return manifest, paths
+
+
+def _migrations(value):
+    rows = value.get('migrations') if isinstance(value, dict) else None
+    if not isinstance(rows, list) or len(rows) != 3 or not all(isinstance(r, dict) for r in rows):
+        return None
+    by_distance = {r['distance']: r for r in rows if isinstance(r.get('distance'), str)
+                   and isinstance(r.get('page'), str) and r['page'].strip()}
+    if set(by_distance) == {'near', 'middle', 'far'}:
+        return [by_distance[d] for d in ('near', 'middle', 'far')]
+    return None
+
+
 class DesignStudy:
-    def __init__(self, cfg, job, *, trajectory=None):
+    def __init__(self, cfg, job, *, trajectory=None, art_session=None):
         self.cfg = cfg; self.job = Path(job).resolve(); self.trajectory = trajectory
+        self.art_session = art_session
+        self.curation_lock = threading.Lock()
 
     def specs(self):
         return [{'type': 'function', 'name': TOOL, 'description': (
@@ -295,6 +371,15 @@ class DesignStudy:
             'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
                 'file': {'type': 'string', 'description': 'Task-relative image path, e.g. references/pinterest/2.jpg'},
                 'compare': {'type': 'string', 'description': 'Optional task-relative render of your page to set beside it.'},
+                'curate': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['candidates'],
+                    'description': 'Review numbered contact sheets, select assets, derive a palette and record borrowing decisions.',
+                    'properties': {'goal': {'type': 'string'}, 'candidates': {
+                        'type': 'array', 'minItems': 2, 'maxItems': 16, 'items': {
+                            'type': 'object', 'additionalProperties': False, 'required': ['file'],
+                            'properties': {'file': {'type': 'string'}, 'label': {'type': 'string'},
+                                           'role': {'type': 'string'}, 'target_pages': {
+                                               'type': 'array', 'items': {'type': 'integer', 'minimum': 1}}}}}}},
                 'migrate': {
                     'type': 'object', 'additionalProperties': False, 'required': ['file', 'page_job'],
                     'properties': {
@@ -411,10 +496,143 @@ class DesignStudy:
         """Keep one row per reference so save_candidate can require that the advisor ran."""
         folder = self.job / 'design-study'
         folder.mkdir(exist_ok=True)
-        target = folder / 'migrate.json'
-        data = json.loads(target.read_text()) if target.exists() else {}
-        data[str(path.relative_to(self.job))] = value
-        target.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        if folder.is_symlink():
+            raise ValueError('Use a task-local design-study directory')
+        with _RECEIPT_LOCK:
+            try:
+                data = json.loads(read_scoped(self.job, self.RECEIPTS, 400000))
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict):
+                raise ValueError('Invalid design-study/migrate.json')
+            data[str(path.relative_to(self.job))] = value
+            write_plan_file(folder, 'migrate.json', json.dumps(data, ensure_ascii=False, indent=1).encode())
+
+    def _has_advisor_session(self):
+        return self.art_session is not None and self.art_session.can_serve(self.cfg, 'advisor')
+
+    def _ask_advisor(self, build_prompt, images, schema, *, stage, timeout):
+        if self._has_advisor_session():
+            try:
+                return self.art_session.ask(build_prompt(True), images, schema=schema, stage=stage, timeout=timeout)
+            except claude_vision.ClaudeUnavailable:
+                pass
+        if not claude_vision.available(self.cfg, 'advisor'):
+            raise claude_vision.ClaudeUnavailable('Advisor slot unavailable')
+        return claude_vision.ask(self.cfg, build_prompt(False), images, schema, slot='advisor', timeout=timeout)
+
+    def _curate(self, args):
+        folder = self.job / 'design-study'
+        try:
+            if folder.is_symlink():
+                raise ValueError('Use a task-local design-study directory')
+            folder.mkdir(exist_ok=True)
+            with self.curation_lock, tempfile.TemporaryDirectory(dir=folder, prefix='.curate-') as staging:
+                manifest, sheets = build_contact_sheets(self.job, args.get('candidates'), Path(staging))
+                answer = self._curation_answer(args, manifest, sheets)
+                value, pending_migrations = self._curation_result(manifest, answer)
+                batch_id = uuid.uuid4().hex[:8]
+                paths = [folder / f'contact-sheet-{batch_id}-{idx}.jpg' for idx, _ in enumerate(sheets, 1)]
+                value['contact_sheets'] = [str(p.relative_to(self.job)) for p in paths]
+                with _RECEIPT_LOCK:
+                    try:
+                        existing_receipts = json.loads(read_scoped(self.job, self.RECEIPTS, 400000))
+                    except FileNotFoundError:
+                        existing_receipts = {}
+                    if not isinstance(existing_receipts, dict):
+                        raise ValueError('Invalid design-study/migrate.json')
+                    merged_receipts = dict(existing_receipts)
+                    recorded = []
+                    for rel, entry in pending_migrations:
+                        prior = merged_receipts.get(rel)
+                        if (isinstance(prior, dict) and prior.get('status') == 'reviewed'
+                                and entry.get('status') != 'reviewed'):
+                            recorded.append(rel)
+                            continue
+                        merged_receipts[rel] = entry
+                        recorded.append(rel)
+                    value['recorded_migrations'] = recorded
+                    curation_bytes = json.dumps(value, ensure_ascii=False, indent=2).encode()
+                    migrate_bytes = (json.dumps(merged_receipts, ensure_ascii=False, indent=1).encode()
+                                     if merged_receipts != existing_receipts else None)
+                    for src, dest in zip(sheets, paths):
+                        src.replace(dest)
+                    if migrate_bytes is not None:
+                        write_plan_file(folder, 'migrate.json', migrate_bytes)
+                    write_plan_file(folder, 'curation.json', curation_bytes)
+                return self._reply(True, value, paths[0].read_bytes())
+        except (OSError, ValueError, claude_vision.ClaudeUnavailable) as error:
+            return self._reply(False, {'error': str(error)})
+
+    def _curation_answer(self, args, manifest, sheets):
+        def context(filename):
+            try:
+                value = json.loads(read_scoped(self.job, filename, 200000))
+            except (OSError, ValueError):
+                return {}
+            return value if isinstance(value, dict) else {}
+
+        style, brief = context('deck-style.json'), read_director_brief(self.job)
+        language = LANGUAGES.get(context('request.json').get('language'), 'the deck language')
+        goal = args.get('goal', '')
+        if not isinstance(goal, str):
+            raise ValueError('Curation goal must be text')
+
+        def prompt(persistent):
+            base = design_prompts.build_curation_prompt(manifest, goal=goal, deck_style=style,
+                                                        director_brief=brief, language=language, persistent=persistent)
+            colors = {m['id']: m['sampled_hex'] for m in manifest}
+            return base + '\nColors sampled from the candidate pixels (use the selected images): ' + json.dumps(colors)
+
+        return self._ask_advisor(prompt, sheets, design_prompts.CURATION_SCHEMA, stage='curate', timeout=360)
+
+    def _curation_result(self, manifest, answer):
+        result = answer.get('structured')
+        if not isinstance(result, dict) or not isinstance(result.get('refined_palette'), dict):
+            raise ValueError('Advisor returned no curation palette')
+        by = str(answer.get('adapter') or 'claude') + ':' + answer['model']
+        by_id = {m['id']: m for m in manifest}
+        selected, rejected, recorded, seen = [], [], [], set()
+        if not isinstance(result.get('selected'), list) or not isinstance(result.get('rejected'), list):
+            raise ValueError('Advisor returned no selection lists')
+        for row in result['selected']:
+            if not isinstance(row, dict) or not isinstance(row.get('file'), str):
+                continue
+            item = by_id.get(str(row.get('id')))
+            if not item or item['id'] in seen:
+                continue
+            rel = item['file']
+            reported = Path(row['file'].replace('\\', '/'))
+            if reported.as_posix() != rel:
+                matches = [m['id'] for m in manifest if Path(m['file']).name == reported.name]
+                if matches != [item['id']] or reported.is_absolute() or '..' in reported.parts:
+                    continue
+            seen.add(item['id'])
+            selected.append({**row, 'file': rel})
+        if not selected:
+            raise ValueError('No selected item matched the candidate manifest')
+        for row in result['rejected']:
+            if isinstance(row, dict) and isinstance(row.get('id'), str) and row['id'] in by_id and row['id'] not in seen:
+                rejected.append(row)
+                seen.add(row['id'])
+        pending_migrations = []
+        for row in selected:
+            if row.get('role') != 'reference_design' or not isinstance(row.get('principle'), str) or not row['principle'].strip():
+                continue
+            migrations = _migrations(row)
+            if migrations and not all(isinstance(m.get('roles'), str) and m['roles'].strip() for m in migrations):
+                migrations = None
+            rel = row['file']
+            pending_migrations.append((rel, {'status': 'reviewed' if migrations else 'partial',
+                         'reference': rel, 'decision': row.get('decision'), 'principle': row['principle'],
+                         'migrations': migrations or [], 'by': by, 'source': 'curation'}))
+            recorded.append(rel)
+        value = {'selected': selected,
+                 'rejected': rejected, 'refined_palette': result['refined_palette'],
+                 'recorded_migrations': recorded, 'by': by}
+        if is_generic_navy_orange(value['refined_palette']):
+            value['palette_cliche_warning'] = 'Recheck the dark navy and orange against the selected photographs.'
+        return value, pending_migrations
 
     def _migrate(self, args):
         """A second model's reading of the reference and three migrations of its decision (2026-11-26)."""
@@ -428,45 +646,29 @@ class DesignStudy:
         protocol = ('Name the decision (what an ordinary version would not do), strip it to a principle with no '
                     'subject, map its parts onto this page, then try it at near, middle and far distance '
                     '(references/borrowing.md).')
-        import claude_vision
-        if not claude_vision.available(self.cfg, 'advisor'):
+        if not self._has_advisor_session() and not claude_vision.available(self.cfg, 'advisor'):
             self._record(path, {'status': 'self_work', 'file': str(path.relative_to(self.job))})
             return self._reply(True, {'status': 'self_work', 'protocol': protocol,
                                       'prompt_to_answer_twice': ['What is the decision?', 'What principle?',
                                                                  'Who plays each role here?', 'Near / middle / far?']})
-        prompt = ('You are a design director helping an author borrow from a reference without copying it. '
-                  'The picture is the reference. The page the author must design is for: ' + page_job.strip() +
-                  '.\nThe page\'s actual content: ' + (content.strip() or '(not supplied)') + '\n\n'
-                  'Read the reference first. Say what it does that a competent but ordinary version of the same '
-                  'thing would not (the decision), then state the relation behind it with none of the source\'s '
-                  'subject left in it (the principle). Then give exactly three migrations onto the author\'s page: '
-                  'near (keeps the kind of object the source uses), middle (the same relation carried by an object '
-                  'of the author\'s own kind) and far (only the principle survives, in a form this page has not '
-                  'used). For each, name who plays each of the source\'s parts, then the concrete page: what is '
-                  'where, at what scale, with what colour, crop or spacing; and the risk that would make it '
-                  'unreadable. Be specific to this content; a migration that would fit any page is useless.')
-        def valid(value):
-            rows = (value or {}).get('migrations')
-            if not isinstance(rows, list) or len(rows) != 3:
-                return None
-            ordered = sorted(rows, key=lambda r: ['near', 'middle', 'far'].index(r.get('distance'))
-                             if isinstance(r, dict) and r.get('distance') in ('near', 'middle', 'far') else 9)
-            if [r.get('distance') for r in ordered] != ['near', 'middle', 'far']:
-                return None
-            if not all(isinstance(r.get('page'), str) and r['page'].strip() for r in ordered):
-                return None
-            return ordered
+        try:
+            style = json.loads(read_scoped(self.job, 'deck-style.json', 20000))
+        except (OSError, ValueError):
+            style = None
+        prompt = design_prompts.build_advisor_prompt(page_job, content, deck_style=style,
+                                                     director_brief=read_director_brief(self.job))
 
         try:
-            answer = claude_vision.ask(self.cfg, prompt, [path], self.MIGRATION_SCHEMA, timeout=300, slot='advisor')
+            def ask(text):
+                return self._ask_advisor(lambda persistent: text, [path], self.MIGRATION_SCHEMA, stage='migrate', timeout=300)
+            answer = ask(prompt)
             value = answer.get('structured') or {}
-            rows = valid(value)
+            rows = _migrations(value)
             if rows is None:  # The relay does not validate the schema: ask once more for the three distances.
-                retry = claude_vision.ask(self.cfg, prompt + '\nYour previous reply did not give exactly three migrations '
-                                          'with distances near, middle and far. Reply again with all three.',
-                                          [path], self.MIGRATION_SCHEMA, timeout=300, slot='advisor')
-                value = retry.get('structured') or {}
-                rows = valid(value)
+                answer = ask(prompt + '\nYour previous reply did not give exactly three migrations '
+                             'with distances near, middle and far. Reply again with all three.')
+                value = answer.get('structured') or {}
+                rows = _migrations(value)
             result = {'status': 'reviewed', 'reference': str(path.relative_to(self.job)),
                       'decision': value.get('decision'), 'principle': value.get('principle'),
                       'migrations': rows or value.get('migrations'),
@@ -482,6 +684,8 @@ class DesignStudy:
 
     def handle(self, params):
         args = params.get('arguments') or {}
+        if isinstance(args.get('curate'), dict):
+            return self._curate(args['curate'])
         if isinstance(args.get('migrate'), dict):
             return self._migrate(args['migrate'])
         if isinstance(args.get('asset_check'), dict):

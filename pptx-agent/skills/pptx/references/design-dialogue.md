@@ -8,6 +8,54 @@ one visible change, and another look. The same conversation carries into the dec
 This is a habit of work, not a scoring system. No threshold, count or mandatory field
 here decides a page.
 
+## Design craft calibration (think before drawing)
+
+Before submitting `page_plan` for any slide, reject your first generic instinct internally
+and push past the merely "clean enough" draft into editorial craft. The three compact
+walkthroughs below calibrate the *depth of thinking* expected—never treat them as fixed
+templates to copy; invent whatever structure best serves your actual content.
+
+1. **No-photo / data-heavy slide (pushing past "clean enough" to V2 restraint or V3 world anchor)**
+   - *Reject V0*: Centered title + 3 equal rounded cards with `01`/`02`/`03` circle badges
+     giving 49% and 10% equal visual weight, plus a bottom summary pill burying the `$0.58`
+     profit.
+   - *Don't stop at V1*: Removing cards and splitting 38/62 (big `$0.58` left, proportional
+     bar + table right) is clean, *but* flat symbol/number weight, floating lower-left
+     whitespace, a neutral title, and an unannotated bar still read like a routine draft.
+   - *V2 editorial craft (formal / executive / academic decks)*: Pair typography by role
+     (serif display for headline & decoupled `$` / massive `0.58` / italic `/cup`, sans
+     labels, monospace right-aligned ledger decimals); lock a quiet bottom-left basis block
+     flush with the ledger's closing rule so middle space breathes; turn the headline into an
+     assertion and add a crisp bracket over the dominant 49.4% block + hairline pointer to
+     the 10.6% profit slice, tinting *only* the profit row.
+   - *V3 world-anchored physical artifact (consumer / brand / explainer talks where tone fits)*:
+     Translate the breakdown into the real-world physical carrier of the story—a crisp
+     native-vector serrated café receipt on warm paper with inline proportional share bars,
+     minimalist barcode, and a tilted `10.6% NET MARGIN` ink stamp. Keep it clean editorial
+     vector, never noisy clipart; stop at V2 when the occasion demands formal restraint.
+
+2. **Pure text-only slide (zero photos, zero numbers—pure typographic architecture)**
+   - *Reject V0*: 2×2 boxed white cards with circled icons or a centered bullet list.
+   - *Upgrade to V2*: Drop every card and icon. Split asymmetrically (~38/62): anchor a giant
+     high-contrast display manifesto statement on the left pole with a bottom-locked
+     colophon, and set the 3–4 principles on the right as full-width hairline index rows with
+     large muted numerals (accenting only rule `01`) and crisp sans titles. Let 5× type scale
+     contrast, exact alignment, and deliberate negative space carry the entire slide.
+
+3. **Breaking a stiff 50/50 text-left / image-right slide**
+   - *Reject V0*: Three stacked white cards on the left beside a moody photo shrunk inside a
+     bordered right-hand frame.
+   - *Upgrade to V1*: Bleed the photograph 100% edge-to-edge, place a smooth native linear
+     gradient veil (`gradFill`, dark/ground color fading to 0% opacity) over the photo's
+     natural quiet/dark side so typography stays razor-sharp while the focal subject shines
+     untouched, and compress the three specs into one unboxed horizontal hairline strip.
+
+**Pre-build commitment in `page_plan` (keep short & falsifiable—no essays):** Fill
+`average` with the exact cliché you rejected, `form` with the concrete real-world carrier or
+editorial form (or `无：` + reason), `visual_idea` with the actual spatial/visual move, and
+optional `detail_watch` with the ONE micro-detail (type scale contrast, pole/baseline lock,
+gradient legibility, focal bracket, tabular alignment) you will verify on the render.
+
 ## The loop
 
 1. **Intent.** Say what this page must make the audience understand, and how it should

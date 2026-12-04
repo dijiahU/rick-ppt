@@ -129,6 +129,74 @@ def test_create_reports_every_missing_or_short_script(create_task):
     assert not (root / 'delivery.json').exists()
 
 
+@pytest.mark.parametrize(('key', 'text', 'expected'), [
+    ('brief', '本套无备注', True), ('brief', '不需要演讲稿', True), ('style', '不写讲稿', True),
+    ('brief', 'No speaker notes.', True), ('style', 'Minimal speaker notes', True),
+    ('brief', '不用写讲稿', True), ('brief', '不能不写讲稿', False),
+    ('brief', 'Do not use minimal speaker notes.', False),
+    ('style', '极简风格，提供讲稿', False), ('title', '无备注', False), ('brief', None, False),
+])
+def test_only_explicit_notes_requests_relax_the_length(key, text, expected):
+    assert tool.minimal_notes_requested({key: text}) is expected
+
+
+@pytest.mark.parametrize(('extra', 'reason'), [
+    ('https://example.test', '链接'), ('来源：图一', '行首标签'),
+    ('[PPTX-MARK]', '标记'), ('Unsplash', '图库名'),
+])
+def test_short_notes_still_block_non_speech(create_task, extra, reason):
+    root, ws = create_task
+    (root / 'request.json').write_text(json.dumps({'brief': '无备注', 'pages': 3}))
+    set_notes(ws.root, 2, extra)
+    with pytest.raises(ValueError, match=reason) as failure:
+        save(create_task)
+    assert '缺少讲稿备注' not in str(failure.value)
+    assert '讲稿过短' not in str(failure.value)
+
+
+@pytest.mark.parametrize(('background', 'panel', 'expected_error'), [
+    ('FAF5EA', None, None), ('FAF7EF', None, 'backgrounds'),
+    ('FAF5EA', 'FAF5EA', 'panels'), ('FFFFFF', 'FFFCF5', 'panels'),
+])
+def test_director_approves_only_the_declared_page_ground(tmp_path, background, panel, expected_error):
+    from pptx.dml.color import RGBColor
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = RGBColor.from_string(background)
+    if panel:
+        box = slide.shapes.add_shape(1, Inches(1), Inches(1), Inches(3), Inches(3))
+        box.fill.solid()
+        box.fill.fore_color.rgb = RGBColor.from_string(panel)
+        box.text_frame.text = 'Sample'
+    deck.slides.add_slide(deck.slide_layouts[6])
+    path = tmp_path / 'source.pptx'
+    deck.save(path)
+    ws = unpack(path, base=tmp_path / 'projects')
+    set_notes(ws.root, 2, 'One sentence.')
+    (tmp_path / 'request.json').write_text(json.dumps({'mode': 'create', 'style': 'minimal speaker notes'}))
+    (tmp_path / 'deck-style.json').write_text(json.dumps(STYLE))
+    (tmp_path / 'design-brief.json').write_text(json.dumps({
+        'visual_direction': {'allow_warm_ground': True, 'palette_hex': {'background': 'faf5ea'}}}))
+    if expected_error:
+        with pytest.raises(ValueError, match=expected_error):
+            save((tmp_path, ws))
+    else:
+        assert save((tmp_path, ws))['ok']
+
+
+def test_malformed_or_implicit_director_ground_grants_no_exemption(tmp_path):
+    path = tmp_path / 'design-brief.json'
+    for direction in [None, {}, {'allow_warm_ground': 'true', 'palette_hex': {'background': 'FAF5EA'}},
+                      {'allow_warm_ground': False, 'palette_hex': {'background': 'FAF5EA'}},
+                      {'allow_warm_ground': True, 'palette_hex': {'background': '#FAF5EA'}},
+                      {'allow_warm_ground': True, 'palette_hex': {'background': 'FAF5EG'}}]:
+        path.write_text(json.dumps({'visual_direction': direction}))
+        assert tool.director_warm_ground(tmp_path) == set()
+    path.write_text('{bad')
+    assert tool.director_warm_ground(tmp_path) == set()
+
+
 @pytest.mark.parametrize('label', ['来源', '出处', 'Source', 'Sources', 'Credit', 'Photo', '图片来源',
                                '设计参考', 'Design reference', '阅读顺序', 'Reading order', '点击',
                                'Click', '备注', 'Note:', 'TODO'])
@@ -385,3 +453,11 @@ def test_applied_references_need_an_advisor_record(tmp_path):
     missing, fallback = tool.unreviewed_references(plan, tmp_path)
     assert missing == [] and fallback == ['references/b.jpg']
     assert tool.unreviewed_references({'references': []}, tmp_path) == ([], [])
+
+
+def test_minimal_notes_does_not_misclassify_keep_script_off_slide():
+    assert tool.minimal_notes_requested({'brief': '不要讲稿出现在页面上，请把每页完整讲稿放在演讲者备注里'}) is False
+    assert tool.minimal_notes_requested({'brief': '不要讲稿直接出现在页面上。每页完整的讲解词请写进演讲者备注。'}) is False
+    assert tool.minimal_notes_requested({'brief': '不要讲稿出现在幻灯片正文里'}) is False
+    assert tool.minimal_notes_requested({'brief': '无需演讲者备注，直接看图即可'}) is True
+    assert tool.minimal_notes_requested({'brief': 'Minimal speaker notes please'}) is True

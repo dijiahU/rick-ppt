@@ -49,9 +49,30 @@ NOTE_MARKER = re.compile(r'\[PPTX-', re.I)
 NOTE_CREDIT = re.compile(r'\b(?:CC[\s-]+BY|CC[\s-]*0|Creative Commons|Wikimedia|Unsplash|Pexels)\b', re.I | re.ASCII)
 HAN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ebef\U0002f800-\U0002fa1f\U00030000-\U000323af]')
 ENGLISH_WORD = re.compile(r"[a-z]+(?:['’-][a-z]+)*", re.I | re.ASCII)
+MINIMAL_NOTES = re.compile(
+    r'(?:无|无需|不需要|不用|不要|不写|不加|省略|极简)\s*(?:写|附上|提供|添加)?\s*(?:演讲稿|讲稿|(?:演讲者?|讲者)?备注)'
+    r'(?!.{0,6}(?:出现|放|摆|写|塞|堆|铺|显示|呈现|留|上屏)(?:在|到|进|于)?\s*(?:页面|页内|幻灯片|正文|画面|屏|图))'
+    r'|\b(?:no|minimal)\s+speaker\s+notes\b'
+    r'|\b(?:omit|skip|(?:do not|don’t|don\'t)\s+(?:include|write|add))\s+speaker\s+notes\b', re.I)
+FULL_NOTES_REQUESTED = re.compile(
+    r'(?:演讲稿|讲稿|讲解词|演讲词|口播稿?|逐字稿|台词).{0,18}(?:放|写|放进|写入|置于|留在|放在).{0,8}(?:演讲者?|讲者)?备注'
+    r'|\b(?:put|place|keep|write)\s+(?:the\s+)?(?:full\s+)?(?:script|talk\s+track|narration)\s+in\s+(?:the\s+)?speaker\s+notes\b', re.I)
 
 
-def check_speaker_notes(archive, slides):
+def minimal_notes_requested(request):
+    texts = [request.get(k) for k in ('brief', 'style') if isinstance(request.get(k), str)]
+    if any(FULL_NOTES_REQUESTED.search(text) for text in texts):
+        return False
+    for text in texts:
+        for match in MINIMAL_NOTES.finditer(text):
+            # “不能不写讲稿” and “do not use minimal speaker notes” both request the opposite.
+            if not re.search(r'(?:不能|不要|并非|避免|禁止|\b(?:not|never|avoid)(?:\s+(?:use|write|include))?)\s*$',
+                             text[:match.start()], re.I):
+                return True
+    return False
+
+
+def check_speaker_notes(archive, slides, *, allow_short=False):
     names = set(archive.namelist())
     def relations(part):
         path = rels_part(part)
@@ -77,10 +98,11 @@ def check_speaker_notes(archive, slides):
                              for node in shape.iter('{%s}%s' % (NS['a'], tag)))
         text = '\n'.join(lines)
         reasons = []
-        if not text.strip():
-            reasons.append('缺少讲稿备注')
-        elif len(HAN.findall(text)) < 60 and len(ENGLISH_WORD.findall(text)) < 25:
-            reasons.append('讲稿过短，至少需要 60 个汉字或 25 个英文单词')
+        if not allow_short:
+            if not text.strip():
+                reasons.append('缺少讲稿备注')
+            elif len(HAN.findall(text)) < 60 and len(ENGLISH_WORD.findall(text)) < 25:
+                reasons.append('讲稿过短，至少需要 60 个汉字或 25 个英文单词')
         for line in text.splitlines():
             match = NOTE_LABEL.match(line.lstrip())
             if match:
@@ -151,6 +173,19 @@ def font_report(root, artifact, language):
                 missing.append({'family': family, 'preview_uses': got.split(',')[0]})
     return {'fonts_used': dict(sorted(used.items(), key=lambda kv: -kv[1])), 'preview_missing': missing,
             'wrong_script': sorted(wrong_script)}
+
+
+def director_warm_ground(root):
+    try:
+        brief = json.loads(read(root, 'design-brief.json'))
+    except (OSError, ValueError):
+        return set()
+    direction = brief.get('visual_direction') if isinstance(brief, dict) else None
+    if not isinstance(direction, dict) or direction.get('allow_warm_ground') is not True:
+        return set()
+    palette = direction.get('palette_hex')
+    colour = palette.get('background') if isinstance(palette, dict) else None
+    return {colour.upper()} if isinstance(colour, str) and re.fullmatch('[a-fA-F0-9]{6}', colour) else set()
 
 
 def template_grounds(root):
@@ -542,7 +577,7 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
             if type(expected) is int and expected > 0 and count != expected:
                 raise ValueError('Complete candidate page count differs from request')
             if mode == 'create':
-                check_speaker_notes(archive, slides)
+                check_speaker_notes(archive, slides, allow_short=minimal_notes_requested(request))
             if new_deck:
                 try:
                     plain = plain_pages(archive)
@@ -550,12 +585,10 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                     pass
         wording = ' '.join(str(request.get(k) or '') for k in ('brief', 'style')).lower()
         if request.get('mode', 'create') == 'create' and not any(w in wording for w in ALLOW_CREAM):
-            # 2026-11-21 (Rick): no self-declared exemption. An author once declared #FAF5EA as the
-            # deck ground in deck-style.json and shipped a cream deck. Only the brief, or a template
-            # base whose own masters carry the colour, may bring a cream ground.
             cream = cream_slides(artifact)
             inherited = template_grounds(root)
-            cream = [(n, c) for n, c in cream if c.upper() not in inherited]
+            allowed_grounds = inherited | director_warm_ground(root)
+            cream = [(n, c) for n, c in cream if c.upper() not in allowed_grounds]
             panels = [(n, c, pct) for n, c, pct in surfaces(artifact)['cream_surfaces']
                       if c.upper() not in inherited | template_surfaces(root)]
             if panels and not cream:

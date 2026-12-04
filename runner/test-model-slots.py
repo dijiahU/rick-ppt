@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -228,6 +229,123 @@ class DispatchTest(unittest.TestCase):
         with mock.patch.object(claude_vision, 'cli', return_value=None):
             with self.assertRaises(claude_vision.ClaudeUnavailable):
                 claude_vision.ask({}, 'prompt')
+
+
+class AgyTest(unittest.TestCase):
+    def test_slot_validation_and_legacy_override(self):
+        self.assertIn('director', model_slots.TEXT_SLOTS)
+        self.assertFalse(model_slots.second_model({}, 'director'))
+        for key, value in [('model', ' '), ('model', None), ('effort', 'ultra'), ('effort', None),
+                           ('executable', 1), ('executable', ''), ('settings_override', []), ('command', ['agy'])]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                model_slots.validate('director', {'adapter': 'agy_cli', key: value})
+        for effort in ('low', 'medium', 'high', 'xhigh', 'max'):
+            self.assertEqual(model_slots.validate('director', {'adapter': 'agy_cli', 'effort': effort})['effort'], effort)
+        cfg = {'visual_backend': 'claude', 'claude_cli': '/old/claude', 'agy_cli': sys.executable,
+               'model_slots': {'visual_review': {'adapter': 'agy_cli', 'effort': 'high'}}}
+        value = model_slots.resolve(cfg, 'visual_review')
+        self.assertEqual(value['model'], 'gemini-4-neon-high')
+        self.assertEqual(value['executable'], sys.executable)
+        self.assertEqual(value['settings_override'], {'modelProvider': ''})
+        self.assertEqual(model_slots.describe(cfg)['visual_review']['effort'], 'high')
+
+    def test_resolve_precedence_and_missing_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            default = home / '.local/bin/agy'
+            default.parent.mkdir(parents=True)
+            cfg = {'model_slots': {'director': {'adapter': 'agy_cli'}}}
+            with mock.patch.object(Path, 'home', return_value=home), mock.patch('model_slots.shutil.which') as which:
+                which.return_value = None
+                with self.assertRaisesRegex(model_slots.SlotUnavailable, r'model_slots.director: the agy CLI is not installed'):
+                    model_slots.resolve(cfg, 'director')
+                default.touch()
+                self.assertEqual(model_slots.resolve(cfg, 'director')['executable'], str(default))
+                which.return_value = sys.executable
+                self.assertEqual(model_slots.resolve(cfg, 'director')['executable'], sys.executable)
+                cfg['agy_cli'] = str(default)
+                self.assertEqual(model_slots.resolve(cfg, 'director')['executable'], str(default))
+                cfg['model_slots']['director']['executable'] = temp
+                self.assertFalse(model_slots.available(cfg, 'director'))
+
+    def test_configure_agy_writes_only_requested_slot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Path(temp) / 'settings.json'
+            settings.write_text('{"keep":1,"model_slots":{"author":{"adapter":"codex_cli"}}}')
+            subprocess.run([sys.executable, str(HERE / 'configure-models.py'), '--settings', str(settings),
+                            '--agy', 'director', 'chosen'], capture_output=True, check=True)
+            self.assertEqual(json.loads(settings.read_text()), {'keep': 1, 'model_slots': {
+                'author': {'adapter': 'codex_cli'}, 'director': {'adapter': 'agy_cli', 'model': 'chosen'}}})
+
+    def test_stream_json_images_schema_usage_and_isolation(self):
+        schema = {'type': 'object'}
+        cfg = {'model_slots': {'visual_review': {'adapter': 'agy_cli', 'executable': sys.executable,
+                                                  'model': 'chosen', 'effort': 'max', 'settings_override': {'x': '色'}}}}
+        workdirs = []
+        def run(command, *, input, capture_output, cwd, env, timeout):
+            workdirs.append(cwd)
+            self.assertEqual(cwd.name, 'work')
+            self.assertTrue(cwd.parent.name.startswith('pptx-agy-'))
+            self.assertEqual(command, [sys.executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
+                                       '--model', 'chosen', '--disable-slash-commands', '--sandbox',
+                                       '--settings', '{"x": "色"}', '--print-timeout', '9s', '--add-dir', str(cwd),
+                                       '--effort', 'max', '--json-schema', str(cwd / 'schema.json')])
+            self.assertTrue(capture_output)
+            self.assertEqual(timeout, 39)
+            self.assertTrue(all(k not in env for k in ('CODEX_TEST', 'PPTX_TEST', 'GEMINI_API_KEY')))
+            self.assertEqual(env['AGY_TEST'], 'keep')
+            self.assertEqual(json.loads((cwd / 'schema.json').read_bytes()), schema)
+            self.assertEqual(len(input.splitlines()), 1)
+            message = json.loads(input)
+            self.assertEqual(message['event'], 'user')
+            prompt = message['message']['content']
+            self.assertIn('read_file', prompt)
+            self.assertTrue(prompt.endswith('审图'))
+            for i, expected in enumerate((b'first', b'second')):
+                target = cwd / f'{i:02d}-same.png'
+                self.assertEqual(target.read_bytes(), expected)
+                self.assertIn('same.png -> ' + str(target), prompt)
+            self.assertLess(prompt.index('00-same.png'), prompt.index('01-same.png'))
+            result = {'status': 'SUCCESS', 'structured_output': {'picked': 2}, 'response': 'reply',
+                      'usage': {'input_tokens': 11, 'cache_read_tokens': 7, 'output_tokens': 5, 'thinking_tokens': 3}}
+            stdout = b'noise\n{"event":"result","result":null}\n' + json.dumps({'event': 'result', 'result': result}).encode()
+            return subprocess.CompletedProcess(command, 0, stdout, b'')
+        with tempfile.TemporaryDirectory() as temp, mock.patch('claude_vision.subprocess.run', side_effect=run), \
+                mock.patch.dict(os.environ, {'CODEX_TEST': 'x', 'PPTX_TEST': 'x', 'GEMINI_API_KEY': 'x', 'AGY_TEST': 'keep'}):
+            paths = [Path(temp) / folder / 'same.png' for folder in ('a', 'b')]
+            for path, content in zip(paths, (b'first', b'second')):
+                path.parent.mkdir()
+                path.write_bytes(content)
+            answer = claude_vision.ask(cfg, '审图', paths, schema, timeout=9, slot='visual_review')
+        self.assertFalse(workdirs[0].exists())
+        self.assertEqual((answer['text'], answer['structured'], answer['adapter'], answer['model'], answer['cost_usd']),
+                         ('reply', {'picked': 2}, 'agy_cli', 'chosen', None))
+        self.assertEqual(answer['usage'], {'input_tokens': 11, 'cached_input_tokens': 7, 'output_tokens': 5,
+                                           'reasoning_output_tokens': 3})
+
+    def test_text_only_fallback_and_errors(self):
+        cfg = {'agy_cli': sys.executable, 'model_slots': {'director': {'adapter': 'agy_cli'}}}
+        def answer(result, *, code=0, schema=None):
+            stdout = json.dumps({'event': 'result', 'result': result}).encode()
+            done = subprocess.CompletedProcess([], code, stdout, b'error' * 200)
+            with mock.patch('claude_vision.subprocess.run', return_value=done) as call:
+                value = claude_vision.ask(cfg, 'text only', schema=schema, slot='director')
+            self.assertEqual(json.loads(call.call_args.kwargs['input'])['message']['content'], 'text only')
+            self.assertEqual('--json-schema' in call.call_args.args[0], schema is not None)
+            self.assertNotIn('--effort', call.call_args.args[0])
+            return value
+        success = {'status': 'SUCCESS', 'response': 'ok {"value": 1}'}
+        self.assertEqual(answer(success, schema={})['structured'], {'value': 1})
+        reply = answer(success)
+        self.assertIsNone(reply['structured'])
+        self.assertEqual(set(reply['usage'].values()), {0})
+        for result, code in [(success, 1), (None, 0), ({'status': 'ERROR'}, 0), ({'status': 'SUCCESS'}, 0)]:
+            with self.subTest(result=result, code=code), self.assertRaises(claude_vision.ClaudeUnavailable) as exc:
+                answer(result, code=code, schema={})
+            self.assertLessEqual(len(str(exc.exception)), 300)
+        with mock.patch('claude_vision.subprocess.run', side_effect=subprocess.TimeoutExpired('agy', 31)):
+            with self.assertRaises(claude_vision.ClaudeUnavailable):
+                claude_vision.ask(cfg, '', slot='director', timeout=1)
 
 
 if __name__ == '__main__':

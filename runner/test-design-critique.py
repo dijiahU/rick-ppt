@@ -1,9 +1,11 @@
 """Offline: critique tool validation, prompt/images handed to a fresh thread, call limit."""
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import design_critique as dc
 
@@ -21,6 +23,91 @@ class FakeServer:
 
 
 class Tests(unittest.TestCase):
+    def test_session_prompt_contains_promises_and_only_the_next_three_pages(self):
+        session = Mock()
+        session.ask.return_value = {'text': 'AHEAD_TIP: label the route', 'model': 'fixture', 'adapter': 'agy_cli'}
+        self.tool.art_session = session
+        outline = [{'id': f'p{i}', 'title': f'Outline title {i}'} for i in range(1, 6)]
+        (self.job / 'outline.json').write_text(json.dumps({'slides': outline}))
+        (self.job / 'page-plans.json').write_text(json.dumps({'p1': {
+            'detail_watch': 'Check the baseline', 'average': 'Flat grid', 'form': 'Survey map',
+            'hero': 'River', 'reading_order': ['River', 'Caption'], 'visual_idea': 'Flood detail'}}))
+        (self.job / 'design-brief.json').write_text(json.dumps({'page_blueprint': [
+            {'page': 2, 'role': 'evidence', 'intent': 'Compare bridges'}]}))
+        with patch('claude_vision.ask') as once:
+            reply = self.call(images=['r/page-1.png'], pages=[1])
+            once.assert_not_called()
+        self.assertTrue(reply['success'])
+        prompt, copies = session.ask.call_args.args
+        self.assertEqual(session.ask.call_args.kwargs, {'stage': 'critique', 'timeout': 360})
+        self.assertEqual([p.name for p in copies], ['00.png'])
+        for text in ('Check the baseline', 'Flat grid', 'Survey map', 'River', 'Caption', 'Flood detail',
+                     'MID-BUILD CHECKPOINT', 'AHEAD_TIP', 'Compare bridges', 'evidence', 'Outline title 4'):
+            self.assertIn(text, prompt)
+        self.assertNotIn('Outline title 5', prompt)
+
+    def test_session_failure_restores_full_prompt_for_both_fallbacks(self):
+        import claude_vision
+        self.tool.art_session = Mock()
+        self.tool.art_session.ask.side_effect = claude_vision.ClaudeUnavailable('offline')
+        for available in (True, False):
+            with patch.object(claude_vision, 'available', return_value=available), \
+                    patch.object(claude_vision, 'ask', return_value={'model': 'fixture', 'text': 'full review'}) as once, \
+                    patch.object(dc, 'record') as events:
+                reply = self.call(images=['r/page-1.png'], pages=[1])
+            self.assertTrue(reply['success'])
+            prompt = once.call_args.args[1] if available else FakeServer.seen['prompt']
+            self.assertIn('初二历史课件', prompt)
+            self.assertNotIn('MID-BUILD CHECKPOINT', prompt)
+            self.assertIn('design_critique.session_fallback', [call.args[2] for call in events.call_args_list])
+
+    def test_fifo_backpressure_outside_lock_and_collect_once(self):
+        entered, release, joined = threading.Event(), threading.Event(), threading.Event()
+        active, order, replies = [], [], []
+        def run(images, refs, pages, tick, **kwargs):
+            if kwargs.get('report') is False:
+                active.append(pages[0])
+                order.append(tuple(active))
+                if pages == [1]:
+                    entered.set()
+                    release.wait(3)
+                active.remove(pages[0])
+            return self.tool.reply(True, f'feedback-{pages[0]}')
+        for n in (3, 4):
+            (self.job / f'r/page-{n}.png').touch()
+        with patch.object(self.tool, '_run', side_effect=run):
+            self.submit([1], wait=False)
+            self.assertTrue(entered.wait(1))
+            self.submit([2], wait=False)
+            oldest = self.tool.pending[0]
+            real_join = oldest.join
+            def join(timeout=None):
+                joined.set()
+                return real_join(timeout)
+            with patch.object(oldest, 'join', side_effect=join):
+                caller = threading.Thread(target=lambda: replies.append(self.submit([3], wait=False)))
+                caller.start()
+                try:
+                    self.assertTrue(joined.wait(1))
+                    with self.tool.lock:
+                        self.assertEqual(len(self.tool.pending), 2)
+                    self.assertTrue(caller.is_alive())
+                    with patch.object(dc, 'BACKGROUND_WAIT_SECONDS', 0):
+                        self.assertFalse(self.submit([4], wait=False)['success'])
+                finally:
+                    release.set()
+                caller.join(2)
+            replies.append(self.submit([4], wait=True))
+        self.assertEqual(order, [(1,), (2,), (3,)])
+        self.assertTrue(all(r['success'] for r in replies))
+        combined = '\n'.join(r['contentItems'][0]['text'] for r in replies)
+        for n in range(1, 5):
+            self.assertEqual(combined.count(f'feedback-{n}'), 1)
+        self.assertEqual(self.tool.deliver(), '')
+        self.tool.close()
+        self.tool.close()
+        self.assertFalse(self.submit([1], wait=False)['success'])
+
     def setUp(self):
         t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); self.job = Path(t.name).resolve()
         (self.job / 'request.json').write_text(json.dumps({'title': '丝绸之路', 'brief': '初二历史课件', 'language': 'zh-CN', 'pages': 5}))
@@ -109,6 +196,190 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.call(images=[])['success'])
         for _ in range(dc.MAX_CALLS): self.assertTrue(self.call(images=['r/page-1.png'])['success'])
         self.assertIn('limit', self.call(images=['r/page-1.png'])['contentItems'][0]['text'])
+
+    def test_director_summary_and_custom_call_budget(self):
+        self.tool.cfg['design_critique_max_calls'] = 1
+        (self.job / 'design-brief.json').write_text(json.dumps({'feeling': '惊喜', 'director_meta': {'model': 'private'}}))
+        self.assertTrue(self.call(images=['r/page-1.png'])['success'])
+        self.assertIn('惊喜', FakeServer.seen['prompt'])
+        self.assertNotIn('director_meta', FakeServer.seen['prompt'])
+        self.assertFalse(self.call(images=['r/page-2.png'])['success'])
+        self.assertIs(dc.PROMPT, dc.design_prompts.CRITIQUE_PROMPT_TEMPLATE)
+        self.assertEqual(dc.MAX_CALLS, 6)
+
+    def test_early_page_sync_respects_explicit_wait_and_page_selection(self):
+        self.tool.cfg['critique_sync_early_pages'] = True
+        for page, wait, sync in [(2, None, True), (1, False, False), (3, None, False), (3, True, True)]:
+            args = {'images': ['r/page-1.png'], 'pages': [page]}
+            if wait is not None:
+                args['wait'] = wait
+            with self.subTest(page=page, wait=wait), patch.object(self.tool, '_run', return_value=dc.DesignCritique.reply(True, 'done')) as run, \
+                    patch.object(dc.threading, 'Thread') as thread:
+                self.tool.handle({'arguments': args})
+                self.assertEqual(run.called, sync)
+                self.assertEqual(thread.return_value.start.called, not sync)
+
+    def schedule(self):
+        first = {'after_page': 2, 'pages': [1, 2], 'mode': 'async', 'focus': 'Check cover contrast.'}
+        final = {'after_page': 4, 'pages': [3, 4], 'mode': 'sync', 'focus': 'Check rhythm.'}
+        (self.job / 'design-brief.json').write_text(json.dumps({'critique_checkpoints': [final, first]}))
+        for n in (3, 4):
+            (self.job / f'r/page-{n}.png').touch()
+        return first, final
+
+    def submit(self, pages, **kwargs):
+        return self.tool.handle({'arguments': {'pages': pages, 'images': [f'r/page-{n}.png' for n in pages],
+                                                **kwargs}})
+
+    def test_live_schedule_submission_and_final_join(self):
+        first, final = self.schedule()
+        self.tool.cfg.update(design_critique_max_calls=1, critique_sync_early_pages=True)
+        self.assertIn('At most 2', self.tool.specs()[0]['description'])
+        self.assertEqual(self.tool.scheduled_checkpoints(), [first, final])
+        self.assertIsNone(self.tool.due_checkpoint(2))
+        self.assertEqual(self.tool.due_checkpoint(3), first)
+        entered, release, final_entered = threading.Event(), threading.Event(), threading.Event()
+        order = []
+        def run(images, refs, pages, tick, report=True, *, checkpoint_focus):
+            order.append(('start', tuple(pages)))
+            if pages == [1, 2]:
+                entered.set()
+                if not release.wait(3):
+                    raise RuntimeError('test timeout')
+            else:
+                final_entered.set()
+            order.append(('end', tuple(pages)))
+            return self.tool.reply(True, checkpoint_focus)
+        replies = []
+        with patch.object(self.tool, '_run', side_effect=run):
+            try:
+                started = self.submit([1, 2])
+                self.assertIn('started in the background', started['contentItems'][0]['text'])
+                self.assertTrue(entered.wait(1))
+                self.assertEqual(self.tool.submitted_pages, {1, 2})
+                self.assertIsNone(self.tool.due_checkpoint(3))
+                self.assertEqual(self.tool.due_checkpoint(5), final)
+                self.assertEqual(self.tool.deliver(), '')
+                finishing = threading.Thread(target=lambda: replies.append(self.submit([3, 4])))
+                finishing.start()
+                time.sleep(0.05)
+                self.assertFalse(final_entered.is_set())
+                self.assertTrue(finishing.is_alive())
+            finally:
+                release.set()
+            finishing.join(2)
+        self.assertFalse(finishing.is_alive())
+        self.assertEqual(order, [('start', (1, 2)), ('end', (1, 2)), ('start', (3, 4)), ('end', (3, 4))])
+        combined = replies[0]['contentItems'][0]['text']
+        self.assertIn(first['focus'], combined)
+        self.assertIn(final['focus'], combined)
+        self.assertEqual(self.tool.deliver(), '')
+        self.assertIsNone(self.tool.due_checkpoint(5))
+        self.assertFalse(self.submit([1], wait=True)['success'])
+
+    def test_close_prevents_queued_background_critique_from_starting(self):
+        entered, release = threading.Event(), threading.Event()
+        ran = []
+        def run(images, refs, pages, tick, report=True, *, checkpoint_focus):
+            ran.append(tuple(pages))
+            if pages == [1]:
+                entered.set()
+                release.wait(3)
+            return self.tool.reply(True, 'ok')
+        with patch.object(self.tool, '_run', side_effect=run):
+            self.assertTrue(self.submit([1], wait=False)['success'])
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(self.submit([2], wait=False)['success'])
+            closer = threading.Thread(target=self.tool.close)
+            closer.start()
+            time.sleep(0.05)
+            release.set()
+            closer.join(2)
+        self.assertEqual(ran, [(1,)])
+
+    def test_explicit_mode_overrides_schedule_and_partial_submissions(self):
+        first, final = self.schedule()
+        with patch.object(dc, 'AppServer', FakeServer):
+            self.assertTrue(self.submit([1], wait=True)['success'])
+            self.assertEqual(self.tool.due_checkpoint(3), first)
+            reply = self.submit([2, 1], wait=True)
+            self.assertNotIn('started in the background', reply['contentItems'][0]['text'])
+            self.assertIn('CHECKPOINT FOCUS:\n' + first['focus'], FakeServer.seen['prompt'])
+            self.assertIsNone(self.tool.due_checkpoint(3))
+            reply = self.submit([3, 4], wait=False)
+            self.assertIn('started in the background', reply['contentItems'][0]['text'])
+            with self.tool.lock:
+                pending = tuple(self.tool.threads)
+            for thread in pending:
+                thread.join(2)
+            self.assertIn('CHECKPOINT FOCUS:\n' + final['focus'], FakeServer.seen['prompt'])
+
+    def test_recovery_from_receipts_and_invalid_submissions(self):
+        first, final = self.schedule()
+        folder = self.job / 'design-critique'
+        folder.mkdir()
+        (folder / 'previous.json').write_text(json.dumps({'pages': [1, 2], 'critique': 'earlier'}))
+        (folder / 'malformed.json').write_text('{')
+        (folder / 'wrong.json').write_text('{"pages":"not a group"}')
+        tool = dc.DesignCritique({}, self.job)
+        self.assertEqual(tool.submitted_pages, {1, 2})
+        self.assertEqual(tool.due_checkpoint(5), final)
+        for pages, images in [([3, 4], ['r/page-3.png']), ([3], ['missing.png']),
+                              ([3, 3], ['r/page-3.png', 'r/page-4.png'])]:
+            self.assertFalse(tool.handle({'arguments': {'pages': pages, 'images': images}})['success'])
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('unavailable')):
+            reply = tool.handle({'arguments': {'pages': [3], 'images': ['r/page-3.png'], 'wait': False}})
+            self.assertFalse(reply['success'])
+        self.assertEqual(tool.submitted_pages, {1, 2})
+        self.assertEqual(tool.started, 0)
+
+    def test_bounded_wait_preserves_late_feedback(self):
+        self.schedule()
+        release = threading.Event()
+        def run(images, refs, pages, tick, **kwargs):
+            if pages == [1, 2]:
+                release.wait(3)
+            return self.tool.reply(True, f'notes for {pages}')
+        with patch.object(dc, 'BACKGROUND_WAIT_SECONDS', 0), patch.object(self.tool, '_run', side_effect=run):
+            try:
+                self.submit([1, 2])
+                reply = self.submit([3, 4], wait=True)
+                self.assertIn('still pending', reply['contentItems'][0]['text'])
+                with self.tool.lock:
+                    pending = tuple(self.tool.threads)
+            finally:
+                release.set()
+            for thread in pending:
+                thread.join(2)
+        self.assertIn('notes for [1, 2]', self.tool.deliver())
+        self.assertEqual(self.tool.deliver(), '')
+
+    def test_applied_reference_images_and_verbatim_advisor_migration(self):
+        (self.job / 'outline.json').write_text('{"slides":[{"id":"z-cover"},{"id":"a-body"},{"id":"end"}]}')
+        folder = self.job / 'references'
+        folder.mkdir()
+        refs, receipts = [], {}
+        for i in range(5):
+            evidence = f'references/ref{i}.png'
+            (self.job / evidence).write_bytes(str(i).encode())
+            refs.append({'id': f'R{i}', 'inspection': 'local_image', 'evidence': './' + evidence,
+                         'source': f'https://example.test/{i}', 'distance': 'middle', 'principle': 'paraphrased',
+                         'applications': [{'pages': ['a-body', 'end'] if i == 4 else ['z-cover']}]})
+            receipts[evidence] = {'principle': f'原句 {i} — keep exactly.',
+                                  'migrations': [{'distance': d, 'page': f'{d}方案{i}'} for d in ('near', 'middle', 'far')]}
+        (self.job / 'decision-plan.json').write_text(json.dumps({'references': refs}))
+        (self.job / 'design-study').mkdir()
+        (self.job / 'design-study/migrate.json').write_text(json.dumps(receipts))
+        self.assertEqual(self.tool._registered_references(pages=[2]), [folder / 'ref4.png'])
+        self.assertEqual(self.tool._registered_references(pages=[5]), [folder / f'ref{i}.png' for i in range(3)])
+        self.assertTrue(self.call(images=['r/page-2.png'], pages=[2])['success'])
+        prompt = FakeServer.seen['prompt']
+        self.assertEqual(FakeServer.seen['images'], ['00.png', '01.png'])
+        rows, _ = json.JSONDecoder().raw_decode(prompt.split('APPLIED BORROWING PRINCIPLES:\n', 1)[1])
+        self.assertEqual(rows, [{'id': 'R4', 'pages': [2], 'principle': '原句 4 — keep exactly.',
+                                 'distance': 'middle', 'migration_page': 'middle方案4', 'evidence': './references/ref4.png'}])
+        for excluded in ('paraphrased', 'near方案', 'far方案', '原句 0'):
+            self.assertNotIn(excluded, prompt)
 
 
 if __name__ == '__main__': unittest.main()

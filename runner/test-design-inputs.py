@@ -165,6 +165,18 @@ class Tests(unittest.TestCase):
         self.assertTrue(ok); self.assertEqual(result['status'], 'accepted')
         self.assertNotIn('deck_plan', result)
 
+    def test_optional_detail_watch_round_trips_through_context(self):
+        self.assertTrue(self.submit(self.deck_plan())[0])
+        for fields in ({'detail_watch': '  Check the baseline  '}, {'detail_watch': '  '}, {}):
+            self.assertTrue(self.submit(self.key_plan(**fields), wire=True)[0])
+            saved = json.loads((self.job / 'page-plans.json').read_text())['first']
+            context = self.inputs.plan_context({'page_id': 'first'}, {'page_number': 1})['plan']
+            for value in (saved, context):
+                if fields.get('detail_watch', '').strip():
+                    self.assertEqual(value['detail_watch'], 'Check the baseline')
+                else:
+                    self.assertNotIn('detail_watch', value)
+
     def test_key_plan_crosses_wire_and_updates_saved_page(self):
         deck = self.deck_plan()
         self.assertTrue(self.submit(deck)[0])
