@@ -3,7 +3,7 @@ import hashlib,io,json,posixpath,zipfile
 from urllib.parse import urlsplit
 from lxml import etree as E
 from office_policy import archive,validate_delivery,xml
-from canvas_snapshot import native_pages
+from canvas_snapshot import NS, native_pages
 from draft_progress import _target
 
 CT='http://schemas.openxmlformats.org/package/2006/content-types'
@@ -16,6 +16,155 @@ def fingerprint(data,page):
 def visual_fingerprint(data, page):
     """Use the same page and resource identity, excluding speaker notes."""
     return _page_fingerprint(data, page, include_notes=False)
+
+
+def _slide_size(package):
+    try:
+        pres = xml(package.read('ppt/presentation.xml'))
+        sz = pres.find('{' + NS['p'] + '}sldSz')
+        if sz is not None:
+            return (int(sz.attrib['cx']), int(sz.attrib['cy']))
+    except Exception:
+        pass
+    return None
+
+
+def _shape_in_canvas(node, slide_size):
+    if slide_size is None:
+        return None
+    drawing = '{' + NS['a'] + '}'
+    pres = '{' + NS['p'] + '}'
+    pr = node.find(pres + 'spPr')
+    if pr is None:
+        pr = node.find(pres + 'grpSpPr')
+    if pr is None:
+        pr = node.find(pres + 'xfrm')
+        xfrm = pr
+    else:
+        xfrm = pr.find(drawing + 'xfrm')
+    if xfrm is None:
+        return None
+    off = xfrm.find(drawing + 'off')
+    ext = xfrm.find(drawing + 'ext')
+    if off is None or ext is None:
+        return None
+    try:
+        x, y = int(off.attrib['x']), int(off.attrib['y'])
+        cx, cy = int(ext.attrib['cx']), int(ext.attrib['cy'])
+    except (KeyError, ValueError):
+        return None
+    sw, sh = slide_size
+    return cx > 0 and cy > 0 and x >= 0 and y >= 0 and (x + cx) <= sw and (y + cy) <= sh
+
+
+def _content_items(root, resource_ids, slide_size=None):
+    """Preserve text runs, visibility/in-canvas status, and bindings to resources within owning shapes."""
+    drawing = '{' + NS['a'] + '}'
+    pres = '{' + NS['p'] + '}'
+    rel = '{' + NS['r'] + '}'
+    shapes = {pres + tag for tag in ('sp', 'pic', 'graphicFrame', 'cxnSp', 'grpSp')}
+    boundaries = {drawing + tag for tag in ('tr', 'tc', 'p')}
+
+    def walk(node, context):
+        if node.tag in shapes:
+            owner = node.find('*/p:cNvPr', NS)
+            oid = owner.get('id') if owner is not None else None
+            hidden = owner.get('hidden') == '1' if owner is not None else False
+            in_canvas = _shape_in_canvas(node, slide_size)
+            context = (*context, (node.tag, oid, hidden, in_canvas))
+        if node.tag in (drawing + 't', drawing + 'br'):
+            yield (context, node.tag, node.text)
+        for attr, rid in sorted(node.attrib.items()):
+            if attr.startswith(rel) and rid in resource_ids:
+                yield (context, node.tag, attr, rid)
+        counts = {}
+        for child in node:
+            child_context = context
+            if child.tag in boundaries:
+                index = counts.get(child.tag, 0)
+                counts[child.tag] = index + 1
+                child_context = (*context, (child.tag, index))
+            yield from walk(child, child_context)
+
+    return list(walk(root, ()))
+
+
+def _content_part(package, part, *, slide, slide_size=None, seen=frozenset()):
+    if part in seen:
+        return ('cycle', part)
+    seen = seen | {part}
+    rels = relpart(part)
+    resources = {}
+    notes = []
+    layouts = []
+    relationships = xml(package.read(rels)) if rels in package.NameToInfo else ()
+
+    def hash_dependency_tree(dep_part, stack):
+        if dep_part in stack:
+            return ('cycle', dep_part)
+        if dep_part not in package.NameToInfo:
+            return ('missing', dep_part)
+        raw = package.read(dep_part)
+        if dep_part.endswith('.xml'):
+            body = hashlib.sha256(E.tostring(xml(raw), method='c14n', with_comments=False)).hexdigest()
+        else:
+            body = hashlib.sha256(raw).hexdigest()
+        sub_rels = relpart(dep_part)
+        children = []
+        if sub_rels in package.NameToInfo:
+            for sub in sorted(xml(package.read(sub_rels)), key=lambda n: n.get('Id', '')):
+                srid = sub.attrib.get('Id', '')
+                skind = sub.attrib.get('Type', '').rsplit('/', 1)[-1]
+                starget = sub.attrib.get('Target', '')
+                if sub.get('TargetMode') == 'External':
+                    children.append((srid, skind, 'external', starget))
+                else:
+                    resolved = _target(dep_part, starget)
+                    if skind in ('slideLayout', 'slideMaster', 'theme', 'notesMaster', 'handoutMaster'):
+                        continue
+                    children.append((srid, skind, hash_dependency_tree(resolved, stack | {dep_part})))
+        return (body, children)
+
+    for rel in sorted(relationships, key=lambda n: n.get('Id', '')):
+        rid, kind, target = rel.attrib['Id'], rel.attrib['Type'].rsplit('/', 1)[-1], rel.attrib['Target']
+        if rel.get('TargetMode') == 'External':
+            resources[rid] = (kind, 'external', target)
+            continue
+        target = _target(part, target)
+        if slide and kind == 'notesSlide':
+            notes.append(_content_part(package, target, slide=False, slide_size=None, seen=seen))
+        elif kind in ('slideLayout', 'slideMaster'):
+            layouts.append((kind, _content_part(package, target, slide=False, slide_size=slide_size, seen=seen)))
+        elif kind in ('theme', 'notesMaster', 'handoutMaster', 'slide'):
+            continue
+        elif (kind in ('chart', 'chartEx', 'diagramData', 'package', 'oleObject') or
+              target.startswith(('ppt/charts/', 'ppt/diagrams/data', 'ppt/embeddings/', 'ppt/media/')) or
+              kind in ('image', 'audio', 'video', 'media')):
+            resources[rid] = (kind, hash_dependency_tree(target, seen))
+    root = xml(package.read(part))
+    show_attr = root.get('show') if slide else None
+    return (show_attr, _content_items(root, resources, slide_size=slide_size if slide else None), sorted(resources.items()), notes, layouts)
+
+
+def _content_fingerprints(data, page=None):
+    """Open and index the deck once when comparing a whole round."""
+    with archive(data) as package:
+        slides = native_pages(data)
+        slide_size = _slide_size(package)
+        if page is not None:
+            if not 1 <= page <= len(slides):
+                raise ValueError('Slide number out of range')
+            slides = [slides[page - 1]]
+        hashes = []
+        for slide in slides:
+            content = _content_part(package, slide['part'], slide=True, slide_size=slide_size)
+            hashes.append(hashlib.sha256(json.dumps(content, separators=(',', ':')).encode()).hexdigest())
+        return hashes
+
+
+def content_fingerprint(data, page):
+    """Hash the slide's ordered content, notes and linked evidence, independent of its layout."""
+    return _content_fingerprints(data, page)[0]
 
 
 def _page_fingerprint(data, page, *, include_notes):

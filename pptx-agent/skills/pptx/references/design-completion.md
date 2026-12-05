@@ -87,15 +87,21 @@ Return `design_assessment.visual_craft` with four entries, each with score (inte
 region and why the band fits) and finding_ids:
 
 - **composition**: focal structure, scale, proportion, spacing, balance.
-- **visual_expression**: the realized visual treatment, meaning image quality and
-  crop, figure and ground, image/type integration, rendering of native subjects, and
-  fit to the genre and setting. Correct facts and consistent colours do not earn 8;
-  pictograms or objects assembled from primitive shapes and generic decoration cost
-  points.
+- **visual_expression**: the realized visual treatment, meaning atmospheric depth &
+  lighting continuity, image quality and seamless integration/crop (bleed or smooth
+  gradient melt, never awkward floating boxes on plain white), figure and ground,
+  layered surface & micro-detail richness, rendering of native subjects, and fit to the
+  genre and setting. Correct facts, consistent colours, or tidy bare hairline lists do
+  NOT earn 8; bare text walls, >35% uncomposed empty voids, crude wireframe outline icons
+  serving as the main visual, pictograms assembled from primitive shapes, muddy greige
+  palettes, or off-tone AI stock art breaking a photographic deck cap visual_expression
+  at 6 or below (requiring `needs_revision`).
 - **typography**: hierarchy, reading rhythm, line breaks, alignment, finished labels
   and notation.
-- **sequence**: coherent visual language with deliberate change of focus, scale and
-  density across the argument.
+- **sequence**: coherent visual language with deliberate change of focus, scale, surface
+  polarity (light vs. dark/atmospheric breaks), and density across the argument. Four or
+  more consecutive identical flat-white clerical-header slides (on decks >= 7 pages) or
+  three or more consecutive bare hairline-row lists cap `sequence` at 6 or below (`needs_revision`).
 
 Anchors: 1–2 unresolved; 3–4 content placed with little design; 5 some useful
 decisions, unconvincing main treatment; 6 working draft; 7 close but a consequential

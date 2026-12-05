@@ -15,7 +15,7 @@ from trajectory import record
 FILE = 'design-brief.json'
 
 
-def load_case_vault_summary(cfg, *, max_chars=2400):
+def load_case_vault_summary(cfg, *, max_chars=6400):
     root = Path(cfg.get('case_vault_dir') or Path(__file__).resolve().parent.parent / 'case-vault')
     try:
         data = json.loads((root / 'index.json').read_text(encoding='utf-8'))

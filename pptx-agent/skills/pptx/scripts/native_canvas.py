@@ -26,12 +26,14 @@ C='http://schemas.openxmlformats.org/drawingml/2006/chart'
 PKG='http://schemas.openxmlformats.org/package/2006/relationships'
 CT='http://schemas.openxmlformats.org/package/2006/content-types'
 SHAPE_GEOMETRIES = ('rect', 'roundRect', 'ellipse', 'triangle', 'diamond')
+LINE_DASHES = ('solid', 'dash', 'dot', 'dashDot', 'lgDash', 'lgDashDot')
 # Shared batch-interface metadata; these are allowed fields, not chosen values.
 BATCH_STYLE_FIELDS = {
     'text': {'font_file', 'index', 'latin_font', 'latin_index', 'size', 'ink', 'padding'},
-    'shape': {'fill', 'stroke', 'line_width', 'gradient'},
+    'shape': {'fill', 'stroke', 'line_width', 'gradient', 'corner_radius', 'fill_opacity',
+              'stroke_opacity', 'dash', 'shadow'},
     'connector': {'ink', 'line_width'},
-    'path': {'fill', 'stroke', 'line_width', 'dash'},
+    'path': {'fill', 'stroke', 'line_width', 'dash', 'fill_opacity', 'stroke_opacity'},
     'icon': {'ink', 'line_scale'},
     'bars': {'font_family', 'east_asian_font_family', 'font_size'},
 }
@@ -50,7 +52,36 @@ def parse(path):return E.parse(str(path),E.XMLParser(resolve_entities=False,no_n
 def color(value):
     if not isinstance(value,str) or not re.fullmatch(r'[0-9A-Fa-f]{6}',value):raise ValueError('Specify a six-digit RGB color')
     return value.upper()
-def solid(parent,value):node(node(parent,A,'solidFill'),A,'srgbClr',val=color(value))
+def solid(parent, value, opacity=1.0):
+    rgb = node(node(parent, A, 'solidFill'), A, 'srgbClr', val=color(value))
+    if opacity < 1:
+        node(rgb, A, 'alpha', val=round(opacity * 100000))
+
+def _bounded(value, field, low, high):
+    if type(value) not in (float, int) or not low <= value <= high:
+        raise ValueError(f'{field} must be a number between {low} and {high}')
+    return value
+
+def _validate_opacities(fill, stroke, fill_opacity, stroke_opacity):
+    _bounded(fill_opacity, 'fill_opacity', 0, 1)
+    _bounded(stroke_opacity, 'stroke_opacity', 0, 1)
+    if fill_opacity != 1 and fill is None:
+        raise ValueError('fill_opacity requires a solid fill')
+    if stroke_opacity != 1 and stroke is None:
+        raise ValueError('stroke_opacity requires a stroke')
+
+def _outer_shadow(parent, shadow):
+    if not isinstance(shadow, dict) or shadow.keys() - {'blur_pt', 'dist_pt', 'angle_deg', 'color', 'opacity'}:
+        raise ValueError('shadow must be an object with supported shadow fields')
+    blur = _bounded(shadow.get('blur_pt', 14.0), 'blur_pt', 0.5, 48)
+    dist = _bounded(shadow.get('dist_pt', 4.0), 'dist_pt', 0, 36)
+    angle = _bounded(shadow.get('angle_deg', 90.0), 'angle_deg', 0, 360)
+    opacity = _bounded(shadow.get('opacity', 0.08), 'shadow opacity', 0.01, 0.5)
+    rgb = color(shadow.get('color', '0F172A'))
+    outer = node(node(parent, A, 'effectLst'), A, 'outerShdw', blurRad=round(blur * 12700),
+                 dist=round(dist * 12700), dir=round((angle % 360) * 60000) % 21600000, algn='ctr', rotWithShape='0')
+    node(node(outer, A, 'srgbClr', val=rgb), A, 'alpha', val=round(opacity * 100000))
+
 def scoped(root,relative):
     root=Path(root).resolve(strict=True);path=root/relative
     if not path.resolve().is_relative_to(root):raise ValueError('Path escaped native workspace')
@@ -119,32 +150,49 @@ def _linear_gradient(parent, gradient):
     for pos, rgb, opacity in sorted(validated, key=lambda stop: stop[0]):
         rgb_node = node(node(stop_list, A, 'gs', pos=round(pos * 1000)), A, 'srgbClr', val=rgb)
         node(rgb_node, A, 'alpha', val=round(opacity * 100000))
-    node(fill, A, 'lin', ang=round(angle * 60000), scaled='1')
+    node(fill, A, 'lin', ang=round((angle % 360) * 60000) % 21600000, scaled='1')
 
 
-def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name,gradient=None):
+def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name,gradient=None,
+              corner_radius=None,fill_opacity=1.0,stroke_opacity=1.0,dash='solid',shadow=None):
     # Every visual choice is explicit. A semantic object need not be a card.
     if geometry not in SHAPE_GEOMETRIES:raise ValueError('Unsupported explicit geometry')
     if gradient is not None and fill is not None:
         raise ValueError('Choose either fill or gradient, not both')
+    if corner_radius is not None:
+        if geometry != 'roundRect':
+            raise ValueError('corner_radius requires roundRect geometry')
+        _bounded(corner_radius, 'corner_radius', 0, 0.5)
+    _validate_opacities(fill, stroke, fill_opacity, stroke_opacity)
+    if dash not in LINE_DASHES or (dash != 'solid' and stroke is None):
+        raise ValueError('Non-solid dashes require a supported dash and a visible stroke')
     if fill is not None:color(fill)
     if stroke is not None:color(stroke)
     if not math.isfinite(line_width) or line_width<=0:raise ValueError('Positive line width required')
     if not isinstance(name,str) or not name.strip():raise ValueError('Name the native object')
     _,path,tree,shapes=page(workspace,number);ident=next_id(tree)
     sp=node(shapes,P,'sp');nv=node(sp,P,'nvSpPr');node(nv,P,'cNvPr',id=ident,name=name);node(nv,P,'cNvSpPr');node(nv,P,'nvPr')
-    pr=node(sp,P,'spPr');transform(pr,box);node(node(pr,A,'prstGeom',prst=geometry),A,'avLst')
+    pr=node(sp,P,'spPr');transform(pr,box)
+    adjustments = node(node(pr, A, 'prstGeom', prst=geometry), A, 'avLst')
+    if corner_radius is not None:
+        node(adjustments, A, 'gd', name='adj', fmla=f'val {round(corner_radius * 100000)}')
     if gradient is not None:
         _linear_gradient(pr, gradient)
     elif fill is not None:
-        solid(pr, fill)
+        solid(pr, fill, fill_opacity)
     else:
         node(pr, A, 'noFill')
-    ln=node(pr,A,'ln',w=round(line_width*12700));solid(ln,stroke) if stroke is not None else node(ln,A,'noFill')
+    ln=node(pr,A,'ln',w=round(line_width*12700))
+    solid(ln,stroke,stroke_opacity) if stroke is not None else node(ln,A,'noFill')
+    if dash != 'solid':
+        node(ln, A, 'prstDash', val='sysDot' if dash == 'dot' else dash)
+        node(ln, A, 'round')
+    if shadow is not None:
+        _outer_shadow(pr, shadow)
     write(path,tree);return handle(workspace,number,ident)
 
 def add_path(workspace,number,box,commands,*,path_size,fill,stroke,line_width,name,
-             dash='solid',start_arrow='none',end_arrow='none'):
+             dash='solid',start_arrow='none',end_arrow='none',fill_opacity=1.0,stroke_opacity=1.0):
     """Native editable freeform in explicit local coordinates, not an image trace.
 
     M/L/Q/C/Z mean move, line, quadratic/cubic Bezier and close. Open arrows are
@@ -159,11 +207,12 @@ def add_path(workspace,number,box,commands,*,path_size,fill,stroke,line_width,na
     numbers(box,4)
     if min(box[2:])<=0:raise ValueError('Positive native path box required')
     if not isinstance(name,str) or not name.strip():raise ValueError('Name the native path')
+    _validate_opacities(fill, stroke, fill_opacity, stroke_opacity)
     if fill is not None:color(fill)
     if stroke is not None:color(stroke)
     if type(line_width) not in (int,float) or not math.isfinite(line_width) or line_width<=0:
         raise ValueError('Positive path line_width required')
-    if dash not in ('solid','dash','dot','dashDot','lgDash','lgDashDot'):
+    if dash not in LINE_DASHES:
         raise ValueError('Unsupported explicit path dash')
     if start_arrow not in ('none','triangle','stealth','diamond','oval','arrow') or end_arrow not in ('none','triangle','stealth','diamond','oval','arrow'):
         raise ValueError('Unsupported explicit path arrow')
@@ -193,9 +242,9 @@ def add_path(workspace,number,box,commands,*,path_size,fill,stroke,line_width,na
     for command in commands:
         segment=node(local,A,tags[command[0]])
         for n in range(1,len(command),2):node(segment,A,'pt',x=round(command[n]*1000),y=round(command[n+1]*1000))
-    solid(pr,fill) if fill is not None else node(pr,A,'noFill')
+    solid(pr,fill,fill_opacity) if fill is not None else node(pr,A,'noFill')
     ln=node(pr,A,'ln',w=round(line_width*12700),cap='rnd')
-    solid(ln,stroke) if stroke is not None else node(ln,A,'noFill')
+    solid(ln,stroke,stroke_opacity) if stroke is not None else node(ln,A,'noFill')
     node(ln,A,'prstDash',val='sysDot' if dash=='dot' else dash);node(ln,A,'round')
     node(ln,A,'headEnd',type=start_arrow);node(ln,A,'tailEnd',type=end_arrow)
     write(path,tree);return handle(workspace,number,ident)

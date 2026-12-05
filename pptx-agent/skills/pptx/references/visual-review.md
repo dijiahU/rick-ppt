@@ -88,17 +88,18 @@ native behavior. Do not request a redesign.
    allowed; judge fit and legibility, not membership of a list. A finding is a face that
    does not match the script (Chinese faces such as SimSun or DengXian on Japanese text),
    a visible fallback or substitution in the render, or a face that fights the register.
-6. **Sequence.** Consistent colour meaning and type, with deliberate changes of focus,
-   scale and density; the same page skeleton repeated for unrelated content is a
-   weakness. **Three or more consecutive pages built on the same skeleton (same split,
-   same picture side and size, same text block), or most of the deck opening the same
-   way, is a required finding** with a concrete recomposition for the middle pages. A
-   series (four seasons, four painters, five days) may share a language, but its pages
+6. **Sequence & surface polarity.** Consistent colour meaning and type, with deliberate changes of focus,
+   scale, surface polarity (light vs. dark/atmospheric/full-bleed plates), and density; the same page skeleton
+   repeated for unrelated content is a weakness. **Three or more consecutive pages built on the same skeleton
+   (including 3+ consecutive bare horizontal hairline-row lists, or 4+ consecutive body slides trapped on the
+   exact same flat white ground + identical top clerical header rule with zero dark/atmospheric/full-bleed
+   break)** is a `required` or primary `needs_revision` finding with a concrete recomposition for the middle pages.
+   A series (four seasons, four painters, five days) may share a language, but its pages
    must differ in crop, scale, position or density, or be merged into one overview page
-   with one member given a full page. Also name the palette when it is the generic one
-   (dark navy or teal with an orange or coral accent on white) and not drawn from the
-   subject; for a subject with its own colours (paintings, products, a place) that is a
-   required finding with the colours to take instead.
+   with one member given a full page. Also flag BOTH 1st-gen generic palettes (dark navy/teal with orange/coral
+   on cool grey) AND 2nd-gen muddy "pseudo-Morandi" palettes (dirty yellow-beige + muddy olive/moss + ochre)
+   when unrelated to the subject; and flag product-launch / expressive decks wrongly flattened onto sterile
+   corporate white!
 7. **Click reveals.** Check native entrance targets and the supplied initial,
    intermediate and final states: questions before answers, labels and connectors
    entering with their objects, persistent context, readable final view. A wholly
@@ -175,9 +176,15 @@ manufacture any). Each tell has:
   presented page, the same label + headline + grey subtitle opener on every page,
   near-identical images on cover and closing, abstract concept pages with no real
   number, quote, person or object, a greyed sage / dusty teal / slate / cream palette
-  with no colour at real strength where contrast is needed, pale tinted cards used as
-  the default container on many pages, "pending/待补" slots where the user's own
-  figures should be labelled illustrative values;
+  OR a muddy dirty-beige (`#F3EFE8`) + muddy olive/moss "pseudo-literary Morandi" palette
+  with no luminous clarity where contrast is needed, pale tinted cards used as
+  the default container on many pages, **OR the 2nd-gen over-corrected "dry minimalism" tell**:
+  3+ consecutive bare horizontal hairline-row text lists with zero visual carrier, dry barren
+  slides with >35% uncomposed empty white voids, mechanical clerical top/bottom full-width
+  header/footer lines on every slide, crude tiny 1px wireframe outline icons trying to carry
+  a whole slide, floating rectangular boxed feature photos on plain white, or synthetic
+  glowing-wire sci-fi AI illustrations injected into a realistic photography deck, "pending/待补"
+  slots where the user's own figures should be labelled illustrative values;
 - `why_unjustified`: why this content and audience give no reason for it;
 - `direction`: what a designer making this for this audience would do instead;
 - `scope`: `page` or `deck`; and `finding_ids` for the findings that carry it.

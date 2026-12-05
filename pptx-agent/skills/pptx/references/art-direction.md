@@ -74,16 +74,17 @@ has a die-cut edge, a stamp and printed fields; a desk calendar has a grid and b
 date numerals; a ticket has a stub and perforation; minutes have a header block and
 numbered decisions. A tinted rectangle is not a form.
 
-**Colour at real strength; few boxes.** When a page needs contrast (the exception,
+**Colour at real strength; refined elevation over clumsy grey boxes.** When a page needs contrast (the exception,
 the result, the one number, the category that matters), use a colour at clearly visible
-strength: a true red, orange, blue or green taken from the subject or the brand, not a
-greyed version of it. Low-saturation sage, dusty teal, slate blue and cream as the whole
-palette is the most common generated look. Pale tinted rectangles holding text (cards on
-a light ground) may appear once or twice in a deck, never as the default container:
-group content with space, one rule, size and weight, and a shared alignment line; when
-a page truly needs a surface, use a photo field, a full band of the page colour or a
-clearly coloured block. Cream or beige panels are refused at save, like cream grounds;
-pages with tinted text cards and a greyed palette are reported as warnings.
+strength: a true red, crimson, cobalt, emerald, or luminous amber taken from the subject or the brand, not a
+muddy greyed version of it. Low-saturation dirty beige (`#F3EFE8`), muddy moss/olive green, dusty teal, and
+slate-grey as the whole palette is an unmistakable generated look. Equally, do NOT over-correct into bare
+flat white voids with only 0.5pt hairline lists: reject *repetitive clumsy grey-bordered cards*, NOT *refined
+modern visual depth*! Pure-white (`#FFFFFF`) elevated panels with whisper-soft ambient drop shadows (`shadow`),
+frosted translucent dark/light layers (`fill_opacity` + crisp subtle rim stroke), seamless multi-stop `gradFill`
+photo melts, bespoke editorial still-life photography, semantic pill badges (`roundRect` `corner_radius=0.5`),
+and dashed threshold/guide lines (`dash`) create studio-grade depth without looking like cheap templates. Cream
+or beige panels remain refused at save; clumsy tinted grey text cards in a muted palette are warned.
 
 **No blank fill-in lines in a presented deck.** Empty underlines, "____" and empty
 form fields read as unfinished on a screen. When the content is a form or a
@@ -101,17 +102,18 @@ deck — order, rhythm, one visual grammar — while each page is designed rathe
 by a layout. See [borrowing](borrowing.md) for placed versus made.
 
 **Measure references with your eyes before writing coordinates (no rigid rules).** Text
-advice alone rarely breaks default equal-weight tables. Before coding a key, comparison,
+advice alone rarely breaks default equal-weight tables OR bare hairline lists. Before coding a key, comparison,
 or data page that draws on a visual reference, inspect the reference image directly and
-note four perceptual measurements: (1) where the eye lands in 0.5 seconds and roughly how
-many times larger/heavier that focal anchor is than body copy; (2) which fraction/side of
-the canvas is deliberately quiet empty air; (3) how items group without spreadsheet row
-rules or uniform card boxes (e.g. stacked kicker+oversized verdict, architectural colour
-rail, optical spacing); and (4) how surface and accent colour are rationed for crisp
-figure-ground contrast at 4-meter bright-room projection distance (keep muted captions
-clearly readable, never washed-out pale grey). After rendering, compare your render
-mentally or side-by-side against the reference and close the sharpest visual gap rather
-than settling for a tidy spreadsheet look.
+note five perceptual dimensions: (1) where the eye lands in 0.5 seconds and how decisively
+that focal hero dominates secondary items (e.g. 3-light vs 1-dominant); (2) how atmospheric light,
+tonal depth, or surface elevation (`shadow`, `fill_opacity`, `gradFill`) prevents the slide from feeling
+barren or flat white while staying cohesive with the deck's real visual world; (3) what rich visual carrier
+anchors each idea (bespoke studio photography/still-life, real data graphics, paired contrast curves, or
+layered diagrams—NEVER leaving 150-char text walls OR tiny 1px outline icons masquerading as main visuals);
+(4) how tactile micro-details (semantic pills, dashed thresholds, fine ticks, directional guides) elevate finish
+without cluttering; and (5) crisp substantive on-screen copy (~70–115 chars with long details in speaker notes)
+with zero clerical top/bottom full-width header/footer shells. After rendering, compare your render directly
+against the reference and deck world and close the sharpest visual gap.
 
 **Density follows the audience and the viewing mode.** A lesson, an explainer, an
 art or history introduction, a study report or a deck read on a laptop explains on the

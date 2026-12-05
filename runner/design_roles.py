@@ -58,13 +58,18 @@ def research_breadth_instruction(cfg):
     if mode(cfg) == 'cdp':
         text += ('pptx_browse reads one page in the operator\'s logged-in Edge in a few seconds (text, links and a '
                  'screenshot) for sites built-in search cannot reach: ' + ', '.join(configured_sites(cfg)) + '. Pass a site '
-                 'search URL—for example https://www.pinterest.com/search/pins/?q=... (mood photography & posters), '
-                 'https://fontsinuse.com/search?terms=... (editorial, annual reports & typographic hierarchy), '
-                 'https://bpando.org/?s=... or https://the-brandidentity.com/?s=... (studio brand/editorial systems), or '
-                 'https://www.siteinspire.com/websites?categories=... (minimalist digital grids)—then open a promising result '
-                 'URL from its links if needed. Search in English (and Chinese on Pinterest when helpful) and pass save_images '
-                 '(e.g. 4) to keep full-size design specimens under references/pinterest/ or references/design-web/. '
-                 'Screenshots and saved images are design references, not slide assets. ')
+                 'search URL covering BOTH rich visual infographics/diagrams AND studio editorial/product craft—for example '
+                 'https://www.informationisbeautifulawards.com/showcase?type=awards (world-class visual infographics & data stories), '
+                 'https://pudding.cool/ (visual data essays), '
+                 'https://www.designspiration.com/search/saves/?q=... (clean visual diagrams, UI elevation & color craft), '
+                 'https://www.pinterest.com/search/pins/?q=... (mood photography, modern keynotes & infographic layouts), '
+                 'https://minimalissimo.com/ (minimal industrial/product photography), '
+                 'https://eyeondesign.aiga.org/category/design/ or https://bpando.org/?s=... or https://the-brandidentity.com/?s=... (brand, editorial & illustration systems), '
+                 'https://www.siteinspire.com/websites?categories=... (modern digital hierarchy), or '
+                 'https://fontsinuse.com/search?terms=... (editorial typography)—then open a promising result URL from its '
+                 'links if needed. Do NOT pull only bare text-only Swiss directories; balance with rich graphic, photographic, '
+                 'and infographic specimens. Pass save_images (e.g. 4) to keep full-size design specimens under '
+                 'references/pinterest/ or references/design-web/. Screenshots and saved images are design references, not slide assets. ')
     elif direct(cfg):
         try:
             from browser_runtime import installed_runtime
@@ -198,11 +203,15 @@ CURATION_INSTRUCTION = (
     'unless you regenerate them. ')
 DETAIL_INSTRUCTION = (
     'Before coding any key, data, or comparison page that borrows a reference, LOOK at the reference image with your '
-    'own eyes and measure 4 purely perceptual ratios (0.5-second focal anchor & its scale multiple over body copy, '
-    'fraction of deliberately quiet negative space, how items group without equal-weight spreadsheet lines or card '
-    'boxes, and how a bold surface/rail or single accent creates figure-ground contrast) rather than falling back to '
-    'a flat equal-weight table. When submitting page_plan, add an optional one-sentence detail_watch and use the '
-    'native_batch or native_canvas shape gradient for a full-bleed image that needs a dark overlay. ')
+    'own eyes and measure 5 perceptual dimensions (0.5-second focal hero & scale dominance, atmospheric light/tonal '
+    'depth & surface elevation, visual carrier richness [editorial photography/still-life/diagram vs bare text], '
+    'tactile micro-details [semantic pills, dashed thresholds, ambient shadow, translucent glass/tint layers], and '
+    'crisp on-screen copy economy pushing nuance into speaker notes) rather than falling back to bare hairline text '
+    'lists or clerical top/bottom rules. Keep visual tone cohesive across the deck (never mix cold SaaS white or '
+    'sci-fi glowing stock art into an atmospheric photography deck, and never use tiny 1px outline icons as a slide\'s '
+    'main visual). Use native_canvas/native_batch `gradient` (for seamless photo melts), `shadow` (ambient elevation), '
+    '`corner_radius` (0.06–0.08 cards, 0.5 pills), `fill_opacity`/`stroke_opacity` (frosted layers), and `dash` '
+    '(threshold/guide lines) for genuine studio finish; add an optional one-sentence detail_watch in page_plan. ')
 
 
 def role_instruction(cfg,stage):

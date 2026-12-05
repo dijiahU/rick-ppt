@@ -1,6 +1,6 @@
 {
   "name": "pptx-agent",
-  "version": "0.2.0+codex.20261205neon6",
+  "version": "0.2.0+codex.20261205neon7r3",
   "description": "Standalone editable native PowerPoint with native animation and independent reviews.",
   "author": {
     "name": "rick"

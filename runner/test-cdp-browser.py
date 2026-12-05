@@ -1,6 +1,7 @@
 """Offline checks of the dedicated-browser tool boundary (no browser launched)."""
 import json
 import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from PIL import Image
 
 import cdp_browser as cb
 from browser_sources import (SITE, X, BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
+                             IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN,
                              SITE_HOSTS, configured_sites, source_url)
 
 
@@ -32,21 +34,49 @@ class Tests(unittest.TestCase):
         self.assertFalse(reply['success']); browser.assert_not_called()
 
     def test_design_site_opt_in_public_sources_and_aliases(self):
-        sites = [FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY, BESTPITCH]
+        new_hosts = {IIBAWARDS: ('www.informationisbeautifulawards.com', 'informationisbeautifulawards.com'),
+                     PUDDING: ('pudding.cool', 'www.pudding.cool'),
+                     DESIGNSPIRATION: ('www.designspiration.com', 'designspiration.com'),
+                     MINIMALISSIMO: ('minimalissimo.com', 'www.minimalissimo.com'),
+                     EYEONDESIGN: ('eyeondesign.aiga.org',)}
+        for site, hosts in new_hosts.items():
+            self.assertEqual(site, 'https://' + hosts[0])
+            self.assertEqual(SITE_HOSTS[site], hosts)
+        sites = [FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY, BESTPITCH, *new_hosts]
         self.assertEqual(configured_sites({'browser_research': {'sites': sites}}), sites)
         for site in sites:
             for host in SITE_HOSTS[site]:
                 origin = 'https://' + host
-                for suffix in ('/work/typography', '/search?q=book', '/?s=book'):
+                for suffix in ('/work/typography', '/search?q=book', '/?s=book', '/?type=work&category=art&categories=maps'):
                     url = origin + suffix
                     self.assertEqual(source_url(url, site), url)
                     self.assertTrue(cb.allowed(url, [site]))
                     self.assertFalse(cb.allowed(url, [SITE]))
+                self.assertEqual(source_url(origin + '/?category=maps&utm_source=unused', site), origin + '/?category=maps')
                 for url in ('http://' + host, 'https://me:pwd@' + host, origin + '/%6cogin',
                             origin + '/my-account/', origin + '/wp-login.php', origin + '/?access_token=secret',
+                            origin + '/?category=maps&auth=', 'https://unlisted.' + host + '/',
                             origin + '/?X-Amz-Signature=', origin + '.example.org/'):
                     self.assertIsNone(source_url(url, site), url)
                     self.assertFalse(cb.allowed(url, [site]), url)
+
+    def test_read_page_image_thresholds_on_each_origin(self):
+        fixture = """
+        const document = {title: '', querySelectorAll: () => [],
+          images: [[220,160,'grid.jpg'], [219,160,'narrow.jpg'], [220,159,'short.jpg'],
+                   [400,250,'feature.jpg'], [400,250,'art.svg'], [400,250,'logo.jpg'],
+                   [150,100,'pin.jpg']].map(([naturalWidth,naturalHeight,file]) => ({
+            naturalWidth, naturalHeight, alt: '', closest: () => null,
+            src: (file === 'pin.jpg' ? 'https://i.pinimg.com/' : 'https://cdn.example/') + file
+          }))};
+        """
+        hosts = ['designspiration.com', 'www.designspiration.com', 'minimalissimo.com', 'www.pinterest.com']
+        script = (fixture + 'const results = ' + json.dumps(hosts) + '.map(hostname => {const location = {hostname};'
+                  + 'return (' + cb.READ_PAGE + ').images.map(i => i.src.split("/").pop());});'
+                  + 'console.log(JSON.stringify(results));')
+        result = subprocess.check_output(['node', '-e', script], text=True)
+        self.assertEqual(json.loads(result), [['grid.jpg', 'feature.jpg'], ['grid.jpg', 'feature.jpg'],
+                                              ['feature.jpg'], ['pin.jpg']])
 
     def test_save_images_on_authorized_design_page(self):
         url = FONTSINUSE + '/uses/poster'

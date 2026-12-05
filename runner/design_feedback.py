@@ -207,6 +207,18 @@ def visual_unchanged_pages(baseline_bytes, candidate_bytes):
     return _matching_pages(baseline_bytes, candidate_bytes, visual_only=True)
 
 
+def content_unchanged_pages(baseline_bytes, candidate_bytes):
+    try:
+        from user_pages import _content_fingerprints
+        baseline = _content_fingerprints(baseline_bytes)
+        candidate = _content_fingerprints(candidate_bytes)
+        if len(baseline) != len(candidate):
+            return set()
+        return {page for page, (before, after) in enumerate(zip(baseline, candidate), 1) if before == after}
+    except Exception:
+        return set()
+
+
 def _matching_pages(baseline_bytes, candidate_bytes, *, visual_only):
     try:
         from canvas_snapshot import native_pages

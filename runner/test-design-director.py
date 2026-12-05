@@ -20,12 +20,20 @@ class DirectorTests(unittest.TestCase):
         self.assertIn('case-01-latte-cost-ledger', summary)
         self.assertIn('pure_layout_no_photo', summary)
         self.assertIn('case-03-espresso-fullbleed-gradient', summary)
-        self.assertLessEqual(len(summary), 2400)
+        self.assertLessEqual(len(summary), 6400)
         cfg = {'case_vault_dir': self.job}
         self.assertEqual(director.load_case_vault_summary(cfg), '')
         for raw in ('{', 'null', '{"cases": null}'):
             (self.job / 'index.json').write_text(raw)
             self.assertEqual(director.load_case_vault_summary(cfg), '')
+
+    def test_six_case_summary_fits_default_and_honors_explicit_cap(self):
+        cases = [{'id': f'case-{n}', 'title': str(n) * 650} for n in range(1, 7)]
+        (self.job / 'index.json').write_text(json.dumps({'cases': cases}))
+        expected = '\n'.join(case['id'] + ' | ' + case['title'] for case in cases)
+        cfg = {'case_vault_dir': self.job}
+        self.assertEqual(director.load_case_vault_summary(cfg), expected)
+        self.assertEqual(director.load_case_vault_summary(cfg, max_chars=2400), expected[:2400])
 
     def test_session_priority_and_director_fallback(self):
         answer = {**self.answer, 'conversation_id': 'private-id'}

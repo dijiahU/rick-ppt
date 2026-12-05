@@ -203,7 +203,9 @@ class ToolPreparationTests(unittest.TestCase):
         self.assertTrue(Path(manifest['image_recreation']['guide']).is_file())
         self.assertTrue(Path(manifest['image_recreation']['inspect'][1]).is_file())
         defaults={'fill':'DDEEFF','stroke':None,'line_width':1}
-        self.assertEqual(set(defaults),set(manifest['native_batch']['defaults']['shape']))
+        advertised_shape=set(manifest['native_batch']['defaults']['shape'])
+        self.assertTrue(set(defaults)<=advertised_shape)
+        self.assertTrue({'gradient','corner_radius','fill_opacity','stroke_opacity','dash','shadow'}<=advertised_shape)
         doc={'version':1,'batch_id':'compact','defaults':{'shape':defaults},'operations':[
             {'op':'shape','id':'first','slide':1,'box':[1,1,2,1],'geometry':'rect','name':'First'},
             {'op':'shape','id':'second','slide':1,'box':[4,1,2,1],'geometry':'ellipse','name':'Second','fill':'223344'}]}

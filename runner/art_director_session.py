@@ -221,6 +221,7 @@ class ArtDirectorSession:
                         self._stop()
                         raise SessionCancelled('agy turn cancelled')
                     if time.monotonic() >= turn_deadline:
+                        self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable('agy turn timed out')
                     try:
@@ -231,24 +232,35 @@ class ArtDirectorSession:
                         self._stop()
                         raise
                     except TimeoutError as error:
+                        self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
+                    except claude_vision.ClaudeUnavailable:
+                        self.conversation_id = None
+                        self._stop()
+                        raise
                     except (EOFError, OSError) as error:
                         self._stop()
                         if not self.conversation_id or reconnected or time.monotonic() >= turn_deadline:
+                            self.conversation_id = None
                             raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
                         reconnected = True
                         record(self.trajectory, 'emit', 'art_director.reconnected',
                                {'stage': stage, 'conversation_id': self.conversation_id})
                         continue
-                    raw = result.get('usage') or {}
-                    for key, source in usage_fields.items():
-                        usage[key] += raw.get(source) or 0
+                    raw = result.get('usage')
+                    if isinstance(raw, dict):
+                        for key, source in usage_fields.items():
+                            val = raw.get(source)
+                            if type(val) in (int, float):
+                                usage[key] += val
                     text = result.get('response') or ''
                     structured = model_api._extract_json(text) if schema is not None else None
                     if schema is None or structured is not None:
                         break
                     if corrected or time.monotonic() >= turn_deadline:
+                        self.conversation_id = None
+                        self._stop()
                         raise claude_vision.ClaudeUnavailable('agy returned no JSON after one correction')
                     prompt = claude_vision._schema_prompt('Correct your previous answer. Return only the requested JSON.', schema)
                     corrected = True

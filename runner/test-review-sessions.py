@@ -27,6 +27,55 @@ def report():
             'limitations': ['Actual desktop playback is unverified.'], 'findings': []}
 
 
+def content_fixture():
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.dml.color import RGBColor
+    from lxml import etree as E
+
+    doc = Presentation()
+    slide = doc.slides.add_slide(doc.slide_layouts[6])
+    title = slide.shapes.add_textbox(0, 0, 500000, 500000)
+    title.fill.solid()
+    title.fill.fore_color.rgb = RGBColor.from_string('AB1234')
+    title.text = 'Market size'
+    title.text_frame.paragraphs[0].runs[0].hyperlink.address = 'https://example.org/visible'
+    slide.notes_slide.notes_text_frame.text = 'Original evidence'
+    slide.notes_slide.notes_text_frame.paragraphs[0].runs[0].hyperlink.address = 'https://example.org/notes'
+    table = slide.shapes.add_table(1, 2, 0, 0, 500000, 500000).table
+    table.cell(0, 0).text = 'Unit'
+    chart = CategoryChartData()
+    chart.categories = ['Revenue']
+    chart.add_series('Sales', [37])
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 500000, 500000, chart)
+    photo = io.BytesIO()
+    Image.new('RGB', (16, 16), 'red').save(photo, 'PNG')
+    slide.shapes.add_picture(photo, 0, 0)
+    doc.slides.add_slide(doc.slide_layouts[6])
+    stream = io.BytesIO()
+    doc.save(stream)
+    with zipfile.ZipFile(stream) as package:
+        parts = {name: package.read(name) for name in package.namelist()}
+    relpart = 'ppt/slides/_rels/slide1.xml.rels'
+    rels = E.fromstring(parts[relpart])
+    E.SubElement(rels, rels[0].tag, Id='rIdDiagram', Target='../diagrams/data1.xml',
+                 Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData')
+    parts[relpart] = E.tostring(rels)
+    parts['ppt/diagrams/data1.xml'] = (b'<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">'
+                                       b'<dgm:ptLst><dgm:pt modelId="point1"/></dgm:ptLst></dgm:dataModel>')
+    return parts
+
+
+def pack(parts):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as package:
+        for name, body in parts.items():
+            package.writestr(name, body)
+    return stream.getvalue()
+
+
 class ReviewRecoveryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='pptx-review-receipts-')
@@ -99,6 +148,130 @@ class ReviewRecoveryTests(unittest.TestCase):
 
     def review(self,run=None):
         return (run or self.run).review(self.artifact,{'pages':self.pages},self.packet,self.payload,1)
+
+    def test_content_reuse_and_full_review_when_evidence_changes(self):
+        from user_pages import content_fingerprint
+        from design_feedback import content_unchanged_pages
+        from PIL import Image
+
+        parts = content_fixture()
+        baseline = pack(parts)
+        slide = 'ppt/slides/slide1.xml'
+        notes = 'ppt/notesSlides/notesSlide1.xml'
+        slide_rels = 'ppt/slides/_rels/slide1.xml.rels'
+        notes_rels = 'ppt/notesSlides/_rels/notesSlide1.xml.rels'
+        def changed(part, old, new):
+            self.assertIn(old, parts[part])
+            return pack({**parts, part: parts[part].replace(old, new, 1)})
+        shadow = (b'<a:effectLst><a:outerShdw blurRad="12700" dist="0" dir="0">'
+                  b'<a:srgbClr val="ABCDEF"/></a:outerShdw></a:effectLst>')
+        styled = parts[slide].replace(b'<a:off x="0"', b'<a:off x="123"').replace(b'AB1234', b'00FEDC')
+        styled = styled.replace(b'</p:spPr>', shadow + b'</p:spPr>', 1)
+        replacement = io.BytesIO()
+        Image.new('RGB', (16, 16), 'blue').save(replacement, 'PNG')
+        variants = {
+            'visual': pack({**parts, slide: styled}),
+            'word': changed(slide, b'Market size', b'Market share'),
+            'notes': changed(notes, b'Original evidence', b'Other evidence'),
+            'chart': changed('ppt/charts/chart1.xml', b'<c:v>37</c:v>', b'<c:v>38</c:v>'),
+            'diagram': changed('ppt/diagrams/data1.xml', b'point1', b'point2'),
+            'slide link': changed(slide_rels, b'org/visible', b'org/different'),
+            'notes link': changed(notes_rels, b'org/notes', b'org/revised'),
+            'photo': pack({**parts, 'ppt/media/image1.png': replacement.getvalue()}),
+        }
+        rendered = {'pages': self.pages}
+        self.run.review(baseline, rendered, self.packet, self.payload, 1)
+        first = self.run._last_round_review
+        metadata = {name: (self.job / name).read_bytes() for name in ('source-notes.md', 'outline.json')}
+        cases = [*variants, *metadata, 'required', 'presentation', 'legacy receipt', 'source comparison']
+        for number, case in enumerate(cases, 2):
+            with self.subTest(case=case):
+                prev = copy.deepcopy(first)
+                self.run._last_round_review = prev
+                candidate = variants.get(case, baseline)
+                prior_content = prev['receipt']['content']
+                if case == 'required':
+                    prior_content['findings'] = [{'id': 'C1', 'severity': 'required', 'pages': [1],
+                                                  'observation': 'Check the units.'}]
+                if case == 'presentation':
+                    prior_content['presentation_findings'] = ['C2']
+                if case == 'legacy receipt':
+                    prev.pop('source_meta_sha')
+                if case == 'source comparison':
+                    (self.packet / 'edit-comparison').mkdir()
+                    (self.packet / 'edit-comparison/index.json').write_text('{}')
+                for name, body in metadata.items():
+                    (self.job / name).write_bytes(body + (b' ' if case == name else b''))
+                self.cfg['parallel_reviews'] = case == 'visual'
+                same = case == 'visual' or case not in variants
+                self.assertEqual(content_fingerprint(baseline, 1) == content_fingerprint(candidate, 1), same)
+                self.assertEqual(content_unchanged_pages(baseline, candidate), {1, 2} if same else {2})
+                self.calls.clear()
+                before = len(self.run.stages)
+                receipt = self.run.review(candidate, rendered, self.packet, self.payload, number)
+                calls = [name for name, _, _ in self.calls if name.startswith('content-')]
+                if case == 'visual':
+                    self.assertEqual(calls, [])
+                    self.assertIsNone(receipt['content_first_view'])
+                    self.assertEqual(receipt['content'], prior_content)
+                    self.assertIsNot(receipt['content']['findings'], prior_content['findings'])
+                    stages = [s for s in self.run.stages[before:] if s['content_work']]
+                    self.assertEqual(stages, [{'name': f'content-evidence-{number}', 'seconds': 0, 'content_work': True,
+                                               'usage': dict.fromkeys(('input_tokens', 'cached_input_tokens', 'output_tokens',
+                                                                       'reasoning_output_tokens'), 0),
+                                               'reused_content_no_text_change': True}])
+                    self.assertIn('reused unchanged content review', self.run.trace.path.read_text())
+                else:
+                    self.assertEqual(calls, [f'content-first-{number}', f'content-evidence-{number}'])
+
+    def test_content_fingerprint_keeps_run_paragraph_shape_and_cell_boundaries(self):
+        from lxml import etree as E
+        from canvas_snapshot import NS
+        from design_feedback import content_unchanged_pages
+
+        parts = content_fixture()
+        baseline = pack(parts)
+        self.assertEqual(content_unchanged_pages(baseline, b'broken'), set())
+        slide = 'ppt/slides/slide1.xml'
+        for case in ('run', 'paragraph', 'cell', 'shape', 'notes paragraph', 'page count'):
+            with self.subTest(case=case):
+                part = 'ppt/notesSlides/notesSlide1.xml' if case == 'notes paragraph' else slide
+                if case == 'page count':
+                    part = 'ppt/presentation.xml'
+                tree = E.fromstring(parts[part])
+                if case == 'page count':
+                    slides = tree.find('p:sldIdLst', NS)
+                    slides.remove(slides[-1])
+                elif case == 'cell':
+                    source, target = tree.findall('.//a:tc/a:txBody/a:p', NS)
+                    target.append(source.find('a:r', NS))
+                else:
+                    value = tree.xpath('//a:t[text()="Market size" or text()="Original evidence"]', namespaces=NS)[0]
+                    run = value.getparent()
+                    para = run.getparent()
+                    if case == 'run':
+                        other = E.SubElement(para, run.tag)
+                        value.text, E.SubElement(other, value.tag).text = 'Market ', 'size'
+                    elif case == 'shape':
+                        owner = para.getparent().getparent()
+                        clone = copy.deepcopy(owner)
+                        clone.find('p:nvSpPr/p:cNvPr', NS).set('id', '1000')
+                        para.remove(run)
+                        owner.addnext(clone)
+                    else:
+                        para.addprevious(E.Element(para.tag))
+                expected = set() if case == 'page count' else {2}
+                self.assertEqual(content_unchanged_pages(baseline, pack({**parts, part: E.tostring(tree)})), expected)
+
+    def test_source_metadata_distinguishes_missing_empty_and_over_budget(self):
+        from workflow import _source_meta_digest
+        root = self.root / 'metadata'
+        root.mkdir()
+        absent = _source_meta_digest(root)
+        (root / 'source-notes.md').write_bytes(b'')
+        self.assertNotEqual(_source_meta_digest(root), absent)
+        (root / 'source-notes.md').write_bytes(b'x' * (2 * 1024 * 1024 + 1))
+        self.assertIsNone(_source_meta_digest(root))
 
     def test_round_two_notes_only_visual_reuse_and_required_rechecks(self):
         from pptx import Presentation

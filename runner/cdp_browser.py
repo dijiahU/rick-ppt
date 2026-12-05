@@ -57,10 +57,12 @@ READ_PAGE = '''(() => {
     if (links.length >= 40) break;
   }
   const pinterest = /(^|\\.)pinterest\\.com$/.test(location.hostname);
+  const designspiration = ['designspiration.com', 'www.designspiration.com'].includes(location.hostname);
   const images = [...document.images].filter(i => {
     const src = i.currentSrc || i.src;
     if (pinterest) return i.naturalWidth >= 150 && src.startsWith('https://i.pinimg.com/');
-    return src.startsWith('https://') && i.naturalWidth >= 400 && i.naturalHeight >= 250
+    return src.startsWith('https://') && i.naturalWidth >= (designspiration ? 220 : 400)
+      && i.naturalHeight >= (designspiration ? 160 : 250)
       && !/\\.svg(?:[?#]|$)/i.test(src) && !/favicon|logo|avatar|icon|gravatar|sprite|sponsor|partner/i.test(src + ' ' + i.alt);
   })
     .map(i => ({src: i.currentSrc || i.src, alt: (i.alt || '').slice(0, 160), pin: (i.closest('a') || {}).href || null})).slice(0, 24);
@@ -351,9 +353,13 @@ class PipeBrowser:
     def read(self, url, *, settle=1.0, max_settle=6.0, load_timeout=8, allowed_sites=None):
         """Open url in a fresh tab, return (page data, JPEG screenshot bytes), close the tab."""
         if allowed_sites is not None:
+            from urllib.parse import urlunsplit
             from progress import public_url
             if not public_url(url) or not allowed(url, allowed_sites):
                 raise CdpError('URL is outside authorized public sites')
+            parsed_url = urlsplit(url)
+            if parsed_url.fragment:
+                url = urlunsplit((parsed_url.scheme, parsed_url.netloc, parsed_url.path, parsed_url.query, ''))
         self.start()
         target = self.call('Target.createTarget', {'url': 'about:blank'})['targetId']
         session = self.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']

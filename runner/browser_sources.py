@@ -37,7 +37,13 @@ FONTSINUSE = 'https://fontsinuse.com'
 BPANDO = 'https://bpando.org'
 SITEINSPIRE = 'https://www.siteinspire.com'
 BRANDIDENTITY = 'https://the-brandidentity.com'
-DESIGN_SITES = (BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY)
+IIBAWARDS = 'https://www.informationisbeautifulawards.com'
+PUDDING = 'https://pudding.cool'
+DESIGNSPIRATION = 'https://www.designspiration.com'
+MINIMALISSIMO = 'https://minimalissimo.com'
+EYEONDESIGN = 'https://eyeondesign.aiga.org'
+DESIGN_SITES = (BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
+                IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN)
 X_RECENT_DAYS = 90
 BROWSER_TURN_SECONDS = 200
 # One request per enabled site fits a single concurrent first round.
@@ -59,6 +65,11 @@ SITE_HOSTS = {
     BPANDO: ('bpando.org', 'www.bpando.org'),
     SITEINSPIRE: ('www.siteinspire.com', 'siteinspire.com'),
     BRANDIDENTITY: ('the-brandidentity.com', 'www.the-brandidentity.com'),
+    IIBAWARDS: ('www.informationisbeautifulawards.com', 'informationisbeautifulawards.com'),
+    PUDDING: ('pudding.cool', 'www.pudding.cool'),
+    DESIGNSPIRATION: ('www.designspiration.com', 'designspiration.com'),
+    MINIMALISSIMO: ('minimalissimo.com', 'www.minimalissimo.com'),
+    EYEONDESIGN: ('eyeondesign.aiga.org',),
 }
 SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['status', 'summary', 'sources', 'limitations'],
     'properties': {
@@ -140,15 +151,19 @@ def source_url(value, site=SITE):
             keys = ('q','tbm','udm','tbs','start')
         elif site in DESIGN_SITES:
             path = unquote(url.path).lower()
+            frag = unquote(url.fragment or '')
+            cred_re = r'token|signature|credential|passw(?:or)?d|secret|session|(?:api|access)[_-]?key|^(?:key|jwt|pwd|sig|code)$|^auth|^x-amz-|^x-goog-'
             if ('\\' in path or re.search(
                     r'/(?:accounts?|my-account|users?|profile|settings|auth|oauth2?|log-?(?:in|out)|'
                     r'sign-?(?:in|up|out)|register|sessions?|dashboard|wp-admin|wp-login)(?:[/.;]|$)', path)
-                    or any(re.search(r'token|signature|credential|passw(?:or)?d|secret|session|(?:api|access)[_-]?key|'
-                                     r'^(?:key|jwt|pwd|sig|code)$|^auth|^x-amz-|^x-goog-', key, re.I)
-                           for key, _ in parse_qsl(url.query, keep_blank_values=True))):
+                    or any(re.search(cred_re, key, re.I)
+                           for key, _ in parse_qsl(url.query, keep_blank_values=True))
+                    or any(re.search(cred_re, key, re.I)
+                           for key, _ in parse_qsl(frag, keep_blank_values=True))
+                    or re.search(r'(?:^|[&#/?;,=:\s])(?:access_?token|id_?token|refresh_?token|auth(?:orization)?|api[_-]?key|secret|password|passwd|session|jwt|signature|credential|x-amz-|x-goog-)(?:[=:]|$)', frag, re.I)):
                 return None
             valid = True
-            keys = ('q', 's', 'search', 'query', 'terms', 'page', 'p', 'id')
+            keys = ('q', 's', 'search', 'query', 'terms', 'page', 'p', 'id', 'type', 'category', 'categories', 'pcategory')
         else: return None
         if not valid: return None
         query = urlencode([(k,v) for k,v in parse_qsl(url.query) if k in keys])

@@ -32,6 +32,9 @@ for line in sys.stdin:
     if 'exit before init' in prompt:
         os._exit(7)
     emit('init', conversation_id='fixture-id')
+    if 'result error' in prompt:
+        emit('result', result={'status': 'ERROR', 'conversation_id': 'dead-id'})
+        continue
     if 'always crash' in prompt or ('disconnect' in prompt and not resumed):
         os._exit(9)
     if 'hang' in prompt:
@@ -124,6 +127,21 @@ class SessionTests(unittest.TestCase):
             self.session.ask('always crash')
         self.assertEqual(len(self.wire()), 4)
         self.assertIsNone(self.session.process)
+        self.assertIsNone(self.session.conversation_id)
+
+    def test_error_result_reaps_process_and_next_turn_starts_fresh(self):
+        self.session.ask('first turn')
+        previous = self.session.process
+        with self.assertRaisesRegex(ClaudeUnavailable, 'agy result: ERROR'):
+            self.session.ask('result error')
+        self.assertIsNone(self.session.process)
+        self.assertIsNone(self.session.conversation_id)
+        self.assertIsNotNone(previous.poll())
+        self.assertIsNone(self.session.ask('next turn', schema={})['structured']['resumed'])
+        first, failed, fresh = self.wire()
+        self.assertEqual(first['pid'], failed['pid'])
+        self.assertNotEqual(failed['pid'], fresh['pid'])
+        self.assertNotIn('--conversation', fresh['argv'])
 
     def test_deadline_enforces_single_budget_and_reaps_unresponsive_process(self):
         started = time.monotonic()
@@ -131,6 +149,8 @@ class SessionTests(unittest.TestCase):
             self.session.ask('hang', timeout=0.3)
         self.assertLess(time.monotonic() - started, 2.5)
         self.assertEqual(len(self.wire()), 1)
+        self.assertIsNone(self.session.conversation_id)
+        self.assertIsNone(self.session.process)
         for entry in self.wire():
             with self.assertRaises(ProcessLookupError):
                 os.kill(entry['pid'], 0)

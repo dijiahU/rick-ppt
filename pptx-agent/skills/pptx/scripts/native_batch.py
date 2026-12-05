@@ -213,7 +213,7 @@ def _prepare(root, parts, document):
             operation = {**copy.deepcopy(defaults.get(op, {})), **operation}
             if op == 'shape' and operation.get('gradient') is not None:
                 operation.setdefault('fill', None)
-            for key in ('ink', 'fill', 'stroke', 'colors', 'gradient'):
+            for key in ('ink', 'fill', 'stroke', 'colors', 'gradient', 'shadow'):
                 if key in operation:
                     operation[key] = deck_style.resolve(operation[key], style)
             operation = _pixel_geometry(operation, frame)
