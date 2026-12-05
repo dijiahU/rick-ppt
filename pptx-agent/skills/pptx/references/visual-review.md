@@ -18,6 +18,8 @@ native behavior. Do not request a redesign.
 
 ## New decks: what to check, in order
 
+Adjacent slides must not use the same photograph or crops of it as their main visual background.
+
 1. **Occasion and audience.** From request.json alone, before reading any author notes,
    write who is watching, what they should feel and what they expect to see (a wedding
    audience: the couple, joy and celebration; new students: people having fun; a

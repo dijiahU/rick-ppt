@@ -196,13 +196,14 @@ def normalize_item(item: dict) -> dict | None:
     if kind == "mcpToolCall":
         return {**base, "type": "mcp_tool_call", "status": status, **{key: item.get(key) for key in ("server", "tool", "arguments", "result", "error")}}
     if kind == "webSearch":
-        return {**base, "type": "web_search", **{key: item.get(key) for key in ("query", "action", "results")}}
+        return {**base, "type": "web_search", **{key: item.get(key) for key in ("query", "action", "results")},
+                **{key: item[key] for key in ("response", "references") if key in item}}
     if kind == 'dynamicToolCall':
-        return {**base,'type':'dynamic_tool_call','tool':item.get('tool'),'arguments':item.get('arguments'),'status':status,'success':item.get('success')}
+        return {**base,'type':'dynamic_tool_call',**{k:item[k] for k in ('callId','itemId') if k in item},'tool':item.get('tool'),'arguments':item.get('arguments'),'status':status,'success':item.get('success')}
     if kind == 'imageView':
         return {**base,'type':'image_view','path':item.get('path')}
     if kind in ("imageGeneration", "imageGenerationCall"):
-        return {**base, "type": "image_generation", **{key: item.get(key) for key in ("status", "prompt", "revisedPrompt", "result") if key in item}}
+        return {**base, "type": "image_generation", **{key: item.get(key) for key in ("status", "prompt", "revisedPrompt", "revised_prompt", "result", "size", "quality", "output_format") if key in item}}
     if kind == "plan":
         return {**base, "type": "plan", "items": item.get("items", [])}
     # User content goes through the durable inbox; reasoning is never recorded.
@@ -242,6 +243,7 @@ class AppServer:
                  provider_env: dict | None = None, on_tool_call: Callable[[dict], dict] | None = None,
                  on_usage: Callable[[dict], None] | None = None,
                  on_tool_result_sent: Callable[[dict, dict], None] | None = None,
+                 on_tool_response: Callable[[object, dict, dict, str], None] | None = None,
                  enabled_mcp_servers: tuple[str, ...] = ()):
         self.cwd = Path(cwd).resolve(strict=True)
         self._spelled_cwd = Path(cwd).absolute()
@@ -269,6 +271,7 @@ class AppServer:
         self._input_dir = None
         self._frozen_inputs = {}
         self.on_tool_result_sent = on_tool_result_sent
+        self.on_tool_response = on_tool_response
         self.on_usage = on_usage
         self.secrets, self.request_timeout, self.max_line = secrets, request_timeout, max_line
         self.process = None
@@ -463,16 +466,30 @@ class AppServer:
         elif method == "mcpServer/elicitation/request":
             result = {"action": "decline"}
         elif method == "item/tool/call":
+            params = message.get('params') or {}
             if self.on_tool_call:
-                result = self.on_tool_call(copy.deepcopy(message.get("params") or {}))
+                result = self.on_tool_call(copy.deepcopy(params))
                 if not isinstance(result,dict) or type(result.get('success')) is not bool or not isinstance(result.get('contentItems'),list):
                     raise TransportError('Invalid host tool response')
-                self._write({"id":message['id'],"result":result})
+            else:
+                result = {"success": False, "contentItems": [{"type": "inputText", "text": "This host tool is unavailable"}]}
+            delivery = 'write_failed'
+            try:
+                self._write({"id": message['id'], "result": result})
+                delivery = 'sent' if self.on_tool_call else 'unavailable'
+            finally:
+                if self.on_tool_response:
+                    try:
+                        self.on_tool_response(message['id'], copy.deepcopy(params), copy.deepcopy(result), delivery)
+                    except Exception:
+                        print("Tool response capture failed; inspect private host storage.", flush=True)
+            if self.on_tool_call:
                 if self.on_tool_result_sent:
-                    self.on_tool_result_sent(message.get('params') or {}, result)
-                self._public({'type':'host.tool.completed','tool':(message.get('params') or {}).get('tool'),'success':result['success']})
-                return
-            result = {"success": False, "contentItems": [{"type": "inputText", "text": "This host tool is unavailable"}]}
+                    self.on_tool_result_sent(params, result)
+                self._public({'type':'host.tool.completed','tool':params.get('tool'),'success':result['success']})
+            else:
+                self._public({"type": "host.request_declined", "method": method})
+            return
         else:
             self._write({"id": message["id"], "error": {"code": -32601, "message": "Host callback is unavailable"}})
             return

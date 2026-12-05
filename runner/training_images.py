@@ -3,9 +3,10 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from functools import lru_cache
 import hashlib
-import json
 from pathlib import Path, PurePosixPath
 import re
+
+from trajectory_replay import read_json
 
 
 def _relative(name):
@@ -72,13 +73,13 @@ class ImageViews:
     def _read_snapshot(self, sid):
         if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
             return {}
-        path = self._archive_file(f"snapshots/{sid}.json")
+        path = self._archive_file(f"snapshots/{sid}.json") or self._archive_file(f"snapshots/{sid}.json.gz")
         if path:
             try:
-                value = json.loads(path.read_bytes())
+                value = read_json(path)
                 if isinstance(value, dict) and isinstance(value.get("files"), dict):
                     return value
-            except (OSError, ValueError):
+            except (OSError, ValueError, EOFError):
                 pass
         return {}
 

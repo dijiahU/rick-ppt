@@ -671,7 +671,7 @@ def build_visual_review_addon(
         '(f) muddy dirty-beige/olive "pseudo-Morandi" palettes or off-tone sci-fi AI stock art clashing with a realistic '
         'photo deck. Mark any deck with these systemic gaps `needs_revision` (with concrete `primary_findings` naming '
         'exact pages and structural upgrades) so the repair loop actually elevates craft! Also verify data-vs-geometry '
-        'honesty and clean leader-line routing. When judging `reference_verdicts`, if a page genuinely transfers a '
+        'honesty and clean leader-line routing. Adjacent slides must not reuse the same photograph or a crop of it as their main background. When judging `reference_verdicts`, if a page genuinely transfers a '
         'reference\'s structural/spatial/visual hierarchy while omitting a local motif that would distort real numbers, '
         'score it `transferred`. Keep every JSON text field crisp and non-repetitive (1–2 tight sentences per field).'
     ]

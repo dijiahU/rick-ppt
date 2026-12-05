@@ -59,6 +59,7 @@ class TrajectoryTests(unittest.TestCase):
         self.assertEqual(manifest['child_runs'],[{'run_id':child,'role':'visual'}])
 
     def test_unshortened_actions_feedback_inputs_and_versions(self):
+        self.run.cfg['trajectory_compact_on_finish'] = False
         (self.job/'notes.txt').write_text('before')
         (self.job/'image.png').write_bytes(b'\x89PNG\r\n\x1a\n\xfffixture')
         self.run.begin('author',self.job,'Read notes.txt; explain with an example.',['codex','exec','--json','-'])

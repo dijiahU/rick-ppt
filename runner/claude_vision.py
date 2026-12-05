@@ -57,12 +57,15 @@ def _schema_prompt(prompt, schema):
             + json.dumps(schema, ensure_ascii=False))
 
 
-def _ask_cli(value, prompt, images, schema, timeout):
+def _ask_cli(value, prompt, images, schema, timeout, observation=None):
     """One call to an arbitrary installed CLI: `{prompt}`, `{model}` and `{images}` placeholders."""
     text = _schema_prompt(prompt, schema) if schema is not None else prompt
     paths = [str(Path(image).resolve()) for image in images]
+    submitted = []
     command = []
     for token in value['command']:
+        if observation and '{images}' in token:
+            submitted.extend((path, path) for _ in range(token.count('{images}')) for path in paths)
         if token == '{images}':
             command += paths
         elif '{images}' in token:
@@ -73,6 +76,10 @@ def _ask_cli(value, prompt, images, schema, timeout):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'PPTX_'))}
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='pptx-model-') as work:
+        if observation:
+            supplied = stdin is not None or any('{prompt}' in arg and '{images}' not in arg for arg in value['command'])
+            observation.prepare('cli', value.get('model') or value['command'][0], text if supplied else '',
+                                schema if supplied else None, submitted, 'host_staged_for_read')
         try:
             done = subprocess.run(command, input=None if stdin is None else stdin.encode(),
                                   capture_output=True, cwd=work, env=env, timeout=timeout)
@@ -85,13 +92,15 @@ def _ask_cli(value, prompt, images, schema, timeout):
     import model_api
     structured = model_api._extract_json(reply)
     if structured is None and schema is not None:
+        if observation:
+            observation.finish('format_error', {'text': reply})
         raise ClaudeUnavailable(f'{value["command"][0]} returned no JSON report')
     return {'text': reply, 'structured': structured, 'usage': None, 'cost_usd': None,
             'seconds': round(time.monotonic() - started, 1), 'model': value.get('model') or value['command'][0],
             'adapter': 'cli'}
 
 
-def _ask_agy(value, prompt, images, schema, timeout):
+def _ask_agy(value, prompt, images, schema, timeout, observation=None):
     """Run one agy stream-json turn against copies of the selected images."""
     import model_api
 
@@ -103,10 +112,12 @@ def _ask_agy(value, prompt, images, schema, timeout):
             work = Path(temp).resolve() / 'work'
             work.mkdir()
             listed = []
+            staged = []
             for i, image in enumerate(images):
                 source = Path(image)
                 target = work / f'{i:02d}-{source.name}'
                 shutil.copyfile(source, target)
+                staged.append((source, target))
                 listed.append(f'{source.name} -> {target}')
             if listed:
                 cue = 'Call read_file on ALL listed image files in ONE parallel turn (do not read them one by one).\n' if len(listed) >= 2 else ''
@@ -125,6 +136,8 @@ def _ask_agy(value, prompt, images, schema, timeout):
                 schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding='utf-8')
                 command += ['--json-schema', str(schema_path)]
             line = json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n'
+            if observation:
+                observation.prepare('agy_cli', model, prompt, schema, staged, 'host_staged_for_read')
             done = subprocess.run(command, input=line.encode('utf-8'), capture_output=True, cwd=work,
                                   env=env, timeout=timeout + 30)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -139,6 +152,8 @@ def _ask_agy(value, prompt, images, schema, timeout):
         if isinstance(row, dict) and row.get('event') == 'result':
             result = row.get('result')
     if done.returncode or not isinstance(result, dict) or result.get('status') != 'SUCCESS':
+        if observation and isinstance(result, dict):
+            observation.finish('failed', {'text': result.get('response'), 'usage': result.get('usage')})
         detail = done.stderr.decode('utf-8', 'replace').strip()
         if not detail and isinstance(result, dict):
             detail = str(result.get('error') or result.get('response') or result.get('status') or '')
@@ -148,6 +163,8 @@ def _ask_agy(value, prompt, images, schema, timeout):
     if structured is None and schema is not None:
         structured = model_api._extract_json(text)
         if structured is None:
+            if observation:
+                observation.finish('format_error', {'text': text, 'usage': result.get('usage')})
             raise ClaudeUnavailable('agy returned no structured report')
     raw_usage = result.get('usage') or {}
     usage = {'input_tokens': raw_usage.get('input_tokens') or 0,
@@ -158,7 +175,26 @@ def _ask_agy(value, prompt, images, schema, timeout):
             'seconds': round(time.monotonic() - started, 1), 'model': model, 'adapter': 'agy_cli'}
 
 
-def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=None):
+def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=None,
+        trajectory=None, stage=None, observation=None):
+    from trajectory_observations import ExternalTurn
+    owned = observation is None
+    if owned and trajectory is not None:
+        observation = ExternalTurn(trajectory, stage=stage, slot=slot)
+    try:
+        answer = _ask(cfg, prompt, images, schema, timeout, model, slot, observation)
+    except Exception:
+        if observation:
+            observation.finish('failed')
+        raise
+    if observation:
+        observation.answer = answer
+        if owned:
+            observation.finish('ok')
+    return answer
+
+
+def _ask(cfg, prompt, images, schema, timeout, model, slot, observation):
     """One call, answered by the slot's model when a slot is named."""
     binary = cli(cfg)
     adapter = 'claude_cli'
@@ -172,13 +208,17 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
         if adapter == 'codex_cli' and (value.get('one_shot') or cfg.get('_single_codex')):
             if not value.get('one_shot'):
                 raise ClaudeUnavailable('This Codex slot uses the workflow session')
-            from codex_evidence import ask as ask_codex
+            import codex_evidence
+            ask_codex = codex_evidence._ask if observation else codex_evidence.ask
+            options = {'observation': observation} if observation else {}
             started = time.monotonic()
             try:
                 text = ask_codex(value['model'], value['effort'], prompt, images,
-                                 schema=schema, timeout=timeout)
+                                 schema=schema, timeout=timeout, **options)
                 structured = json.loads(text) if schema is not None else None
             except (RuntimeError, OSError, ValueError) as error:
+                if observation and isinstance(error, json.JSONDecodeError):
+                    observation.finish('format_error', {'text': error.doc})
                 raise ClaudeUnavailable('Codex evaluation failed: ' + str(error)) from error
             return {'text': text, 'structured': structured, 'usage': None, 'cost_usd': None,
                     'seconds': round(time.monotonic() - started, 1), 'model': value['model'],
@@ -186,24 +226,30 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
         if adapter == 'openai_api':
             import model_api
             try:
+                if observation:
+                    value = {**value, '_trajectory_observation': observation}
                 return model_api.ask(value, prompt, images, schema, timeout=timeout)
             except model_api.ApiUnavailable as error:
                 raise ClaudeUnavailable(str(error)) from None
         if adapter == 'cli':
-            return _ask_cli(value, prompt, images, schema, timeout)
+            return _ask_cli(value, prompt, images, schema, timeout, observation)
         if adapter == 'agy_cli':
-            return _ask_agy(value, prompt, images, schema, timeout)
+            return _ask_agy(value, prompt, images, schema, timeout, observation)
         binary = value.get('executable') or binary
         model = value.get('model') or model
     if binary is None:
         raise ClaudeUnavailable('Claude CLI not found')
     model = model or cfg.get('claude_model', 'opus')
     content = []
+    inline = []
     for image in images:
         image = Path(image)
+        data = image.read_bytes()
+        if observation:
+            inline.append((image, data))
         content += [{'type': 'text', 'text': image.name},
                     {'type': 'image', 'source': {'type': 'base64', 'media_type': MEDIA.get(image.suffix.lower(), 'image/png'),
-                                                 'data': base64.b64encode(image.read_bytes()).decode()}}]
+                                                 'data': base64.b64encode(data).decode()}}]
     # The operator's API relay rejects --json-schema requests (403 "client anomaly"), which
     # silently sent every structured review to the GPT fallback. Default: put the schema in
     # the prompt and parse the reply; "claude_json_schema": true restores the CLI flag.
@@ -219,6 +265,8 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'PPTX_'))}
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='pptx-claude-') as work:
+        if observation:
+            observation.prepare('claude_cli', model, prompt, schema, inline)
         try:
             done = subprocess.run(command, input=line.encode(), capture_output=True, cwd=work, env=env, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -232,6 +280,8 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
         if event.get('type') == 'result':
             final = event
     if done.returncode != 0 or final is None or final.get('is_error'):
+        if observation and final:
+            observation.finish('failed', {'text': final.get('result'), 'usage': final.get('usage')})
         raise ClaudeUnavailable(f'Claude call failed (exit {done.returncode})')
     structured = final.get('structured_output')
     if structured is None and schema is not None:
@@ -239,6 +289,8 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
         try:
             structured = json.loads(text[text.index('{'):text.rindex('}') + 1])
         except ValueError:
+            if observation:
+                observation.finish('format_error', {'text': text, 'usage': final.get('usage')})
             raise ClaudeUnavailable('Claude returned no structured report')
     return {'text': final.get('result') or '', 'structured': structured, 'usage': final.get('usage'),
             'cost_usd': final.get('total_cost_usd'), 'seconds': round(time.monotonic() - started, 1), 'model': model}

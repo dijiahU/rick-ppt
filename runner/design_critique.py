@@ -11,6 +11,7 @@ may be Claude (`claude_cli`, the legacy `critique_backend: "claude"`), any
 OpenAI-compatible endpoint (`openai_api`), or another installed CLI (`cli`); the author
 backend is the fallback.
 """
+import hashlib
 import json
 import os
 import re
@@ -65,6 +66,9 @@ def _read_object(job, name):
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+_ACTIVE_CRITIQUE = threading.local()
 
 
 class DesignCritique:
@@ -173,7 +177,20 @@ class DesignCritique:
         running = len(self.threads)
         if not ready:
             return ''
-        text = '\n\n'.join(ready)
+        ids = []
+        blocks = []
+        for entry in ready:
+            if isinstance(entry, tuple) and len(entry) == 2:
+                cid, block = entry
+                if cid:
+                    ids.append(cid)
+                blocks.append(block)
+            else:
+                blocks.append(entry)
+        if ids:
+            record(self.trajectory, 'emit', 'design_critique.delivered',
+                   {'ids': ids, 'delivery': 'background_piggyback'})
+        text = '\n\n'.join(blocks)
         tail = f' {running} more critique(s) still running.' if running else ''
         return ('INDEPENDENT DESIGN CRITIQUE (arrived in the background; apply with edit_objects and render the affected '
                 'pages again):' + tail + '\n\n' + text)
@@ -279,15 +296,18 @@ class DesignCritique:
                     self.condition.notify_all()
                     return
             text = None
+            _ACTIVE_CRITIQUE.last_id = None
             try:
                 reply = self._run(images, references, pages, None, report=False, checkpoint_focus=focus)
                 text = reply['contentItems'][0]['text']
             except Exception as error:  # a failed critique must never break authoring
                 text = f'Critique of pages {pages} failed ({type(error).__name__}); continue with your own render check.'
             finally:
+                cid = getattr(_ACTIVE_CRITIQUE, 'last_id', None)
+                _ACTIVE_CRITIQUE.last_id = None
                 with self.condition:
                     if text is not None:
-                        self.ready.append(f'[pages {", ".join(map(str, pages))}]\n' + text)
+                        self.ready.append((cid, f'[pages {", ".join(map(str, pages))}]\n' + text))
                     try:
                         self.pending.remove(thread)
                     except ValueError:
@@ -393,6 +413,15 @@ class DesignCritique:
             for i, path in enumerate(references + images):
                 target = work / f'{i:02d}{path.suffix.lower()}'; shutil.copyfile(path, target); copies.append(target)
                 copies_source.append((path, target.name))
+            observed = []
+            if self.trajectory is not None:
+                try:
+                    for page, source, staged in zip(pages, images, copies[len(references):]):
+                        with staged.open('rb') as stream:
+                            observed.append({'page': page, 'source_path': source.relative_to(self.job).as_posix(),
+                                             'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()})
+                except OSError:
+                    record(self.trajectory, 'gap', 'critique_input_hash_unavailable', ident)
             ref_text = ('The first %d attached image(s) are real reference examples of this genre; the rest are the '
                         'designer\'s pages.\n\n' % len(references)) if references else ''
             if references:
@@ -509,7 +538,12 @@ class DesignCritique:
         self.folder.mkdir(exist_ok=True)
         receipt = {'pages': pages, 'critique': text, 'backend': backend, 'seconds': round(time.monotonic() - started, 1)}
         write_plan_file(self.folder, f'{ident}.json', json.dumps(receipt, ensure_ascii=False, indent=1).encode('utf-8'))
-        record(self.trajectory, 'emit', 'design_critique.result', {'id': ident, 'pages': pages, 'chars': len(text)})
+        _ACTIVE_CRITIQUE.last_id = ident
+        mode = 'sync' if report else 'background'
+        record(self.trajectory, 'emit', 'design_critique.result', {'id': ident, 'pages': pages, 'chars': len(text),
+               'mode': mode, 'images': observed, 'text_ref': record(self.trajectory, 'text_ref', text)})
+        if report:
+            record(self.trajectory, 'emit', 'design_critique.delivered', {'ids': [ident], 'delivery': 'sync'})
         if self.reporter and report:
             self.reporter.event('edited', 'Design critique returned', state='completed', category='review')
         return self.reply(True, text + '\n\nApply these instructions (edit_objects, then render and check again); carry '

@@ -7,15 +7,22 @@ from durable import AppServer, task_configuration
 
 
 def ask(model, effort, prompt, images, *, documents=(), schema=None, timeout=600):
+    return _ask(model, effort, prompt, images, documents=documents, schema=schema, timeout=timeout)
+
+
+def _ask(model, effort, prompt, images, *, documents=(), schema=None, timeout=600, observation=None):
     with tempfile.TemporaryDirectory(prefix='pptx-codex-evidence-') as temp:
         work = Path(temp).resolve()
         (work / 'tmp').mkdir()
         pictures = []
+        staged = []
         for n, image in enumerate(images, 1):
             source = Path(image)
             page = work / f'{n:03d}{source.suffix.lower()}'
             shutil.copyfile(source, page)
             pictures.append(page)
+            if observation:
+                staged.append((source, page))
         # Exact file grants keep other cases, other rubrics and author history out.
         reads = [Path(p).resolve(strict=True) for p in documents]
         if reads:
@@ -33,6 +40,8 @@ def ask(model, effort, prompt, images, *, documents=(), schema=None, timeout=600
             if thread.get('model') != model or thread.get('modelProvider', 'openai') != 'openai':
                 raise RuntimeError('Codex returned a different evaluation model or provider')
             thread_id = thread['thread']['id']
+            if observation:
+                observation.prepare('codex_cli', model, prompt, schema, staged, 'host_staged_for_read')
             turn = server.start_turn(thread_id, prompt, images=pictures, output_schema=schema)
             result = server.wait_turn(thread_id, turn['id'], timeout=timeout)
             if result.get('status') != 'completed':

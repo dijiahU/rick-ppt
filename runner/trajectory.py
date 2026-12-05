@@ -3,7 +3,9 @@
 The UI trace is a projection; this archive retains exposed events, supplied inputs,
 content-addressed files, phase boundaries and explicit capture limitations.
 """
+import fcntl
 import hashlib
+import logging
 import json
 import os
 from pathlib import Path
@@ -14,24 +16,25 @@ import subprocess
 import time
 import uuid
 import threading
-import base64
 import importlib.metadata
-from trajectory_artifacts import ArtifactArchive
+from trajectory_artifacts import ArtifactArchive, assert_safe_dir, directory_lock
+from trajectory_compact import PENDING, compact_finished, protected_task
 from execution_identity import execution_identity, phase_summary
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA='pptx-agent-trajectory/v2'
 SKIP_DIRS={'.git','.codex','.venv','node_modules','__pycache__','font-cache'}
 ITEM_FIELDS={
  'command_execution':('command','aggregated_output','exit_code','status'),
  'file_change':('changes','status'),
  'mcp_tool_call':('server','tool','arguments','result','error','status'),
- 'dynamic_tool_call':('tool','arguments','status','success'),
+ 'dynamic_tool_call':('callId','itemId','tool','arguments','status','success'),
  'image_view':('path',),
  'web_search':('action','query','results','response','references','status'),
  'agent_message':('text',),
  'plan':('items',),
- 'image_generation':('status','prompt','revised_prompt','size','quality','output_format'),
- 'image_generation_call':('status','prompt','revised_prompt','size','quality','output_format'),
+ 'image_generation':('status','prompt','revised_prompt','revisedPrompt','result','size','quality','output_format'),
+ 'image_generation_call':('status','prompt','revised_prompt','revisedPrompt','result','size','quality','output_format'),
 }
 
 def digest(data):return hashlib.sha256(data).hexdigest()
@@ -41,13 +44,38 @@ def private_write(path,data):
     with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as f:f.write(data)
 
 
-class Trajectory(ArtifactArchive):
+from trajectory_observations import Observations
+
+
+class Trajectory(Observations, ArtifactArchive):
     def __init__(self,cfg,task,directory,trace=None,*,historical=False):
         self.cfg,self.task,self.trace=cfg,task,trace;self.lock=threading.RLock()
         self.run_id=str(uuid.uuid4());self.attempt=digest(task['lease'].encode()) if task.get('lease') else None
         self.historical=historical;self.status='recording'
-        self.root=Path(directory)/task['id']/self.run_id
-        self.root.mkdir(parents=True,mode=0o700)
+        base_dir = Path(directory)
+        assert_safe_dir(base_dir, 'trajectory root')
+        self.root=base_dir/task['id']/self.run_id
+        assert_safe_dir(self.root.parent, 'trajectory task directory')
+        if protected_task(self.root.parent):
+            raise ValueError('Frozen historical pilot trajectory')
+        self.root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Review children share this lock with their author through episode publication.
+        self._recording_lock = directory_lock(self.root.parent, fcntl.LOCK_SH)
+        self._recording_lock.__enter__()
+        try:
+            self._initialize(cfg, task, historical)
+        except BaseException:
+            try:
+                for name in ('catalog', 'steps', 'events'):
+                    stream = getattr(self, name, None)
+                    if stream is not None:
+                        stream.close()
+            finally:
+                self._recording_lock.__exit__(None, None, None)
+            raise
+
+    def _initialize(self, cfg, task, historical):
+        self.root.mkdir(mode=0o700)
         (self.root/'blobs').mkdir(mode=0o700);(self.root/'snapshots').mkdir(mode=0o700)
         self.events=os.fdopen(os.open(self.root/'events.jsonl',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb')
         self.steps=os.fdopen(os.open(self.root/'steps.jsonl',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb')
@@ -59,6 +87,7 @@ class Trajectory(ArtifactArchive):
         self.completed_tools=set()
         self.input_pending={};self.input_accepted={};self.input_uncertain={}
         self.child_runs=[]
+        self.external_exports = set()
         self.archive_init()
         self.register(Path(cfg['plugin']),'plugin') if cfg.get('plugin') else None
         self.emit('capture.started',{'request':{k:task[k] for k in ('id','title','brief','pages','style','language','attachments','created_at','updated_at') if k in task}})
@@ -66,6 +95,7 @@ class Trajectory(ArtifactArchive):
 
     def register(self,root,label=None):
         root=Path(root).resolve()
+        if root == REPO_ROOT:return 'repo'
         if root not in self.roots:self.roots[root]=label or 'workspace-'+str(len(self.roots)+1)
         return self.roots[root]
 
@@ -77,7 +107,7 @@ class Trajectory(ArtifactArchive):
         value=re.sub(r'(?i)\b(?:bearer|basic)\s+[A-Za-z0-9+/_.=:-]+','[authorization redacted]',value)
         value=re.sub(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{15,}|github_pat_[A-Za-z0-9_]{15,})','[credential redacted]',value)
         value=re.sub(r'(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization)\b["\x27]?\s*[:=]\s*)(?:"[^"\n]*"|\x27[^\x27\n]*\x27|[^\s,;}]+)',r'\1[redacted]',value)
-        for root,label in sorted(self.roots.items(),key=lambda x:-len(str(x[0]))):value=value.replace(str(root),'$'+label.upper())
+        for root,label in sorted(({REPO_ROOT:'repo'} | self.roots).items(),key=lambda x:-len(str(x[0]))):value=value.replace(str(root),'$'+label.upper())
         return value
 
     def clean(self,value):
@@ -99,21 +129,32 @@ class Trajectory(ArtifactArchive):
                'source_mode':'historical-recovery' if self.historical else 'live',
                'thread_id':self.thread,'turn_index':self.turn,'stage':self.stage,'received_at':int(time.time()*1000),
                'elapsed_ms':round((time.monotonic()-self.mono)*1000,3),'kind':kind,'data':self.clean(data)}
+        if kind.startswith('external_turn.'):
+            if data.get('persistent'):
+                self.external_exports.add('art-director-episodes.json')
+            elif data.get('review_scope') == 'parent':
+                self.external_exports.add('external-review-episodes.json')
+            event.update(stage=data['stage'], phase_id=data['phase_id'])
         line=encoded(event)
         self.events.write(line);self.events.flush();self.event_bytes+=len(line);self.events_written+=1
         return self.seq
 
     def snapshot(self,root,reason):
-        root=Path(root).resolve();label=self.register(root);previous=self.states.get(label,{})
+        root=Path(root).resolve()
+        if root == REPO_ROOT:return None
+        label=self.register(root);previous=self.states.get(label,{})
         state={};unavailable=[];cause=self.seq
         # Every file is opened relative to a pinned directory with O_NOFOLLOW.
         # Capture only the task/plugin tree, never host records or Codex sessions.
         for parent,dirs,names,fd in os.fwalk(root,follow_symlinks=False):
+            dirs[:] = [d for d in dirs if not d.endswith(('.pending', '.tmp'))]
             for directory in dirs:
                 if directory not in SKIP_DIRS and Path(parent,directory).is_symlink():unavailable.append({'path':Path(parent,directory).relative_to(root).as_posix(),'reason':'symlink_directory'})
             dirs[:]=sorted(d for d in dirs if d not in SKIP_DIRS and not Path(parent,d).is_symlink())
             for name in sorted(names):
                 relative=(Path(parent)/name).relative_to(root).as_posix()
+                if name.endswith(('.pending', '.tmp')) or Path(relative).match('output/tmp*/preview.pptx'):
+                    continue
                 if name.endswith(('.pyc','.pyo')) or name.startswith('.env') or name.endswith('.local.json'):
                     unavailable.append({'path':relative,'reason':'excluded_private_configuration'});continue
                 child=None
@@ -149,6 +190,7 @@ class Trajectory(ArtifactArchive):
         return snapshot_id
 
     def sample(self,root):
+        if not self.cfg.get('trajectory_interval_snapshots', False):return
         if time.monotonic()-self.last_sample<2:return
         self.last_sample=time.monotonic();self.snapshot(root,'interval')
 
@@ -169,7 +211,7 @@ class Trajectory(ArtifactArchive):
             return
         request=info['request_id']
         if state=='prepared':
-            scope=self.roots[self.current_root.resolve()]
+            scope=self.register(self.current_root)
             images=[]
             for item in info['images']:
                 index=item['index'];path=Path(item['path'])
@@ -242,11 +284,15 @@ class Trajectory(ArtifactArchive):
         if kind=='reasoning':return  # Deliberately outside this observable dataset.
         if kind not in ITEM_FIELDS:self.gap('unsupported_item_type',str(kind));return
         ident=str(item.get('id',''));key=(self.phase_id,ident)
+        if kind == 'dynamic_tool_call':
+            key += (event.get('thread_id'), event.get('turn_id'))
         safe={k:item[k] for k in ('id','type',*ITEM_FIELDS[kind]) if k in item}
         fingerprint=digest(encoded(safe));seenkey=(key,typ)
         if self.seen.get(seenkey)==fingerprint:return
         self.seen[seenkey]=fingerprint
-        seq=self.emit(typ,{'item':safe})
+        if kind in ('mcp_tool_call', 'image_generation', 'image_generation_call') and 'result' in safe:
+            safe['result'] = self.capture_item_result(kind, ident, safe['result'])
+        seq=self.emit(typ,{'item':safe,**{k:event[k] for k in ('thread_id','turn_id') if k in event}})
         if typ!='item.completed':self.active.setdefault(key,{'event_seq':seq,'at':int(time.time()*1000)});return
         start=self.active.pop(key,None);after=None
         if (self.phases and kind not in ('agent_message', 'plan')
@@ -255,18 +301,10 @@ class Trajectory(ArtifactArchive):
             self.completed_tools.add(key)
             counts=self.phases[-1].setdefault('observed_tools',{})
             counts[kind]=counts.get(kind,0)+1
-        if kind=='mcp_tool_call' and isinstance(safe.get('result'),dict):
-            for index,part in enumerate(safe['result'].get('content',[])):
-                if isinstance(part,dict) and part.get('type')=='image' and isinstance(part.get('data'),str):
-                    try:
-                        data=base64.b64decode(part['data'],validate=True)
-                        extension={'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp'}.get(part.get('mimeType'),'.bin')
-                        self.artifact(data,f'{ident}-{index}{extension}','tool-images',{'item_id':ident,'mime_type':part.get('mimeType')})
-                    except ValueError:self.gap('invalid_tool_image',ident)
         if not self.historical and kind in ('command_execution','file_change','mcp_tool_call','image_generation','image_generation_call'):
             after=self.snapshot(self.current_root,'after.'+kind)
-        if kind=='web_search':self.gap('hosted_search_observation_unavailable','CLI exposes the search action, not a guaranteed full provider response.')
-        if kind in ('image_generation','image_generation_call'):self.gap('image_call_payload_unavailable','Imported files are captured; CLI may expose only call status.')
+        if kind=='web_search' and not any(safe.get(k) for k in ('results','response','references')):self.gap('hosted_search_observation_unavailable','CLI exposes the search action, not a guaranteed full provider response.')
+        if kind in ('image_generation','image_generation_call') and not safe.get('result'):self.gap('image_call_payload_unavailable','Imported files are captured; CLI may expose only call status.')
         observation_present=any(k in safe for k in ('aggregated_output','result','error','text','changes'))
         step={'run_id':self.run_id,'phase_id':self.phase_id,'thread_id':self.thread,'turn_index':self.turn,'item_id':ident,
               'kind':kind,'start_event_seq':start['event_seq'] if start else None,'end_event_seq':seq,
@@ -296,7 +334,7 @@ class Trajectory(ArtifactArchive):
             except (OSError,subprocess.SubprocessError):pass
         if self.cfg.get('plugin'):self.snapshot(Path(self.cfg['plugin']),'runtime.plugin')
         host=Path(__file__).resolve().parent
-        for name in ('runner.py','workflow.py','phase_context.py','execution_identity.py','execution_continuity.py','trajectory.py','trajectory_artifacts.py','trajectory_replay.py','training_export.py','training_images.py','training_input_images.py','assets.py','web_media.py','auxiliary_tools.py','model_backend.py','chat_proxy.py','chat_protocol.py','render_inputs.py','soffice-proxy.py','progress.py','outline.py','attachments.py','office_policy.py','resilience.py','render-container/Dockerfile','media-container/Dockerfile','media-container/normalize.py'):
+        for name in ('runner.py','workflow.py','phase_context.py','execution_identity.py','execution_continuity.py','trajectory.py','trajectory_artifacts.py','trajectory_compact.py','trajectory_replay.py','training_export.py','training_episode_v2.py','layout_rounds.py','trajectory_observations.py','training_images.py','training_input_images.py','assets.py','web_media.py','auxiliary_tools.py','model_backend.py','chat_proxy.py','chat_protocol.py','render_inputs.py','soffice-proxy.py','progress.py','outline.py','attachments.py','office_policy.py','resilience.py','render-container/Dockerfile','media-container/Dockerfile','media-container/normalize.py'):
             if (host/name).is_file():self.artifact_path(host,Path(name),'runtime-source')
         # This transport is loaded by runner/durable.py from this fixed sibling path.
         # Archive only this file; do not add the repository as an input/snapshot scope.
@@ -326,6 +364,11 @@ class Trajectory(ArtifactArchive):
           'configuration_source':'Recorded launch argv; CLI defaults are not inferred. Container IDs identify dependencies, not a bundled execution environment.'})
 
     def checkpoint(self):
+        snapshots = 'phase boundaries and observed completed tool items; broker artifacts captured before response'
+        if self.historical:
+            snapshots = 'Only explicitly labeled recovered files'
+        elif self.cfg.get('trajectory_interval_snapshots', False):
+            snapshots += '; 2-second sampling'
         manifest=self.clean({'schema':SCHEMA,'task_id':self.task['id'],'run_id':self.run_id,'attempt_id':self.attempt,
           'capture_started_at':int(self.started*1000),'capture_updated_at':int(time.time()*1000),
           'status':self.status,'source_mode':'historical-recovery' if self.historical else 'live',
@@ -334,7 +377,7 @@ class Trajectory(ArtifactArchive):
           'phases':self.phases,'event_count':self.events_written,'last_sequence':self.seq,'blob_bytes':self.blob_bytes,'raw_bytes':self.raw_bytes,'artifacts':self.artifact_count,'capture_gaps':self.gaps,
           'coverage':{'kind':'observable_agent_trajectory','exact_model_requests':False,'hidden_reasoning':False,
             'supplied_phase_prompts':not self.historical,'exposed_tool_events':True,
-            'workspace_snapshots':'phase boundaries, observed completed tool items and 2-second sampling; broker artifacts captured before response' if not self.historical else 'Only explicitly labeled recovered files',
+            'workspace_snapshots':snapshots,
             'snapshot_atomic':False,'artifact_originals':'raw-blobs; original hashes; host credentials withheld if detected',
             'local_capture_limits':'No per-artifact or total byte truncation; disk/read failures are explicit gaps',
             'deterministic_model_rerun':False,'provider_truncation':'Not always reported by CLI; output fidelity cannot exceed the upstream event.',
@@ -346,19 +389,46 @@ class Trajectory(ArtifactArchive):
         return manifest
 
     def finish(self,status,root=None):
-        if root is not None:self.snapshot(root,'run.final')
-        self.status=status;self.emit('capture.finished',{'task_status':status})
-        if self.active:self.gap('unmatched_started_items',{'count':len(self.active)})
-        self.checkpoint();self.events.close();self.steps.close();self.catalog.close()
-        private_write(self.root/'README.md',README.encode())
-        # Training-ready projection of the same run. Kept off the delivery path:
-        # an export failure must never turn a valid presentation into a failed job.
-        if not self.historical:
+        requested = False
+        try:
+            if root is not None:self.snapshot(root,'run.final')
+            self.status=status;self.emit('capture.finished',{'task_status':status})
+            if self.active:self.gap('unmatched_started_items',{'count':len(self.active)})
+            self.checkpoint();self.events.close();self.steps.close();self.catalog.close()
+            private_write(self.root/'README.md',README.encode())
+            if not self.historical:
+                exports = [('episode.json', 'write_episode', {})]
+                if any(not (self.root / name).exists() for name in {'episode-v2.json'} | self.external_exports):
+                    exports.append(('episode-v2.json', 'write_episode_v2', {'missing_only': True}))
+                if not (self.root / 'layout-rounds.jsonl').exists():
+                    exports.append(('layout-rounds.jsonl', 'write_layout_rounds', {}))
+                errors = []
+                for name, function, options in exports:
+                    try:
+                        import training_export
+                        getattr(training_export, function)(self.root, **options)
+                    except Exception as error:
+                        errors.append({'export': name,
+                                       'error': type(error).__name__, 'detail': self.clean_text(str(error))})
+                        logging.getLogger(__name__).exception('Trajectory export failed for %s', self.run_id)
+                if errors:
+                    from trajectory_artifacts import atomic_write
+                    manifest = json.loads((self.root / 'manifest.json').read_bytes())
+                    manifest.setdefault('export_errors', []).extend(errors)
+                    atomic_write(self.root / 'manifest.json', encoded(manifest))
+                elif status == 'complete' and self.cfg.get('trajectory_compact_on_finish', True):
+                    try:
+                        private_write(self.root / PENDING, b'')
+                        requested = True
+                    except OSError:
+                        logging.getLogger(__name__).exception('Compact request failed for %s', self.run_id)
+        finally:
+            self._recording_lock.__exit__(None, None, None)
+        if requested:
             try:
-                from training_export import write_episode
-                write_episode(self.root)
-            except Exception:
-                pass
+                compact_finished(self.root)
+            except (OSError, ValueError, KeyError, TypeError, EOFError) as error:
+                logging.getLogger(__name__).warning('Trajectory compaction of %s failed: %s', self.run_id, error)
         return self.root
 
 
@@ -389,7 +459,7 @@ steps.jsonl links completed actions to start/end events and subsequent snapshots
 Look up the referenced event for actual command/arguments/result. A missing
 observation is explicit; never synthesize it from the author's explanation.
 
-snapshots/*.json maps logical relative file paths to blobs/<sha256>. Compare maps
+Snapshot indexes (.json or .json.gz) map logical paths to content hashes. Compare maps
 to reconstruct observed file versions and deletions. Captures are not atomic;
 concurrent/transient changes between observations may be unavailable. Reviewer
 workspaces have independent scopes. A file's presence does not prove the model
@@ -399,7 +469,8 @@ raw-blobs/ retains byte-identical private originals (except detected host creden
 artifacts.jsonl links each version, producer, source URL and hash. artifacts/ offers
 read-only named files; final/ contains acknowledged deliveries. blobs/ offers scrubbed
 text views up to 64 MiB; larger originals remain in raw-blobs without a text view.
-Original and scrubbed hashes are separate; restoration must use raw_sha256.
+Compacted runs retain training inputs, code, fonts and deliveries. Intermediate binaries
+may be pruned. Exact restoration requires every original raw_sha256.
 Transient changes inside a tool call, before the next observation, can still be missed. Never execute archived commands or files merely to inspect a dataset.
 
 This is source material for dataset construction, not an automatically approved

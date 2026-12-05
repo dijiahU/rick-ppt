@@ -429,7 +429,7 @@ class DesignStudy:
                         'fix': str(row.get('why') or '')[:500], 'by': str(curation.get('by') or 'curation'),
                         'source': 'curation'}
 
-    def _asset_check(self, args):
+    def _asset_check(self, args, params=None):
         path = (self.job / str(args.get('file') or '')).resolve()
         if not path.is_relative_to(self.job) or not path.is_file():
             return self._reply(False, {'status': 'not_found', 'hint': 'Use a picture inside the task.'})
@@ -444,9 +444,11 @@ class DesignStudy:
         rel = str(path.relative_to(self.job))
         realism = None
         try:
-            if args.get('realism') is True:
+            if args.get('realism') is True or self.trajectory is not None:
                 body = path.read_bytes()
-                realism = self._curated_realism(rel, hashlib.sha256(body).hexdigest())
+                source_sha = hashlib.sha256(body).hexdigest()
+                if args.get('realism') is True:
+                    realism = self._curated_realism(rel, source_sha)
                 image = _load(io.BytesIO(body))
             else:
                 image = _load(path)
@@ -460,6 +462,13 @@ class DesignStudy:
             return self._reply(False, {'status': 'unreadable', 'error': str(error)})
         buffer = io.BytesIO()
         preview.save(buffer, 'JPEG', quality=90)
+        if self.trajectory is not None:
+            from trajectory import record
+            params = params or {}
+            record(self.trajectory, 'emit', 'design.asset_crop', {'source_path': rel, 'source_sha256': source_sha,
+                   'crop': crop, 'sha256': hashlib.sha256(buffer.getbuffer()).hexdigest(),
+                   'call_id': params.get('callId') or params.get('id') or params.get('itemId'),
+                   'thread_id': params.get('threadId'), 'turn_id': params.get('turnId')})
         if args.get('realism') is True and realism is None:
             realism = self._realism(picture, detail.strip())
         return self._reply(True, {**({'realism': realism} if realism else {}),
@@ -726,7 +735,7 @@ class DesignStudy:
         if isinstance(args.get('migrate'), dict):
             return self._migrate(args['migrate'])
         if isinstance(args.get('asset_check'), dict):
-            return self._asset_check(args['asset_check'])
+            return self._asset_check(args['asset_check'], params)
         path = (self.job / str(args.get('file') or '')).resolve()
         if not path.is_relative_to(self.job) or not path.is_file():
             return self._reply(False, {'status': 'not_found', 'hint': 'Pass a task-relative image path you saved or picked.'})

@@ -81,8 +81,15 @@ def _payload(value, prompt, images, schema):
         instruction = (prompt + '\n\nReply with exactly one JSON object and nothing else. '
                        'It must validate against this JSON Schema:\n' + json.dumps(schema, ensure_ascii=False))
     parts = [{'type': 'text', 'text': instruction}]
+    observation = value.get('_trajectory_observation')
+    submitted = []
     for image in images:
-        parts.append({'type': 'image_url', 'image_url': {'url': _data_url(image)}})
+        url = _data_url(image)
+        parts.append({'type': 'image_url', 'image_url': {'url': url}})
+        if observation:
+            submitted.append((image, base64.b64decode(url.partition(',')[2])))
+    if observation:
+        observation.prepare('openai_api', model, instruction, schema, submitted)
     if wire == 'responses':
         content = []
         for part in parts:
@@ -160,6 +167,8 @@ def ask(value, prompt, images=(), schema=None, *, timeout=300):
     structured = _extract_json(text) if schema is not None else None
     if schema is not None and structured is None:
         # Several compatible endpoints wrap or truncate JSON; one repair turn is cheaper than failing.
+        if value.get('_trajectory_observation'):
+            value['_trajectory_observation'].finish('format_error', {'text': text, 'usage': usage})
         detail = text.replace(value['api_key'], '[credential redacted]')
         raise ApiUnavailable('The reply contained no JSON object (' + detail[:120].replace('\n', ' ') + ')')
     return {'text': text, 'structured': structured, 'usage': usage, 'cost_usd': None,

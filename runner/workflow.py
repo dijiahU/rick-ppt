@@ -24,6 +24,7 @@ import design_prompts
 import model_slots
 from admin_trace import AdminTrace
 from trajectory import record, Trajectory
+from trajectory_observations import ExternalTurn
 from assets import AssetImporter
 from outline import validate_outline, page_version, MAX_OUTLINE_BYTES
 from progress import read_scoped
@@ -722,6 +723,8 @@ class Execution:
                            provider_env=provider_env,on_tool_call=tool_call if specs else None,
                            **({'enabled_mcp_servers':('node_repl',)} if main_browser else {}),
                            **visual_options,**usage_options))
+                if self.trajectory is not None:
+                    server.on_tool_response = lambda *args: record(self.trajectory, 'record_tool_result', *args)
                 input_options={}
                 if self.trajectory is not None and getattr(server,'input_images_recording',None)=='host-frozen-input/v1':
                     def observe_turn_input(state,info):
@@ -1209,7 +1212,7 @@ class Execution:
                 self.author_thread=receipt.get('thread_id');return True
         return False
 
-    def claude_review(self,name,prompt,root,images,schema,attempt,*,thread=None,previous=None,error=None,slot='visual_review'):
+    def claude_review(self,name,prompt,root,images,schema,attempt,*,thread=None,previous=None,error=None,slot='visual_review', observation=None):
         """One call to the review slot's model, standing in for the reviewer turn: same prompt, images and schema."""
         import claude_vision,uuid
         note=('\n\nYou receive everything in this single message: files named above cannot be opened. Judge from the '
@@ -1230,8 +1233,16 @@ class Execution:
             prompt+=note
             attachments=[Path(i) if Path(i).is_absolute() else Path(root)/i for i in images]
             timeout=900 if is_agy else 600
-        answer=claude_vision.ask(self.cfg,prompt,attachments,schema,timeout=timeout,slot=slot)
         ident=thread or 'claude-'+uuid.uuid4().hex
+        owned = observation is None
+        if owned and getattr(self, 'trajectory', None) is not None:
+            observation = ExternalTurn(self.trajectory, session_id=ident, stage=name, slot=slot, phase_id=ident)
+        if observation:
+            observation.identity['review_scope'] = 'child' if getattr(self, 'review_role', None) else 'parent'
+        answer=claude_vision.ask(self.cfg,prompt,attachments,schema,timeout=timeout,slot=slot,
+                                 **({'observation': observation} if observation else {}))
+        if observation and owned:
+            observation.finish('ok' if isinstance(answer.get('structured'), dict) else 'format_error', answer)
         turn='turn-'+uuid.uuid4().hex
         attempt.started(ident+'-'+turn,str(Path(root)/'claude-review'),ident)
         attempt.bind(ident,turn)
@@ -1372,6 +1383,9 @@ class Execution:
                 'reused_validated_report':True,'log':state['log'],'transport':'app-server'}
             self.stages.append(stage);self.threads.append({'stage':name,'thread':state['thread_id'],
                 'turn':state['turn_id'],'reused_validated_report':True})
+            record(self.trajectory, 'emit', 'review.reused', {'role': role, 'stage': name,
+                   'reason': 'reused_validated_report', 'source_round': state.get('source_round'),
+                   'thread_id': state['thread_id'], 'turn_id': state['turn_id']})
             self.trace.emit('phase',name+' reused a matching validated report',state='completed',detail=stage)
             return report
         attempt=ledger.begin(root)
@@ -1390,12 +1404,20 @@ class Execution:
             import claude_vision
             external_role=role in ('visual','content') or role in ('content-first','content-evidence') and external_slot
             use_claude=external_role and claude_vision.available(self.cfg,slot)
+            external_session = uuid.uuid4().hex
+            retry_of = None
             for formatting in range(2):
+                observation = None
                 try:
                     reviewed=None
                     if use_claude:
+                        if self.trajectory is not None:
+                            observation = ExternalTurn(self.trajectory, session_id=external_session, phase_id=external_session,
+                                                       stage=name, slot=slot, attempt_index=formatting+1, retry_of=retry_of)
+                            retry_of = observation.identity['request_id']
                         try:reviewed=self.claude_review(name,format_prompt,root,model_images,schema,attempt,thread=format_thread,
-                                                        previous=result if formatting else None,error=format_error if formatting else None,slot=slot)
+                                                        previous=result if formatting else None,error=format_error if formatting else None,slot=slot,
+                                                        **({'observation': observation} if observation else {}))
                         except claude_vision.ClaudeUnavailable as error:
                             use_claude=False
                             self.trace.emit('phase',name+' review slot unavailable; using the author backend',state='completed',detail=str(error)[:200])
@@ -1415,8 +1437,12 @@ class Execution:
                         from design_completion import normalize_derived
                         result=normalize_derived(result,route_generated_tells=bool(self.cfg.get('_local_author_slot') or is_agy_cli))
                     checker(result)
+                    if observation:
+                        observation.finish('ok')
                     break
                 except ValueError as error:
+                    if observation:
+                        observation.finish('format_error')
                     format_error=str(error)
                     local_quote_error=str(error)=='An image exemption must quote the actual user request verbatim'
                     local_nomination_error=str(error)=='Presentation priorities cannot bypass source/content correction'
@@ -1446,6 +1472,8 @@ class Execution:
             check_identity()
             if selected_files(root,files,source_identity=sessions.source_identity)!=inputs:
                 raise ReviewSessionError('Reviewer inputs changed during the independent pass')
+            if name.rsplit('-', 1)[-1].isdigit():
+                attempt.state['source_round'] = int(name.rsplit('-', 1)[-1])
             return attempt.complete(result,checker)
         except Exception as error:
             attempt.pending(type(error).__name__)
@@ -1633,6 +1661,8 @@ class Execution:
                     stage = {'name': f'content-evidence-{round_number}', 'seconds': 0, 'content_work': True,
                              'usage': dict.fromkeys(('input_tokens','cached_input_tokens','output_tokens','reasoning_output_tokens'), 0),
                              'reused_content_no_text_change': True}
+                    record(child.trajectory, 'emit', 'review.reused', {'role': 'content', 'stage': stage['name'],
+                           'reason': 'reused_content_no_text_change', 'source_round': prev['round']})
                     child.stages.append(stage)
                     child.trace.stage = stage['name']
                     child.trace.emit('phase', stage['name']+' reused unchanged content review', state='completed', detail=stage)
@@ -1678,6 +1708,8 @@ class Execution:
                     stage = {'name': f'visual-{round_number}', 'seconds': 0, 'content_work': False,
                              'usage': dict.fromkeys(('input_tokens','cached_input_tokens','output_tokens','reasoning_output_tokens'), 0),
                              'reused_visual_no_pixel_change': True}
+                    record(child.trajectory, 'emit', 'review.reused', {'role': 'visual', 'stage': stage['name'],
+                           'reason': 'reused_visual_no_pixel_change', 'source_round': prev['round']})
                     child.stages.append(stage)
                     child.trace.stage = stage['name']
                     child.trace.emit('phase', stage['name']+' reused unchanged visual review', state='completed', detail=stage)

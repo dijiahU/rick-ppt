@@ -324,7 +324,8 @@ def build_episode(run_root: str | Path, *, prepared_review_inputs=None) -> tuple
                 "trajectory_schema": manifest.get("schema"),
                 "task_id": manifest.get("task_id"),
                 "run_id": manifest.get("run_id"),
-                "plugin": (manifest.get("plugin") or {}).get("version"),
+                "plugin": ((manifest.get("execution") or {}).get("plugin") or {}).get("version")
+                          or (manifest.get("plugin") or {}).get("version"),
                 "model": ((manifest.get("execution") or {}).get("model_selection") or {}).get("model"),
                 "status": manifest.get("status"),
                 "source_mode": manifest.get("source_mode"),
@@ -416,3 +417,18 @@ def write_episode(run_root: str | Path, *, filename: str = "episode.json", prepa
     finally:
         temp.unlink(missing_ok=True)
     return target
+
+def build_episode_v2(run_root):
+    """Return the masked, phase- and observation-bound training projection."""
+    from training_episode_v2 import Projection
+    return Projection(run_root).episode
+
+
+def write_episode_v2(run_root, *, missing_only=False):
+    from training_episode_v2 import Projection
+    return Projection(run_root).write(missing_only=missing_only)
+
+
+def write_layout_rounds(run_root):
+    from layout_rounds import write_layout_rounds as write
+    return write(run_root)

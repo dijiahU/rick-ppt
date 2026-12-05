@@ -12,11 +12,13 @@ import tempfile
 import threading
 import time
 import weakref
+import uuid
 
 import claude_vision
 import model_api
 import model_slots
 from trajectory import record
+from trajectory_observations import ExternalTurn
 
 _ACTIVE_SESSIONS = weakref.WeakSet()
 
@@ -61,15 +63,18 @@ def enabled(cfg, payload=None):
 class ArtDirectorSession:
     def __init__(self, cfg, job, *, slot='director', trajectory=None):
         self.config = None
+        self.slot = slot
         for name in dict.fromkeys((slot, 'director', 'critique', 'advisor')):
             self.config = copy.deepcopy(_agy_slot(cfg, name))
             if self.config:
+                self.slot = name
                 break
         self.trajectory = trajectory
         self.lock = threading.Lock()
         self.closed = False
         self.process = None
         self.conversation_id = None
+        self.session_id = uuid.uuid4().hex
         self.seq = 0
         self._cancel = threading.Event()
         self._temp = tempfile.TemporaryDirectory(prefix='pptx-art-director-')
@@ -142,6 +147,9 @@ class ArtDirectorSession:
                                       ensure_ascii=False) + '\n').encode())
         with selectors.DefaultSelector() as selector:
             def wait_io():
+                retry_of = None
+                attempt_index = 0
+                phase_id = uuid.uuid4().hex
                 while True:
                     if self._cancel.is_set():
                         raise SessionCancelled('agy turn cancelled')
@@ -181,7 +189,9 @@ class ArtDirectorSession:
                     self.conversation_id = cid
                 if row.get('event') == 'result':
                     if result.get('status') != 'SUCCESS':
-                        raise claude_vision.ClaudeUnavailable('agy result: ' + str(result.get('status')))
+                        failure = claude_vision.ClaudeUnavailable('agy result: ' + str(result.get('status')))
+                        failure.result = result
+                        raise failure
                     return result
 
     def ask(self, prompt, images=(), *, schema=None, timeout=360, stage='turn'):
@@ -190,11 +200,14 @@ class ArtDirectorSession:
                 raise SessionCancelled('agy turn cancelled')
             if self.closed or not self.config:
                 raise claude_vision.ClaudeUnavailable('Art director session unavailable')
+            if self.seq and self.process is None and not self.conversation_id:
+                self.session_id = uuid.uuid4().hex
             started = time.monotonic()
             turn_deadline = started + timeout
             self.seq += 1
             folder = self.staging_root / f'turn-{self.seq:03d}'
             listed = []
+            staged = []
             try:
                 try:
                     folder.mkdir()
@@ -202,6 +215,7 @@ class ArtDirectorSession:
                         source = Path(image)
                         target = folder / f'{i:02d}-{source.name}'
                         shutil.copyfile(source, target)
+                        staged.append((source, target))
                         listed.append(f'{source.name} -> {target}')
                 except OSError as error:
                     raise claude_vision.ClaudeUnavailable(f'Could not stage art director images: {error}') from error
@@ -216,6 +230,9 @@ class ArtDirectorSession:
                 usage_fields = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cache_read_tokens',
                                 'output_tokens': 'output_tokens', 'reasoning_output_tokens': 'thinking_tokens'}
                 usage = dict.fromkeys(usage_fields, 0)
+                retry_of = None
+                attempt_index = 0
+                phase_id = uuid.uuid4().hex
                 while True:
                     if self._cancel.is_set():
                         self._stop()
@@ -224,22 +241,34 @@ class ArtDirectorSession:
                         self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable('agy turn timed out')
+                    attempt_index += 1
+                    observation = ExternalTurn(self.trajectory, session_id=self.session_id, retry_of=retry_of,
+                                               stage=stage, attempt_index=attempt_index, phase_id=phase_id,
+                                               slot={'curate': 'advisor', 'migrate': 'advisor', 'realism': 'critique',
+                                                     'critique': 'critique', 'director': 'director'}.get(stage, self.slot), persistent=True)
+                    observation.prepare('agy_cli', self.config['model'], prompt, schema, staged, 'host_staged_for_read')
+                    retry_of = observation.identity['request_id']
                     try:
                         if self.process is None:
                             self._start(timeout)
                         result = self._exchange(prompt, turn_deadline)
                     except SessionCancelled:
+                        observation.finish('failed')
                         self._stop()
                         raise
                     except TimeoutError as error:
+                        observation.finish('failed')
                         self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
-                    except claude_vision.ClaudeUnavailable:
+                    except claude_vision.ClaudeUnavailable as error:
+                        failed = getattr(error, 'result', {})
+                        observation.finish('failed', {'text': failed.get('response'), 'usage': failed.get('usage')})
                         self.conversation_id = None
                         self._stop()
                         raise
                     except (EOFError, OSError) as error:
+                        observation.finish('failed')
                         self._stop()
                         if not self.conversation_id or reconnected or time.monotonic() >= turn_deadline:
                             self.conversation_id = None
@@ -256,13 +285,17 @@ class ArtDirectorSession:
                                 usage[key] += val
                     text = result.get('response') or ''
                     structured = model_api._extract_json(text) if schema is not None else None
-                    if schema is None or structured is not None:
+                    valid = schema is None or structured is not None
+                    observation.finish('ok' if valid else 'format_error',
+                                       {'text': text, 'structured': structured, 'usage': raw})
+                    if valid:
                         break
                     if corrected or time.monotonic() >= turn_deadline:
                         self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable('agy returned no JSON after one correction')
                     prompt = claude_vision._schema_prompt('Correct your previous answer. Return only the requested JSON.', schema)
+                    staged = []
                     corrected = True
                 details = {'conversation_id': self.conversation_id, 'seconds': round(time.monotonic() - started, 2),
                            'model': self.config['model'], 'usage': usage}

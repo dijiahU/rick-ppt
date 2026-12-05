@@ -286,7 +286,8 @@ class CollageTests(unittest.TestCase):
             raise LookupError('study failed')
         with patch.object(design_study.DesignStudy, 'handle', side_effect=study), self.assertRaisesRegex(LookupError, 'study failed'):
             options['on_tool_call']({'tool': design_study.TOOL, 'arguments': {}})
-        self.bridge.render_requests.assert_called_with(self.job, trajectory=None, tick=self.run.lease.check)
+        self.bridge.render_requests.assert_called_with(self.job, trajectory=None, tick=self.run.lease.check,
+                                                      prefer_powerpoint=sys.platform == 'darwin')
         self.run.lease.check.assert_called()
 
     def test_pump_lease_error_cancels_art_session_and_joins_before_raising(self):
