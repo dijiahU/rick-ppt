@@ -13,6 +13,7 @@ backend is the fallback.
 """
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -28,6 +29,7 @@ from durable import AppServer, task_configuration
 from model_backend import DEFAULT_TASK_MODEL
 from progress import read_scoped
 from trajectory import record
+from visual_collage import build_labeled_collages
 
 TOOL = 'pptx_design_critique'
 MAX_CALLS = 6
@@ -56,6 +58,7 @@ class DesignCritique:
         self.tick = tick; self.trajectory = trajectory; self.reporter = reporter
         self.folder = self.job / 'design-critique'
         self.lock = threading.Lock(); self.started = 0; self.ready = []
+        self.repair_bonus = 0
         self.art_session = art_session
         self.condition = threading.Condition(self.lock)
         self.pending = deque()
@@ -84,7 +87,44 @@ class DesignCritique:
                          and not self.submitted_pages.issuperset(cp['pages'])), None)
 
     def _call_limit(self, checkpoints):
-        return max(int(self.cfg.get('design_critique_max_calls', MAX_CALLS)), len(checkpoints))
+        with self.lock:
+            # A recovered task may already have receipts for an earlier repair's bonus call.
+            return max(int(self.cfg.get('design_critique_max_calls', MAX_CALLS)),
+                       len(checkpoints), self.previous) + self.repair_bonus
+
+    def grant_repair_call(self):
+        with self.lock:
+            self.repair_bonus += 1
+
+    def _prior_fix_now_summary(self, *, max_chars=1600) -> str:
+        fixes = []
+        for path in sorted(self.folder.glob('*.json'), key=lambda p: (p.stat().st_mtime_ns, p.name)):
+            receipt = _read_object(self.job, path.relative_to(self.job))
+            pages = ', '.join(map(str, receipt.get('pages') or []))
+            collecting = False
+            for line in str(receipt.get('critique') or '').splitlines():
+                line = line.replace('**', '').strip().lstrip('#').strip()
+                page = re.match(r'^[-*]?\s*PAGE\s+(\d+)\b', line, re.I)
+                listed_fix = collecting and re.match(r'^[-*]\s*PAGE\s+\d+[:：]\s*\S', line, re.I)
+                if page and not listed_fix:
+                    pages = page[1]
+                    collecting = False
+                elif re.match(r'^[-*]?\s*(?:AHEAD_TIP|VERDICT|DECK DIRECTION)\b', line, re.I):
+                    collecting = False
+                heading = re.match(r'^[-*]?\s*FIX_NOW\b\s*[:：-]?\s*(.*)', line, re.I)
+                if heading:
+                    collecting = True
+                    item = heading[1]
+                elif collecting and re.match(r'^(?:[-*]|\d+[.)、])\s*', line):
+                    item = line
+                else:
+                    if line:
+                        collecting = False
+                    continue
+                item = re.sub(r'^(?:[-*]|\d+[.)、])\s*', '', item).strip()
+                if item and not re.fullmatch(r'(?:none|无)[.。!]?', item, re.I):
+                    fixes.append(f'Page {pages}: {item}' if pages else item)
+        return '\n'.join(dict.fromkeys(fixes))[:max_chars]
 
     def specs(self):
         reviewer = ('the task’s art director in the ongoing session'
@@ -393,9 +433,23 @@ class DesignCritique:
             import claude_vision
             answer = None
             if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
-                prompt = design_prompts.build_persistent_critique_prompt(**common, upcoming_pages=self._upcoming_pages(pages))
+                session_images = copies
+                session_common = common
+                if len(images) >= 2:
+                    ref_copies, page_copies = copies[:len(references)], copies[len(references):]
+                    if len(ref_copies) >= 2:
+                        ref_copies = build_labeled_collages(
+                            [(f'REF {i}', path) for i, path in enumerate(ref_copies, 1)], work, prefix='critique-refs')
+                        session_common = {**common, 'references': 'First sheet, reference tiles in order: ' +
+                                          json.dumps([str(p.relative_to(self.job)) for p in references], ensure_ascii=False)}
+                    session_images = ref_copies + build_labeled_collages(
+                        [(f'PAGE {n}', p) for n, p in zip(pages, page_copies)], work, prefix='critique-pages',
+                        cols=3 if len(page_copies) > 4 else 2)
+                prompt = design_prompts.build_persistent_critique_prompt(
+                    **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
+                    unclosed_fixes=self._prior_fix_now_summary() if report else '')
                 try:
-                    answer = self.art_session.ask(prompt, copies, timeout=360, stage='critique')
+                    answer = self.art_session.ask(prompt, session_images, timeout=360, stage='critique')
                 except claude_vision.ClaudeUnavailable as error:
                     record(self.trajectory, 'emit', 'design_critique.session_fallback', {'id': ident, 'reason': str(error)})
             if answer is None:

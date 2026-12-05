@@ -7,6 +7,7 @@ study sheet (original with thirds grid and focal mark, three-value map, quiet-sp
 map, palette strip) so the reading is concrete and transferable to a slide.
 """
 import base64
+import hashlib
 import io
 import json
 import math
@@ -301,7 +302,9 @@ def build_contact_sheets(job, candidates, out_dir, *, per_sheet=9) -> tuple[list
         path = (job / item['file']).resolve(strict=True)
         if not path.is_relative_to(job) or not path.is_file():
             raise ValueError('Candidate file must be inside the task')
-        picture = _load(path)
+        # Bind the verdict to the exact pixels supplied, even if the author regenerates the file mid-call.
+        body = path.read_bytes()
+        picture = _load(io.BytesIO(body))
         rel = str(path.relative_to(job))
         tile = ImageOps.contain(picture, (412, 266), Image.Resampling.LANCZOS)
         if min(tile.size) == 0:
@@ -310,7 +313,7 @@ def build_contact_sheets(job, candidates, out_dir, *, per_sheet=9) -> tuple[list
         picture.thumbnail((64, 64), Image.Resampling.NEAREST, reducing_gap=None)
         common = sorted(picture.getcolors(4096), reverse=True)[:5]
         manifest.append({**{k: item[k] for k in ('label', 'role', 'target_pages') if k in item},
-                         'id': f'#{i:02d}', 'file': rel,
+                         'id': f'#{i:02d}', 'file': rel, 'sha256': hashlib.sha256(body).hexdigest(),
                          'sampled_hex': ['%02X%02X%02X' % rgb for _, rgb in common]})
         tiles.append(tile)
 
@@ -367,13 +370,14 @@ class DesignStudy:
             'and returns near, middle and far versions of YOUR page with the roles mapped. Every reference you '
             'apply on a new deck needs a migrate record; save_candidate refuses the deck otherwise. '
             'asset_check shows a picture at placement size and reports whether the detail it must demonstrate is '
-            'visible; realism=true asks a second model whether a generated picture reads as a photograph.'),
+            'visible. Curate already checks photographic realism. Use asset_check(realism=true) only for '
+            'uncurated or regenerated photos.'),
             'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
                 'file': {'type': 'string', 'description': 'Task-relative image path, e.g. references/pinterest/2.jpg'},
                 'compare': {'type': 'string', 'description': 'Optional task-relative render of your page to set beside it.'},
                 'curate': {
                     'type': 'object', 'additionalProperties': False, 'required': ['candidates'],
-                    'description': 'Review numbered contact sheets, select assets, derive a palette and record borrowing decisions.',
+                    'description': 'Select assets, review generated photos for realism, derive a palette and record borrowing decisions.',
                     'properties': {'goal': {'type': 'string'}, 'candidates': {
                         'type': 'array', 'minItems': 2, 'maxItems': 16, 'items': {
                             'type': 'object', 'additionalProperties': False, 'required': ['file'],
@@ -405,9 +409,26 @@ class DesignStudy:
                                                    'model lists the tells that make it read as AI-generated, and what to change.'},
                     },
                     'description': 'Before committing a key asset, see its actual crop at placement scale and inspect '
-                                   'the required detail. Use realism=true on every generated photographic picture '
-                                   'before placing it.'},
+                                   'the required detail. Curate already reviews generated photos for realism. '
+                                   'Use realism=true only for uncurated or regenerated photos.'},
             }}}]
+
+    def _curated_realism(self, rel, digest):
+        try:
+            curation = json.loads(read_scoped(self.job, 'design-study/curation.json', 2 * 1024 * 1024))
+        except (ValueError, OSError):
+            return None
+        if not isinstance(curation, dict) or not isinstance(curation.get('selected'), list):
+            return None
+        for row in reversed(curation['selected']):
+            if not isinstance(row, dict) or row.get('file') != rel or row.get('sha256') != digest:
+                continue
+            if row.get('realism_verdict') in ('convincing', 'some_tells', 'obviously_generated'):
+                return {'status': 'reviewed', 'verdict': row['realism_verdict'],
+                        'tells': row['realism_tells'] if isinstance(row.get('realism_tells'), list) else [],
+                        'fix': str(row.get('why') or '')[:500], 'by': str(curation.get('by') or 'curation'),
+                        'source': 'curation'}
+
     def _asset_check(self, args):
         path = (self.job / str(args.get('file') or '')).resolve()
         if not path.is_relative_to(self.job) or not path.is_file():
@@ -420,8 +441,15 @@ class DesignStudy:
                 or any(type(v) not in (int, float) or not 0 <= v < 1 for v in crop)
                 or crop[0] + crop[2] >= 1 or crop[1] + crop[3] >= 1):
             return self._reply(False, {'status': 'invalid', 'hint': 'Specify a visible detail, placement width and a nonempty crop.'})
+        rel = str(path.relative_to(self.job))
+        realism = None
         try:
-            image = _load(path)
+            if args.get('realism') is True:
+                body = path.read_bytes()
+                realism = self._curated_realism(rel, hashlib.sha256(body).hexdigest())
+                image = _load(io.BytesIO(body))
+            else:
+                image = _load(path)
             left, top, right, bottom = crop
             w, h = image.size
             picture = image.crop((round(left*w), round(top*h), round((1-right)*w), round((1-bottom)*h)))
@@ -432,9 +460,10 @@ class DesignStudy:
             return self._reply(False, {'status': 'unreadable', 'error': str(error)})
         buffer = io.BytesIO()
         preview.save(buffer, 'JPEG', quality=90)
-        realism = self._realism(picture, detail.strip()) if args.get('realism') is True else None
+        if args.get('realism') is True and realism is None:
+            realism = self._realism(picture, detail.strip())
         return self._reply(True, {**({'realism': realism} if realism else {}),
-                                  'file': str(path.relative_to(self.job)), 'detail': detail.strip(),
+                                  'file': rel, 'detail': detail.strip(),
                                   'crop': crop, 'source_pixels': list(picture.size),
                                   'preview_pixels': list(preview.size),
                                   'meaning': 'Point to the requested detail in this actual crop. If it is missing or '
@@ -453,8 +482,6 @@ class DesignStudy:
                      'rather than faces) or switch to an openly illustrative style.')
         import tempfile
         import claude_vision
-        if not claude_vision.available(self.cfg, 'critique'):
-            return {'status': 'self_check', 'checklist': checklist}
         schema = {'type': 'object', 'additionalProperties': False, 'required': ['verdict', 'tells', 'fix'],
                   'properties': {'verdict': {'type': 'string', 'enum': ['convincing', 'some_tells', 'obviously_generated']},
                                  'tells': {'type': 'array', 'maxItems': 8, 'items': {'type': 'string', 'maxLength': 160}},
@@ -468,7 +495,16 @@ class DesignStudy:
             with tempfile.TemporaryDirectory(prefix='pptx-realism-') as temp:
                 image = Path(temp) / 'candidate.jpg'
                 ImageOps.contain(picture.convert('RGB'), (1600, 1600)).save(image, 'JPEG', quality=90)
-                answer = claude_vision.ask(self.cfg, prompt, [image], schema, timeout=240, slot='critique')
+                answer = None
+                if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
+                    try:
+                        answer = self.art_session.ask(prompt, [image], schema=schema, stage='realism', timeout=180)
+                    except claude_vision.ClaudeUnavailable:
+                        pass
+                if answer is None:
+                    if not claude_vision.available(self.cfg, 'critique'):
+                        return {'status': 'self_check', 'checklist': checklist}
+                    answer = claude_vision.ask(self.cfg, prompt, [image], schema, timeout=180, slot='critique')
             return {'status': 'reviewed', **(answer.get('structured') or {}),
                     'by': str(answer.get('adapter') or 'claude') + ':' + answer['model']}
         except claude_vision.ClaudeUnavailable as error:
@@ -608,7 +644,7 @@ class DesignStudy:
                 if matches != [item['id']] or reported.is_absolute() or '..' in reported.parts:
                     continue
             seen.add(item['id'])
-            selected.append({**row, 'file': rel})
+            selected.append({**row, 'file': rel, 'sha256': item['sha256']})
         if not selected:
             raise ValueError('No selected item matched the candidate manifest')
         for row in result['rejected']:
@@ -628,6 +664,7 @@ class DesignStudy:
                          'migrations': migrations or [], 'by': by, 'source': 'curation'}))
             recorded.append(rel)
         value = {'selected': selected,
+                 'file_sha256': {row['file']: by_id[str(row['id'])]['sha256'] for row in selected},
                  'rejected': rejected, 'refined_palette': result['refined_palette'],
                  'recorded_migrations': recorded, 'by': by}
         if is_generic_navy_orange(value['refined_palette']):

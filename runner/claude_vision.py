@@ -109,10 +109,11 @@ def _ask_agy(value, prompt, images, schema, timeout):
                 shutil.copyfile(source, target)
                 listed.append(f'{source.name} -> {target}')
             if listed:
+                cue = 'Call read_file on ALL listed image files in ONE parallel turn (do not read them one by one).\n' if len(listed) >= 2 else ''
                 prompt = ('First use read_file to inspect every image listed below. Only read these images. '
                           'Do not run terminal commands, write or modify files, or access anything else inside '
                           'or outside this directory. Answer from the visible pixels and the instructions below.\n'
-                          + '\n'.join(listed) + '\n\n' + prompt)
+                          + cue + '\n'.join(listed) + '\n\n' + prompt)
             command = [value['executable'], '--input-format', 'stream-json', '--output-format', 'stream-json',
                        '--model', model, '--disable-slash-commands', '--sandbox',
                        '--settings', json.dumps(value['settings_override'], ensure_ascii=False),

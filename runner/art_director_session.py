@@ -21,6 +21,10 @@ from trajectory import record
 _ACTIVE_SESSIONS = weakref.WeakSet()
 
 
+class SessionCancelled(RuntimeError):
+    """Raised when the host cancels an in-flight art-director turn (e.g. lease lost)."""
+
+
 def _close_active_sessions():
     for session in list(_ACTIVE_SESSIONS):
         try:
@@ -67,6 +71,7 @@ class ArtDirectorSession:
         self.process = None
         self.conversation_id = None
         self.seq = 0
+        self._cancel = threading.Event()
         self._temp = tempfile.TemporaryDirectory(prefix='pptx-art-director-')
         self.staging_root = Path(self._temp.name).resolve()
         self._buffer = bytearray()
@@ -128,15 +133,23 @@ class ArtDirectorSession:
             proc.stdout.close()
             self.process = None
 
+    def cancel(self):
+        self._cancel.set()
+
     def _exchange(self, prompt, deadline):
         proc = self.process
         data = memoryview((json.dumps({'event': 'user', 'message': {'content': prompt}},
                                       ensure_ascii=False) + '\n').encode())
         with selectors.DefaultSelector() as selector:
             def wait_io():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise TimeoutError('agy turn timed out')
+                while True:
+                    if self._cancel.is_set():
+                        raise SessionCancelled('agy turn cancelled')
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('agy turn timed out')
+                    if selector.select(min(remaining, 0.25)):
+                        return
 
             selector.register(proc.stdin, selectors.EVENT_WRITE)
             while data:
@@ -173,6 +186,8 @@ class ArtDirectorSession:
 
     def ask(self, prompt, images=(), *, schema=None, timeout=360, stage='turn'):
         with self.lock:
+            if self._cancel.is_set():
+                raise SessionCancelled('agy turn cancelled')
             if self.closed or not self.config:
                 raise claude_vision.ClaudeUnavailable('Art director session unavailable')
             started = time.monotonic()
@@ -191,9 +206,10 @@ class ArtDirectorSession:
                 except OSError as error:
                     raise claude_vision.ClaudeUnavailable(f'Could not stage art director images: {error}') from error
                 if listed:
+                    cue = 'Call read_file on ALL listed image files in ONE parallel turn (do not read them one by one).\n' if len(listed) >= 2 else ''
                     prompt = ('First use read_file to inspect every image listed below. Only read these images. '
                               'Do not run terminal commands, write or modify files, or access anything else.\n'
-                              + '\n'.join(listed) + '\n\n' + prompt)
+                              + cue + '\n'.join(listed) + '\n\n' + prompt)
                 if schema is not None:
                     prompt = claude_vision._schema_prompt(prompt, schema)
                 reconnected = corrected = False
@@ -201,6 +217,9 @@ class ArtDirectorSession:
                                 'output_tokens': 'output_tokens', 'reasoning_output_tokens': 'thinking_tokens'}
                 usage = dict.fromkeys(usage_fields, 0)
                 while True:
+                    if self._cancel.is_set():
+                        self._stop()
+                        raise SessionCancelled('agy turn cancelled')
                     if time.monotonic() >= turn_deadline:
                         self._stop()
                         raise claude_vision.ClaudeUnavailable('agy turn timed out')
@@ -208,6 +227,9 @@ class ArtDirectorSession:
                         if self.process is None:
                             self._start(timeout)
                         result = self._exchange(prompt, turn_deadline)
+                    except SessionCancelled:
+                        self._stop()
+                        raise
                     except TimeoutError as error:
                         self._stop()
                         raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error

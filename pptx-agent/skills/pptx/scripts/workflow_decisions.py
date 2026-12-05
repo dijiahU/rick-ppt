@@ -162,7 +162,7 @@ def _references(plan, expected, root, catalog):
             _text(entry['principle'],'reference.principle',1600)
         if apps and not entry.get('principle'):
             raise ValueError('An applied reference must carry the advisor principle verbatim '
-                             '(pptx_study_reference migrate) and the distance used: near, middle or far')
+                             '(pptx_study_reference curate or migrate) and the distance used: near, middle or far')
         if apps and entry.get('distance') is None:
             raise ValueError('Say which migration you used: distance near, middle or far')
         if apps:

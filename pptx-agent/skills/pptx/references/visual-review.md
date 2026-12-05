@@ -107,7 +107,9 @@ native behavior. Do not request a redesign.
 8. **References.** If design-references.json is supplied, open each reference image and compare it with
    the page it is applied to. Judge the borrowing, not the palette:
    - **transferred** — the reference's distinctive decision is recognisable on the page in a form this
-     content needed; the page does not look like the source.
+     content needed; the page does not look like the source. If a poster's local geometric motif (such as
+     rising stepped bars) would contradict the slide's quantitative data, borrowing its grid, alignment,
+     and whitespace structure while deliberately omitting the conflicting motif still counts as `transferred`.
    - **copied** — the page reproduces the source's arrangement, subject or palette where the content did
      not call for it.
    - **generic** — what the page took would fit any page ("text beside a picture", "a large number with

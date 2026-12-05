@@ -197,6 +197,40 @@ def test_malformed_or_implicit_director_ground_grants_no_exemption(tmp_path):
     assert tool.director_warm_ground(tmp_path) == set()
 
 
+def test_curated_background_requires_explicit_warm_ground_permission(tmp_path):
+    folder = tmp_path / 'design-study'
+    folder.mkdir()
+    path = folder / 'curation.json'
+    path.write_text(json.dumps({'refined_palette': {'background': 'fbeace'}}))
+    for allow in (False, 'true', True):
+        (tmp_path / 'design-brief.json').write_text(json.dumps({
+            'visual_direction': {'allow_warm_ground': allow, 'palette_hex': {'background': 'fffaaa'}}}))
+        assert tool.director_warm_ground(tmp_path) == ({'FFFAAA', 'FBEACE'} if allow is True else set())
+    for body in ('invalid', '[]', '{"refined_palette":null}', '{"refined_palette":{"background":"#FFEEDD"}}'):
+        path.write_text(body)
+        assert tool.director_warm_ground(tmp_path) == {'FFFAAA'}
+
+
+def test_applied_url_matches_local_evidence_before_source_and_id(tmp_path):
+    ref = {'id': 'R1', 'source': 'https://museum.example/art', 'evidence': './references/art.jpg',
+           'applications': [{'pages': ['intro']}], 'principle': 'Scale governs reading.'}
+    plan = {'references': [ref]}
+    folder = tmp_path / 'design-study'
+    folder.mkdir()
+    reviewed = {'status': 'reviewed', 'principle': ref['principle']}
+    for matching in ('R1', ref['source'], 'references/art.jpg'):
+        receipts = {matching: reviewed}
+        if matching != 'R1':
+            receipts['R1'] = {'status': 'partial'}
+        if matching == 'references/art.jpg':
+            receipts[ref['source']] = {'status': 'partial'}
+        (folder / 'migrate.json').write_text(json.dumps(receipts))
+        assert tool.unreviewed_references(plan, tmp_path) == ([], [])
+        assert tool.paraphrased_principles(plan, tmp_path) == []
+    ref['principle'] = 'A different decision.'
+    assert tool.paraphrased_principles(plan, tmp_path) == ['references/art.jpg (recorded principle is a paraphrase)']
+
+
 @pytest.mark.parametrize('label', ['来源', '出处', 'Source', 'Sources', 'Credit', 'Photo', '图片来源',
                                '设计参考', 'Design reference', '阅读顺序', 'Reading order', '点击',
                                'Click', '备注', 'Note:', 'TODO'])
@@ -453,6 +487,17 @@ def test_applied_references_need_an_advisor_record(tmp_path):
     missing, fallback = tool.unreviewed_references(plan, tmp_path)
     assert missing == [] and fallback == ['references/b.jpg']
     assert tool.unreviewed_references({'references': []}, tmp_path) == ([], [])
+    # Hidden dotfiles must never collapse onto non-dot filenames via lstrip.
+    dot_ref = {'references': [{'source': 'references/.a.jpg', 'kind': 'design_work', 'applications': [{'pages': ['x']}]}]}
+    assert tool.unreviewed_references(dot_ref, tmp_path) == (['references/.a.jpg'], [])
+    # Distinct local source cannot pass using another local evidence file's receipt.
+    spoof = {'references': [{'source': 'references/unreviewed.jpg', 'evidence': 'references/a.jpg',
+                             'kind': 'design_work', 'applications': [{'pages': ['x']}]}]}
+    assert tool.unreviewed_references(spoof, tmp_path) == (['references/unreviewed.jpg'], [])
+    # HTTPS source validly matches its inspected local evidence image.
+    web_ref = {'references': [{'source': 'https://museum.example/work', 'evidence': 'references/a.jpg',
+                               'kind': 'design_work', 'applications': [{'pages': ['x']}]}]}
+    assert tool.unreviewed_references(web_ref, tmp_path) == ([], [])
 
 
 def test_minimal_notes_does_not_misclassify_keep_script_off_slide():

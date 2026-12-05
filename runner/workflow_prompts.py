@@ -56,10 +56,12 @@ def _director_instruction(job):
             'verify the facts. When critique_checkpoints are present, they replace the default schedule. Follow '
             'each group’s pages and mode: submit async groups to Neon via pptx_design_critique with wait=false, '
             'continue the next page immediately and apply feedback as it arrives. Submit the final group with '
-            'wait=true before saving. Treat palette_hex as provisional: '
-            'finalize deck-style.json from the actual hero images and outside references. For brains, organs, '
-            'people, animals and plants, use authoritative high-resolution images with native leader lines or '
-            'pptx_generate_image. Never hand-draw organic subjects with raw OOXML Bezier paths.\n'
+            'wait=true before saving (and close any remaining FIX_NOW items from earlier checkpoints). Treat '
+            'palette_hex as provisional: finalize deck-style.json from the actual hero images and outside '
+            'references. For brains, organs, people, animals and plants, use authoritative high-resolution images '
+            'with native leader lines or pptx_generate_image. Never hand-draw organic subjects with raw OOXML Bezier '
+            'paths. Never let a borrowed visual motif invert actual quantitative data, and keep diagram leader lines '
+            'clean (no crossing unrelated regions, unified dot style, clean 0-click state).\n'
             + CURATION_INSTRUCTION + DETAIL_INSTRUCTION + '\n' + brief + '\n')
 
 
@@ -71,7 +73,7 @@ def research_prompt(cfg, job, base, *, free_design):
     if cfg.get('_model_profile') and not planning_context:
         research+=' After writing outline.json, initialize the decision record with scripts/workflow_decisions.py --template --outline outline.json. Fill the exact scaffold fields with listed IDs; do not substitute aliases such as primary_form or audience_strategy. Finish only after the planning CLI returns ok=true.'
     if planning_context:
-        research+=' PLANNING SUBMISSION: one planning_commit call with a JSON holding outline, decisions and source_notes (or source_notes_file when the manifest advertises it); it validates and writes all three. Then publish the outline. Fix only reported validation errors.'
+        research+=' PLANNING SUBMISSION: before planning_commit, run a quick title-to-evidence alignment check (any title claiming a trend like "越来越/rising/declining" needs multi-year evidence or narrowed phrasing; every mechanism diagram must match its real physiological direction; key study constraints like wakeup timing or dosage must travel with the claim). Then make one planning_commit call with a JSON holding outline, decisions and source_notes (or source_notes_file when the manifest advertises it); it validates and writes all three. Then publish the outline. Fix only reported validation errors.'
     if free_design:
         research += _director_instruction(job)
     return role_instruction(cfg,'research')+research+planning_context

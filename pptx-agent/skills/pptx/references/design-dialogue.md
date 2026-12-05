@@ -56,6 +56,19 @@ editorial form (or `无：` + reason), `visual_idea` with the actual spatial/vis
 optional `detail_watch` with the ONE micro-detail (type scale contrast, pole/baseline lock,
 gradient legibility, focal bracket, tabular alignment) you will verify on the render.
 
+**Three non-negotiable craft & fidelity red lines:**
+1. *Data-fidelity overrides visual metaphor*: Never let a borrowed geometric motif (stepped
+   heights, progressive band thicknesses, decorative scales) contradict or invert the actual
+   quantitative values on the slide (e.g., never draw a 5-hour short-sleep block taller than
+   a recovery block just to imitate a poster's rising steps).
+2. *Diagram leader-line & 0-click discipline*: Route anatomical or technical leader lines
+   along short, clear paths that NEVER cross unrelated organs, regions, or text; keep marker
+   dot styling identical across all callouts on one figure; and keep 0-click initial states
+   clean (no orphaned target dots or divider rules visible before their click group enters).
+3. *Close earlier async `FIX_NOW` before export*: On the final synchronous checkpoint (and
+   before `candidate_save`), verify that every concrete `FIX_NOW` item returned by earlier
+   async checkpoints was actually applied and verified on the render.
+
 ## The loop
 
 1. **Intent.** Say what this page must make the audience understand, and how it should

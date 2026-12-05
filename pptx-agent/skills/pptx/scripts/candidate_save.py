@@ -183,9 +183,15 @@ def director_warm_ground(root):
     direction = brief.get('visual_direction') if isinstance(brief, dict) else None
     if not isinstance(direction, dict) or direction.get('allow_warm_ground') is not True:
         return set()
-    palette = direction.get('palette_hex')
-    colour = palette.get('background') if isinstance(palette, dict) else None
-    return {colour.upper()} if isinstance(colour, str) and re.fullmatch('[a-fA-F0-9]{6}', colour) else set()
+    palettes = [direction.get('palette_hex')]
+    try:
+        curation = json.loads(read(root, 'design-study/curation.json'))
+    except (OSError, ValueError):
+        curation = None
+    if isinstance(curation, dict):
+        palettes.append(curation.get('refined_palette'))
+    return {p['background'].upper() for p in palettes if isinstance(p, dict)
+            and isinstance(p.get('background'), str) and re.fullmatch('[a-fA-F0-9]{6}', p['background'])}
 
 
 def template_grounds(root):
@@ -454,6 +460,32 @@ def outside_reference_missing(plan):
 RECEIPTS = 'design-study/migrate.json'
 
 
+def _reference_key(value):
+    import posixpath
+    raw = str(value or '').replace('\\', '/')
+    if '://' in raw:
+        return raw.strip()
+    norm = posixpath.normpath(raw)
+    while norm.startswith('./'):
+        norm = norm[2:]
+    return norm
+
+
+def _receipt_key(ref, seen):
+    source = ref.get('source') if isinstance(ref.get('source'), str) and ref['source'].strip() else ''
+    evidence = ref.get('evidence') if isinstance(ref.get('evidence'), str) and ref['evidence'].strip() else ''
+    ident = ref.get('id') if isinstance(ref.get('id'), str) and ref['id'].strip() else ''
+    if source:
+        if '://' in source:
+            keys = [_reference_key(v) for v in (evidence, source, ident) if v]
+            return next((k for k in keys if k in seen), keys[0] if keys else '')
+        return _reference_key(source)
+    for value in (evidence, ident):
+        if value:
+            return _reference_key(value)
+    return ''
+
+
 def unreviewed_references(plan, root):
     """Applied references with no advisor record (2026-11-29: migrate existed and was never called;
     every recorded decision was a relation that would fit any page).
@@ -468,12 +500,10 @@ def unreviewed_references(plan, root):
         rows = json.loads(read(root, RECEIPTS, 400000)) if path.exists() else {}
     except (OSError, ValueError):
         rows = {}
-    def key(value):
-        return os.path.normpath(str(value or '').replace('\\', '/')).lstrip('./')
-    seen = {key(k): v for k, v in rows.items() if isinstance(v, dict)}
+    seen = {_reference_key(k): v for k, v in rows.items() if isinstance(v, dict)}
     missing, fallback = [], []
     for ref in refs:
-        source = key(ref.get('source') or ref.get('evidence') or ref.get('id'))
+        source = _receipt_key(ref, seen)
         row = seen.get(source)
         if row is None:
             missing.append(source)
@@ -501,12 +531,10 @@ def paraphrased_principles(plan, root):
         rows = json.loads(read(root, RECEIPTS, 400000))
     except (OSError, ValueError):
         return []
-    def key(value):
-        return os.path.normpath(str(value or '').replace('\\', '/')).lstrip('./')
-    seen = {key(k): v for k, v in rows.items() if isinstance(v, dict)}
+    seen = {_reference_key(k): v for k, v in rows.items() if isinstance(v, dict)}
     problems = []
     for ref in refs:
-        source = key(ref.get('source') or ref.get('evidence') or ref.get('id'))
+        source = _receipt_key(ref, seen)
         row = seen.get(source) or {}
         truth = _flat(row.get('principle'))
         said = _flat(ref.get('principle'))

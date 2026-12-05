@@ -109,6 +109,8 @@ def format_director_brief_for_prompt(job, *, max_chars=8000):
             for page in value:
                 if isinstance(page, dict):
                     parts = [str(page[k]) for k in ('role', 'weight', 'structural_device', 'intent', 'visual_idea') if page.get(k)]
+                    if page.get('image_prompt_seed'):
+                        parts.append('ShotSeed: ' + str(page['image_prompt_seed']))
                     if page.get('research_needs'):
                         parts.append('Research: ' + str(page['research_needs']))
                     lines.append(f"  {page.get('page', '?')}. " + ' | '.join(parts))

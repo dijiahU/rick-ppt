@@ -1,4 +1,4 @@
-import base64, io, json, sys, tempfile, unittest
+import base64, hashlib, io, json, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from PIL import Image, ImageDraw
@@ -105,6 +105,79 @@ class DesignStudyTest(unittest.TestCase):
                 reply = self.tool.handle({'arguments': {'curate': {'candidates': [items[0], {'file': bad}]}}})
                 self.assertFalse(reply['success'])
                 ask.assert_not_called()
+
+    def test_realism_cache_is_bound_to_the_image_shown_to_curation(self):
+        candidates = self.candidates(2)
+        first, second = [c['file'] for c in candidates]
+        digests = {name: hashlib.sha256((self.job / name).read_bytes()).hexdigest() for name in (first, second)}
+        selected = [{'id': f'#{i:02d}', 'file': name, 'realism_verdict': 'some_tells',
+                     'realism_tells': ['waxy skin'], 'why': 'Use available light.'}
+                    for i, name in enumerate((first, second), 1)]
+        def curate(*args, **kwargs):
+            # Regenerate the other candidate while the advisor still sees the original contact sheet.
+            Image.new('RGB', (10, 10), 'white').save(self.job / second)
+            return {'model': 'advisor', 'structured': {'selected': selected, 'rejected': [], 'refined_palette': {}}}
+        session = mock.Mock()
+        session.ask.side_effect = curate
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        reply = tool._curate({'candidates': candidates})
+        self.assertTrue(reply['success'])
+        saved = json.loads(reply['contentItems'][0]['text'])
+        self.assertEqual(saved, json.loads((self.job / 'design-study/curation.json').read_text()))
+        self.assertEqual(saved['file_sha256'], digests)
+        self.assertEqual(saved['selected'], [{**row, 'sha256': digests[row['file']]} for row in selected])
+        session.ask.reset_mock()
+        with mock.patch.object(claude_vision, 'ask') as stateless, \
+                mock.patch.object(tool, '_realism', return_value={'status': 'self_check'}) as realism:
+            for name in (first, second):
+                reply = tool._asset_check({'file': name, 'detail': 'skin texture', 'realism': True})
+                verdict = json.loads(reply['contentItems'][0]['text'])['realism']
+                if name == first:
+                    self.assertEqual(verdict, {'status': 'reviewed', 'verdict': 'some_tells', 'tells': ['waxy skin'],
+                                               'fix': 'Use available light.', 'by': 'claude:advisor', 'source': 'curation'})
+                    realism.assert_not_called()
+                else:
+                    realism.assert_called_once()
+                    self.assertEqual(verdict, {'status': 'self_check'})
+            session.ask.assert_not_called()
+            stateless.assert_not_called()
+
+    def test_duplicate_path_in_curation_binds_hash_per_selected_row(self):
+        name = 'dup.png'
+        Image.new('RGB', (16, 16), (10, 20, 30)).save(self.job / name)
+        h1 = hashlib.sha256((self.job / name).read_bytes()).hexdigest()
+        Image.new('RGB', (16, 16), (200, 210, 220)).save(self.job / name)
+        h2 = hashlib.sha256((self.job / name).read_bytes()).hexdigest()
+        (self.job / 'design-study').mkdir(exist_ok=True)
+        (self.job / 'design-study/curation.json').write_text(json.dumps({
+            'by': 'agy_cli:fake',
+            'file_sha256': {name: h2},
+            'selected': [
+                {'id': '#01', 'file': name, 'sha256': h1, 'realism_verdict': 'convincing', 'realism_tells': [], 'why': 'old'},
+                {'id': '#02', 'file': name, 'sha256': h2, 'realism_verdict': 'obviously_generated', 'realism_tells': ['plastic'], 'why': 'new'},
+            ],
+        }))
+        verdict = self.tool._curated_realism(name, h2)
+        self.assertEqual(verdict['verdict'], 'obviously_generated')
+        self.assertEqual(verdict['tells'], ['plastic'])
+
+    def test_realism_prefers_persistent_session_then_falls_back(self):
+        session = mock.Mock()
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        answer = {'model': 'reviewer', 'structured': {'verdict': 'convincing', 'tells': [], 'fix': ''}}
+        session.ask.side_effect = [answer, claude_vision.ClaudeUnavailable('disconnected')]
+        with mock.patch.object(claude_vision, 'available', return_value=True), \
+                mock.patch.object(claude_vision, 'ask', return_value=answer) as once:
+            picture = Image.new('RGB', (8, 8))
+            self.assertEqual(tool._realism(picture, 'face')['verdict'], 'convincing')
+            once.assert_not_called()
+            self.assertEqual(tool._realism(picture, 'face')['verdict'], 'convincing')
+            session.can_serve.assert_called_with(tool.cfg, 'critique')
+            self.assertEqual(session.ask.call_args.kwargs['stage'], 'realism')
+            self.assertEqual(session.ask.call_args.kwargs['timeout'], 180)
+            self.assertEqual(once.call_args.args[1:3], session.ask.call_args.args)
+            self.assertEqual(once.call_args.args[3], session.ask.call_args.kwargs['schema'])
+            self.assertEqual(once.call_args.kwargs, {'slot': 'critique', 'timeout': 180})
 
     def test_curation_session_failure_rebuilds_stateless_context(self):
         items = self.candidates(2)

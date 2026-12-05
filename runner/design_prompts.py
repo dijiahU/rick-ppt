@@ -131,6 +131,7 @@ DIRECTOR_SCHEMA = {
                     'weight': {'type': 'string', 'enum': ['peak', 'working', 'rest']},
                     'intent': {'type': 'string', 'maxLength': 320},
                     'visual_idea': {'type': 'string', 'maxLength': 420},
+                    'image_prompt_seed': {'type': 'string', 'maxLength': 320},
                     'structural_device': {'type': 'string', 'maxLength': 240},
                     'research_needs': {'type': 'string', 'maxLength': 320},
                 },
@@ -228,19 +229,22 @@ Design standards to enforce:
    - {page_rule}
    - Plan genuine rhythm across `weight` (`peak` / `working` / `rest`): covers, core evidence/reveal pages, and closings carry peak weight; data/process pages work clearly; at least one deliberate rest/pause page lets a long deck breathe.
    - **Never repeat the same `structural_device` on consecutive pages.** Vary across full-bleed photographic/editorial bleed with linear gradient veil, centred hero object with leader annotations, asymmetric split with hairline ledger, world-anchored physical artifact (receipt, boarding pass, lab grid, proof sheet—only when tone fits!), chronological/causal ribbon, cropped documentary evidence with callouts, bold typographic statement with oversized metric, two-state visual contrast, etc.
-   - **Medium discipline**: Every `visual_idea` must specify the right medium. Organic/anatomical/biological/figurative subjects (brains, organs, faces, animals, scenes) MUST use real high-resolution photographs, authentic scientific/museum figures with editable native leader lines, or generated illustrations — **NEVER hand-drawn raw vector Bezier sketches**. Native OOXML vector drawing is strictly for geometric charts, clean schematics, timelines, axes, architectural lines, and crisp stylized flat artifacts.
+   - **Medium discipline & English shot prompts (`image_prompt_seed`)**: Every `visual_idea` must specify the right medium. Organic/anatomical/biological/figurative subjects (brains, organs, faces, animals, scenes) MUST use real high-resolution photographs, authentic scientific/museum figures with editable native leader lines, or generated illustrations — **NEVER hand-drawn raw vector Bezier sketches**. Native OOXML vector drawing is strictly for geometric charts, clean schematics, timelines, axes, architectural lines, and crisp stylized flat artifacts. For key pages that need generated photography or custom illustration (cover, closing, atmospheric/still-life scenes), also populate optional `image_prompt_seed` with 1–2 crisp English photography/illustration prompt sentences specifying framing, light direction, physical materials, negative-space side for text, and shared recurring scene/fabric anchors across paired pages (e.g., same walnut headboard + wrinkled linen from night cover to morning close).
    - `research_needs` tells the engineer concretely what verified numbers, real examples, documentary photos, or authentic domain imagery to gather for that page (never invent unverified facts here — flag what needs verification).
 4. **World-knowledge outside reference search directions (`outside_reference_directions`)**:
    - Use your deep knowledge of photography, painting, cinema, print magazines, exhibition posters, scientific illustration, and editorial design to propose 2–4 **concrete** reference search directions outside PowerPoint templates.
+   - **Semantic shape fit**: Match each reference's geometric logic to the target page's data shape (e.g. progressive stepped motifs ONLY for monotonically rising/cumulative progressions, never for up-and-down experimental comparisons; photographic framing for covers/scenes; crisp editorial grids for ledgers/indexes).
    - Each direction should name the **specific genre/artist/publication/film/visual tradition**, **exact English (and optional Chinese) search queries** the engineer should run to pull 4–6 candidate thumbnails, and **which target pages** it will inform during contact-sheet curation.
-5. **Schedule dynamic mid-production critique checkpoints (`critique_checkpoints`)**:
-   - Plan 2–6 checkpoints tailored to this deck's page count and topic chapters so the critic checks completed thematic pairs/groups **as the deck is being built** rather than waiting until the end!
-   - Group consecutive pages that share a topic or transition (typically 2–3 pages per checkpoint; e.g. for a 10-page deck: `[1, 2]` after page 2, `[3, 4]` after page 4, `[5, 6]` after page 6, `[7, 8]` after page 8, `[9, 10]` after page 10; for a 5–6 page deck: `[1, 2]` after page 2, `[3, 4]` after page 4, `[5, 6]` after page 6).
-   - **Set `mode: "async"` on all intermediate checkpoints** so the engineer submits the finished 2-page group to the critic in the background and immediately keeps building the next page in parallel (zero idle waiting; feedback arrives asynchronously into the next turn!).
-   - **Set `mode: "sync"` on the final checkpoint** (after the last page) so all remaining pages and pending critiques resolve before `candidate_save`.
-   - Every entry must have `after_page` ascending, all `pages` values `<= after_page`, and a concrete `focus` naming the exact risks to verify for that group (e.g., cover-to-body light unity, borrowing principle transfer, diagram legibility, footer contrast on full-bleed photography).
+5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
+   - Minimize Neon↔GPT round-trip overhead while still gating quality before defects propagate:
+     - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after the last page).
+     - For `7–12` pages: **3 checkpoints** (`[1, 2]` `async` after cover+first body page, `[3..mid]` `async` at midpoint, `[mid+1..N]` `sync` after the last page; each group `<= 6` pages).
+     - For `13+` pages: **3–4 checkpoints** (4–5 pages per group, `<= 6` pages per group).
+   - **Set `mode: "async"` on all intermediate checkpoints** so the engineer submits the finished group to the critic in the background and immediately keeps building the next page in parallel (zero idle waiting; feedback arrives asynchronously into the next turn!).
+   - **Set `mode: "sync"` on the final checkpoint** (after the last page) so all remaining pages and earlier async critiques resolve before `candidate_save`.
+   - Every entry must have `after_page` ascending, all `pages` values `<= after_page`, and a concrete `focus` naming the exact risks to verify for that group (e.g., cover-to-body light unity, borrowing principle transfer, data-vs-geometry honesty, diagram leader-line clarity, footer contrast on full-bleed photography).
 
-Return ONLY the JSON object matching the provided schema.'''
+Keep every JSON field concise and concrete (1–2 crisp sentences per field; zero essay padding). Return ONLY the JSON object matching the provided schema.'''
 
 
 CURATION_SCHEMA = {
@@ -267,6 +271,15 @@ CURATION_SCHEMA = {
                         'items': {'type': 'integer', 'minimum': 1},
                     },
                     'why': {'type': 'string', 'maxLength': 280},
+                    'realism_verdict': {
+                        'type': 'string',
+                        'enum': ['convincing', 'some_tells', 'obviously_generated', 'not_applicable'],
+                    },
+                    'realism_tells': {
+                        'type': 'array',
+                        'maxItems': 5,
+                        'items': {'type': 'string', 'maxLength': 140},
+                    },
                     'decision': {'type': 'string', 'maxLength': 300},
                     'principle': {'type': 'string', 'maxLength': 300},
                     'migrations': {
@@ -350,21 +363,30 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         + '\nCandidate manifest (exact id -> task-relative file):\n'
         + '\n'.join(cand_lines)
         + context_note
-        + '\n\nInspect EVERY numbered tile on the attached contact sheet(s) carefully and do three things in ONE pass:\n'
+        + '\n\nInspect EVERY numbered tile on the attached contact sheet(s) carefully and do four things in ONE pass:\n'
         '1. **Curate ruthlessly (`selected` vs `rejected`)**: Pick only the strongest 2–6 candidates that genuinely '
         'elevate this deck (high photographic lighting/composition, real editorial/poster craft, or crisp scientific '
         'clarity). Reject generic stock photos, watermarked/cluttered templates, AI-plastic visuals, or off-tone pieces '
         'with one concrete reason per rejected id.\n'
         '2. **Translate design references immediately**: For EVERY selected item with `role: "reference_design"`, write '
         'its exact non-obvious `decision`, subject-free structural `principle`, and ALL THREE concrete `migrations` '
-        '(`near`, `middle`, `far` with `roles`, `page`, and `risk`) tailored to `target_pages`. For `hero_photo` or '
+        '(`near`, `middle`, `far` with `roles`, `page`, and `risk`) tailored to `target_pages`. Data-fidelity & shape-fit '
+        'red line: check that the reference geometry fits the target page\'s data shape; never let a borrowed motif '
+        '(stepped heights, progressive bands, scale ratios) invert or contradict real quantitative values—explicitly drop '
+        'any conflicting local graphic while keeping the reference\'s grid/alignment/whitespace logic. For `hero_photo` or '
         '`visual_evidence` items, state the exact framing/crop/gradient-veil treatment in `decision` and `principle` '
         '(you may leave `migrations` as `[]`).\n'
-        '3. **Derive `refined_palette` from the REAL selected visuals**: Pull harmonious, non-cliché 6-digit hex codes '
+        '3. **Check photographic realism in this same pass**: For every selected `hero_photo` or `visual_evidence` '
+        'candidate meant to read as a photograph (especially generated images), set `realism_verdict` (`convincing`, '
+        '`some_tells`, or `obviously_generated`) and list concrete visible tells in `realism_tells` (empty list if '
+        'convincing). Use `realism_verdict: "not_applicable"` and `realism_tells: []` for posters, templates, or '
+        'scientific schematics.\n'
+        '4. **Derive `refined_palette` from the REAL selected visuals**: Pull harmonious, non-cliché 6-digit hex codes '
         '(`background`, `text`, `muted`, `primary`, `accent`) grounded in the actual lighting and materials of the '
         'chosen hero photographs/references so cover and body pages inhabit ONE authentic visual world (still NEVER '
         'generic navy+orange on cool grey!).\n'
-        'Use the exact `id` and `file` strings from the candidate manifest above. Return ONLY the JSON object.'
+        'Keep every text field tight and actionable (1–2 crisp sentences). Use the exact `id` and `file` strings from '
+        'the candidate manifest above. Return ONLY the JSON object.'
     )
 
 
@@ -377,6 +399,8 @@ def build_persistent_critique_prompt(
     style='',
     references='',
     upcoming_pages='',
+    unclosed_fixes='',
+    collage_mode=False,
     language='the deck language',
     fonts='',
 ):
@@ -389,6 +413,11 @@ def build_persistent_critique_prompt(
         f'MID-BUILD CHECKPOINT ({pages}) — Continuing our active Art Director session for this deck.',
         f'Write in {language}. Judge ONLY the newly attached render pixels below (any plan/style text is intent, not proof).',
     ]
+    if collage_mode:
+        sections.append(
+            'IMAGE LAYOUT: Multiple slides are packed into high-resolution labeled collage tile(s) (`PAGE N`). '
+            'Call read_file on all listed image file(s) in ONE parallel turn and inspect every `PAGE N` tile carefully.'
+        )
     if references:
         sections.append(references.strip())
     if checkpoint_focus:
@@ -399,20 +428,31 @@ def build_persistent_critique_prompt(
         sections.append(style.strip())
     if plans:
         sections.append(plans.strip())
+    if unclosed_fixes:
+        sections.append(
+            'EARLIER CHECKPOINT FIX_NOW ITEMS TO VERIFY CLOSED (check if any remain unfixed on visible pages or '
+            'need closure before export):\n' + unclosed_fixes.strip()
+        )
     if upcoming_pages:
         sections.append(f'UPCOMING PAGES THE AUTHOR IS ABOUT TO BUILD NEXT:\n{upcoming_pages.strip()}')
     sections.append(
         'Check EVERY page ruthlessly against our editorial standard (never stop at "clean enough" V1 if craft details '
         'still read flat or template-like; check medium integrity—flag any hand-drawn raw Bezier organic subjects; '
         'check footer/caption legibility over photography; verify borrowing principles actually transferred structurally).\n'
+        'Also enforce two high-impact red lines:\n'
+        '- **Data-fidelity overrides visual metaphor**: Flag immediately if any bar/band height, thickness, or scale '
+        'contradicts the underlying quantitative data (e.g. a 5h short-sleep block drawn taller than a recovery block '
+        'just to imitate a poster\'s rising steps).\n'
+        '- **Diagram leader-line & 0-click discipline**: Flag leader lines that cross unrelated organs/text, '
+        'inconsistent marker dot styles within one diagram, or orphaned dots/lines left visible before their step enters.\n'
         'If saved page plans above include `average`, `form`, `visual_idea`, or `detail_watch`, explicitly verify '
         'whether the rendered pixels actually beat `average`, realized `form`/`visual_idea`, and nailed `detail_watch`.\n\n'
-        'Reply concisely in this exact structure (skip praise; keep total reply crisp and directly actionable):\n'
+        'Reply concisely in this exact structure (skip praise; 1 tight sentence per bullet; target <= 500 words total):\n'
         'VERDICT: pass | revise\n'
         'DECK DIRECTION: 1–2 sentences on light/palette/rhythm continuity from earlier pages.\n'
         'For each rendered page:\n'
-        '- PAGE <N> (<score>/10): GLANCE (what lands in 3s & eye path) | PROMISE_CHECK (did pixels beat `average` and nail `visual_idea`/`detail_watch`?) | KEEP (1 thing to preserve).\n'
-        '- FIX_NOW (0–5 numbered executable changes naming exact object/region, exact edit, and visible result; write "None" if already high-craft).\n'
+        '- PAGE <N> (<score>/10): GLANCE (3s takeaway & eye path) | PROMISE_CHECK (beat `average` + nailed `visual_idea`/`detail_watch`?) | KEEP (1 thing to preserve).\n'
+        '- FIX_NOW (0–4 numbered executable changes naming exact object/region, exact edit, and visible result; write "None" if already high-craft).\n'
         'AHEAD_TIP: 1–2 concrete proactive art-direction ideas for the UPCOMING pages listed above (how to break rhythm '
         'from the pages just reviewed, a sharper composition/full-bleed gradient/world-anchor idea, or a pitfall to avoid before drawing).'
     )
@@ -476,7 +516,10 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
         'this deck\'s visual language.\n'
         'For each migration, specify exact `roles` (who plays each part from the reference), concrete `page` '
         'execution (exact region, scale/proportion, colour token or treatment, crop/bleed, type placement), and the '
-        'real readability `risk` to watch out for. Be concrete to THIS content; a migration that fits any slide is useless.'
+        'real readability `risk` to watch out for. Data-fidelity & shape-fit override visual metaphor: never distort bar '
+        'heights, widths, or scales in a way that contradicts the slide\'s actual numbers; if a poster\'s local motif '
+        'conflicts with the data shape, keep its grid/alignment/whitespace discipline and explicitly drop the conflicting '
+        'motif. Be concrete to THIS content; a migration that fits any slide is useless.'
     )
 
 
@@ -593,13 +636,26 @@ def build_critique_prompt(
     )
 
 
-def build_visual_review_addon(*, page_count, has_director_brief=False, is_agy_cli=False):
+def build_visual_review_addon(
+    *,
+    page_count,
+    has_director_brief=False,
+    is_agy_cli=False,
+    collage_mode=False,
+    incremental_summary='',
+):
     """Supplemental visual-review craft lens for Neon visual review."""
     parts = [
-        '\nDESIGN-CONVERSATION VISUAL REVIEW LENS: Focus your judgment on concrete visible craft and audience '
-        'comprehension rather than mechanical score-chasing. For every finding, name the exact page and visible '
-        'region, explain what reads as unfinished or generic, and give one concrete executable change the engineer '
-        'can apply cleanly in a single repair pass without breaking the deck\'s shared visual language.'
+        '\nDESIGN-CONVERSATION VISUAL REVIEW LENS: Focus your judgment on concrete visible craft, data-vs-geometry '
+        'honesty (flag any bar/band height or scale that contradicts the actual numbers), clean leader-line routing '
+        '(no lines crossing unrelated organs/text; consistent marker dot style), and audience comprehension rather '
+        'than mechanical score-chasing. When judging `reference_verdicts`, if a page genuinely transfers a poster\'s '
+        'grid/alignment/whitespace structure while deliberately omitting a local geometric motif (such as rising stepped '
+        'bars) that would contradict the slide\'s real quantitative data, score it `transferred` rather than penalizing '
+        'it as `generic`. For every finding, name the exact page and visible region, explain what reads as unfinished or '
+        'generic, and give one concrete executable change the engineer can apply cleanly in a single repair pass without '
+        'breaking the deck\'s shared visual language. Keep every JSON text field crisp and non-repetitive (1–2 tight '
+        'sentences per field; never repeat the same paragraph across summary, visual_craft, visual_coverage, and findings).'
     ]
     if has_director_brief:
         parts.append(
@@ -607,7 +663,14 @@ def build_visual_review_addon(*, page_count, has_director_brief=False, is_agy_cl
             'that peak pages genuinely carry visual weight, working pages stay scannable, and consecutive pages do '
             'not collapse into repeated card grids or identical split skeletons.'
         )
-    if is_agy_cli and page_count >= 7:
+    if is_agy_cli and collage_mode:
+        parts.append(
+            f'FAST COLLAGE INSPECTION ({page_count} pages): Pages are packed into high-resolution labeled grid '
+            'sheet(s) (`PAGE N` at 960×540 per tile) alongside state/reference sheets. Call read_file on ALL listed '
+            'isolated image files in ONE SINGLE PARALLEL TURN (do not open them one by one), inspect EVERY page tile '
+            f'1–{page_count} thoroughly (do NOT skim later pages), and immediately emit the complete JSON verdict.'
+        )
+    elif is_agy_cli and page_count >= 7:
         parts.append(
             f'MULTI-PAGE INSPECTION DISCIPLINE ({page_count} pages): Inspect any attached page contact sheet '
             'first (when present) to judge deck-wide rhythm and skeleton repetition, then call read_file on EVERY '
@@ -615,4 +678,6 @@ def build_visual_review_addon(*, page_count, has_director_brief=False, is_agy_cl
             f'pages 7–{page_count}) and inspect every attached reference image side by side with its target page '
             'before writing your JSON verdict.'
         )
+    if incremental_summary:
+        parts.append(incremental_summary.strip())
     return ' '.join(parts)

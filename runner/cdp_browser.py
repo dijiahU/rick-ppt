@@ -5,10 +5,15 @@ No browser extension and no network port: the host launches Edge with
 milliseconds instead of waiting on the extension's tab attachment. The tool only
 reads: open a URL, return visible text, links and one screenshot.
 """
+import atexit
 import base64
 import json
 import os
+import shlex
+import signal
+import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -63,7 +68,108 @@ class PipeBrowser:
     def __init__(self, profile=PROFILE, executable=EDGE, headless=True):
         self.profile = Path(profile); self.executable = executable; self.headless = headless
         self.proc = None; self.next_id = 0; self.lock = threading.Lock()
+        self.buffer = b''; self.pending_events = []; self._ephemeral = None
+        self.to_browser = None; self.from_browser = None
+
+    def _matches_orphan_edge(self, cmd):
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            argv = cmd.split()
+        # Handle executable paths containing spaces on macOS (e.g. /Applications/Microsoft Edge.app/...).
+        exe = str(self.executable)
+        if not (cmd.startswith(exe + ' ') or (argv and Path(argv[0]).name == Path(exe).name)):
+            return False
+        tail = cmd[len(exe):].strip() if cmd.startswith(exe + ' ') else cmd
+        try:
+            tokens = shlex.split(tail)
+        except ValueError:
+            tokens = tail.split()
+        expected_dir = f'--user-data-dir={self.profile}'
+        return '--remote-debugging-pipe' in tokens and expected_dir in tokens
+
+    def _cleanup_stale_or_orphan_lock(self):
+        lock = self.profile / 'SingletonLock'
+        if not lock.is_symlink():
+            return False
+        try:
+            target = os.readlink(lock)
+        except OSError:
+            return False
+        host, sep, pid_text = target.rpartition('-')
+        if not sep or not pid_text.isdigit() or host != socket.gethostname():
+            return False
+        pid = int(pid_text)
+        alive = True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            alive = False
+        except PermissionError:
+            alive = True
+        if alive:
+            # Reclaim only orphaned dedicated-profile --remote-debugging-pipe Edge processes (ppid == 1).
+            try:
+                info = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=,command='],
+                                      capture_output=True, text=True, timeout=5)
+                line = info.stdout.strip()
+                parts = line.split(None, 1)
+                if len(parts) != 2 or parts[0] != '1':
+                    return False
+                if not self._matches_orphan_edge(parts[1]):
+                    return False
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.kill(pid, sig)
+                    except ProcessLookupError:
+                        break
+                    deadline = time.monotonic() + (2.0 if sig == signal.SIGTERM else 0.5)
+                    while time.monotonic() < deadline:
+                        try:
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            alive = False
+                            break
+                        time.sleep(0.1)
+                    if not alive:
+                        break
+            except (OSError, subprocess.SubprocessError):
+                return False
+        if alive:
+            return False
+        for name in ('SingletonLock', 'SingletonSocket', 'SingletonCookie'):
+            try:
+                (self.profile / name).unlink()
+            except OSError:
+                pass
+        return True
+
+    def _launch(self, profile_dir, *, force_headless=False):
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        to_browser_r, to_browser_w = os.pipe()
+        from_browser_r, from_browser_w = os.pipe()
+        self.to_browser, self.from_browser = to_browser_w, from_browser_r
+        def wire():  # Edge reads commands on fd 3 and writes replies on fd 4.
+            r, w = os.dup(to_browser_r), os.dup(from_browser_w)  # move clear of 3/4 first
+            os.dup2(r, 3); os.dup2(w, 4)
+        args = [self.executable, '--remote-debugging-pipe', f'--user-data-dir={profile_dir}', '--no-first-run',
+                '--no-default-browser-check', '--disable-background-timer-throttling',
+                '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+                f'--window-size={VIEWPORT[0]},{VIEWPORT[1]}']
+        if self.headless or force_headless:
+            args.append('--headless=new')
+        try:
+            self.proc = subprocess.Popen(args + ['about:blank'], preexec_fn=wire, pass_fds=(3, 4, to_browser_r, from_browser_w),
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                         start_new_session=True)
+        finally:
+            for fd in (to_browser_r, from_browser_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         self.buffer = b''; self.pending_events = []
+        self.call('Browser.getVersion', timeout=20)
 
     def start(self):
         if self.proc and self.proc.poll() is None:
@@ -72,26 +178,21 @@ class PipeBrowser:
             raise CdpError('Browser research uses --remote-debugging-pipe, which needs macOS/Linux; built-in web search still works')
         if not Path(self.executable).is_file():
             raise CdpError('Microsoft Edge or Chrome is not installed (or set PPTX_BROWSER_EXECUTABLE)')
-        self.profile.mkdir(parents=True, exist_ok=True)
-        to_browser_r, self.to_browser = os.pipe()
-        self.from_browser, from_browser_w = os.pipe()
-        def wire():  # Edge reads commands on fd 3 and writes replies on fd 4.
-            r, w = os.dup(to_browser_r), os.dup(from_browser_w)  # move clear of 3/4 first
-            os.dup2(r, 3); os.dup2(w, 4)
-        args = [self.executable, '--remote-debugging-pipe', f'--user-data-dir={self.profile}', '--no-first-run',
-                '--no-default-browser-check', '--disable-background-timer-throttling',
-                '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-                f'--window-size={VIEWPORT[0]},{VIEWPORT[1]}']
-        if self.headless:
-            args.append('--headless=new')
-        self.proc = subprocess.Popen(args + ['about:blank'], preexec_fn=wire, pass_fds=(3, 4, to_browser_r, from_browser_w),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-        os.close(to_browser_r); os.close(from_browser_w)
+        self._cleanup_stale_or_orphan_lock()
         try:
-            self.call('Browser.getVersion', timeout=20)
-        except CdpError:
+            self._launch(self.profile)
+        except (CdpError, OSError):
+            self.close()
             if (self.profile / 'SingletonLock').is_symlink():
-                raise CdpError('The dedicated Edge profile is open in another window; close that window and retry')
+                # Profile is genuinely held by another live browser (e.g., an active login window or second worker):
+                # fall back to a clean ephemeral headless profile instead of blocking public research.
+                self._ephemeral = tempfile.TemporaryDirectory(prefix='pptx-edge-ephemeral-')
+                try:
+                    self._launch(Path(self._ephemeral.name), force_headless=True)
+                    return
+                except (CdpError, OSError):
+                    self.close()
+                    raise CdpError('The dedicated Edge profile is open in another window and ephemeral fallback failed')
             raise
 
     def close(self):
@@ -101,15 +202,33 @@ class PipeBrowser:
             except Exception:
                 pass
             try:
-                self.proc.wait(timeout=5)
+                self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-        for fd in ('to_browser', 'from_browser'):
-            try:
-                os.close(getattr(self, fd))
-            except (OSError, AttributeError):
-                pass
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(self.proc.pid, sig)
+                    except (ProcessLookupError, PermissionError):
+                        try:
+                            self.proc.send_signal(sig)
+                        except ProcessLookupError:
+                            break
+                    try:
+                        self.proc.wait(timeout=1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+        for name in ('to_browser', 'from_browser'):
+            fd = getattr(self, name, None)
+            setattr(self, name, None)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         self.proc = None
+        if self._ephemeral is not None:
+            self._ephemeral.cleanup()
+            self._ephemeral = None
 
     def _read_message(self, deadline):
         import select
@@ -208,8 +327,24 @@ def allowed(url, sites):
 # Each tool used to launch its own Edge, so a second job failed with "profile is open in
 # another window" (2026-11-21: two parallel jobs lost all Pinterest research). Share one.
 _SHARED = {}
+_SHARED_REFS = {}
 _SHARED_LOCK = threading.Lock()
 _READ_LOCK = threading.Lock()
+
+
+def _close_all_shared():
+    with _SHARED_LOCK:
+        browsers = list(_SHARED.values())
+        _SHARED.clear()
+        _SHARED_REFS.clear()
+    for browser in browsers:
+        try:
+            browser.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_all_shared)
 
 
 def shared_browser(headless):
@@ -217,7 +352,25 @@ def shared_browser(headless):
         browser = _SHARED.get(headless)
         if browser is None:
             browser = _SHARED[headless] = PipeBrowser(headless=headless)
+            _SHARED_REFS[headless] = 0
+        _SHARED_REFS[headless] = _SHARED_REFS.get(headless, 0) + 1
         return browser
+
+
+def release_shared_browser(headless, browser):
+    to_close = None
+    with _SHARED_LOCK:
+        if _SHARED.get(headless) is browser:
+            remaining = max(0, _SHARED_REFS.get(headless, 1) - 1)
+            if remaining == 0:
+                _SHARED.pop(headless, None)
+                _SHARED_REFS.pop(headless, None)
+                to_close = browser
+            else:
+                _SHARED_REFS[headless] = remaining
+    if to_close is not None:
+        with _READ_LOCK:
+            to_close.close()
 
 
 class BrowseTool:
@@ -302,8 +455,9 @@ class BrowseTool:
         return saved
 
     def close(self):
-        # The shared browser outlives one job; it is released when the worker exits.
-        self.browser = None
+        if self.browser is not None:
+            browser, self.browser = self.browser, None
+            release_shared_browser(self.headless, browser)
 
 
 def login(sites):

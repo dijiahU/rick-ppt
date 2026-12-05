@@ -125,4 +125,10 @@ def quickstart(manifest):
         'Reuse opened details. After unpacking/recovery refresh to replace workspace placeholders with actual paths.',
         'The full tool-manifest.json stays available; existing commands and native OOXML editing are unchanged.',
         'Keep authoring in page order, snapshot before risky edits, inspect exact renders, and use independent reviews.',
-        'Missing image generation/search must stay unavailable; this directory does not grant a service or account.', ''])
+        'Missing image generation/search must stay unavailable; this directory does not grant a service or account.',
+        '', 'Fast-path cheat sheet (avoid grepping plugin source code for these common operations):',
+        '- Native shape linear gradient (`add_shape` / `native_batch` `shape` op): pass `gradient={"angle": 0, "stops": [{"pos": 0, "color": "0D131C", "alpha": 0.88}, {"pos": 1, "color": "0D131C", "alpha": 0.0}]}` (mutually exclusive with `fill`; `@token` colors supported).',
+        '- Batch reference + photo review: call `pptx_study_reference` with `curate` ONCE on gathered references/photos—it writes `design-study/migrate.json` receipts, `refined_palette`, and `realism_verdict` together (skip separate `migrate` and skip `asset_check(realism=true)` for already-curated files unless regenerated).',
+        '- Reference ideas: batch upfront `pptx_reference_library` `inspire`/`craft` queries for key pages instead of calling it one slide at a time.',
+        '- Speaker notes: pass a slide-number JSON object `{"1": "spoken words...", "2": "..."}` to `speaker_notes.py`; spoken words only (put citations on slides).',
+        '- Progress notes: `public-progress.py note --phase <phase>` accepts ONLY `{research, planning, building, review}` (use `review` during repairs).', ''])

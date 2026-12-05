@@ -129,13 +129,16 @@ def visual_presence_instruction(cfg, stage):
     if libraries_enabled(cfg):
         text += {
             'research': ('Image routes: pptx_open_images (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago) for real '
-                         'places, artefacts, artworks, maps and historical figures; image_query for other web pictures (check the rights '
-                         'on the source page); built-in image generation for covers, scenes, concepts, illustrative people and atmosphere plates when the deck direction calls for mood pictures (texture, light, landscape; generated plates usually beat free stock snapshots), which is a '
+                         'places, artefacts, artworks, maps and historical figures—use short 2–3 word core queries (e.g. "limbic system Blausen") '
+                         'instead of long multi-clause strings so Wikimedia/Openverse actually hit; image_query for other web pictures (check the rights '
+                         'on the source page); built-in image generation for covers, scenes, concepts, illustrative people and atmosphere plates when the deck direction calls for mood pictures (texture, light, landscape; generated plates usually beat free stock snapshots, and when design-brief.json provides image_prompt_seed use it as your photographic base prompt), which is a '
                          'normal first choice when the brief supplies no imagery. Icons come from pptx_icons. '),
             'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. For an object, scene '
                        'or idea with no supplied picture use an open-licence image or built-in generation instead of drawing it from '
-                       'shapes. Record each asset\'s source and licence; label generated images as illustrative. '),
+                       'shapes. Before placing an anatomical or scientific figure that needs callouts, verify every named structure is '
+                       'actually visible in the pixels and free of leftover foreign labels or erase marks; otherwise swap or generate a '
+                       'clean-ground scientific figure. Record each asset\'s source and licence; label generated images as illustrative. '),
             'render': ('Pictograms or objects assembled from primitive shapes, or a big generic icon as the main visual, should become a '
                        'library icon, an open-licence image or a generated illustration. '),
         }[stage]
@@ -185,8 +188,10 @@ def role_contract(cfg,stage):
 
 
 CURATION_INSTRUCTION = (
-    'After gathering 4–12 candidate references or photos, prefer one pptx_study_reference curate call so the art '
-    'director can select from contact sheets, return refined_palette and record migrations together in the same session. ')
+    'After gathering candidate references, templates, and photos (2–16 files), call pptx_study_reference curate ONCE '
+    'so the art director selects from contact sheets, returns refined_palette, records all migrate.json borrowing '
+    'receipts, and checks photographic realism (realism_verdict) together in one turn—avoid serial migrate calls and '
+    'skip redundant asset_check(realism=true) on files already vetted by curate unless you regenerate them. ')
 DETAIL_INSTRUCTION = (
     'When submitting page_plan, add an optional one-sentence detail_watch and use the native_batch or native_canvas '
     'shape gradient for a full-bleed image that needs a dark overlay. ')
@@ -210,6 +215,7 @@ def role_instruction(cfg,stage):
                 'numbers, quotes, screenshots or results. '
                 +('Write page tasks as fenced pptx-handoff blocks (page_design) in source-notes.md and give each outline summary a short description '
                   'of the planned visual. ' if page_tools else '')+
+                (CURATION_INSTRUCTION if transfer else '')+
                 'Do not create slides in this phase.\n')
     return ('AUTHOR. You design and build the whole deck in page order and make later repairs. Use the planned page tasks as '
             'a starting point; improve a weak plan rather than executing it literally. Read art-direction.md once. '
@@ -237,8 +243,9 @@ def role_instruction(cfg,stage):
             'instead of rebuilding a page for layout or text problems. When the critique or your own look says a key page is '
             'structurally weak (flat, empty, template-like, its main relationship not visible), search for a different structure '
             '(pptx_reference_library action=inspire, a template page with that arrangement, a picture), read it and rebuild that page once. '
-            'Search at the point of use: key pages get their own reference/template/picture search when you design them, and any page '
-            'gets one when it needs a missing fact, picture or design idea. '
+            'Search upfront in clean batches where useful: gather key-page reference/template/picture ideas together '
+            'rather than scattering one-off inspire calls, and search at the point of use only when a slide genuinely '
+            'exposes a missing fact, picture or structural need. '
             'For a finished deck or repair use manifest save_candidate to export, check and declare the new file.\n')
 
 

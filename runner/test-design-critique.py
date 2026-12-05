@@ -23,6 +23,51 @@ class FakeServer:
 
 
 class Tests(unittest.TestCase):
+    def test_session_collages_roll_up_only_actionable_fixes_and_restore_originals_on_fallback(self):
+        from PIL import Image
+        import claude_vision
+        for n in range(1, 7):
+            Image.new('RGB', (32, 18), 'white').save(self.job / f'r/page-{n}.png')
+        self.tool.folder.mkdir()
+        (self.tool.folder / 'older.json').write_text(json.dumps({'pages': [1, 2], 'critique':
+            'PAGE 1\nFIX_NOW: None\nPAGE 2\n**FIX_NOW:**\n1. Move the caption left.\nAHEAD_TIP: Next chapter.'}))
+        (self.tool.folder / 'other.json').write_text(json.dumps({'pages': [3], 'critique': 'FIX_NOW: 无'}))
+        session = Mock()
+        self.tool.art_session = session
+        def inspect(prompt, images, **kwargs):
+            self.assertIn('Page 2: Move the caption left.', prompt)
+            for unwanted in ('Page 1: None', 'Page 3: 无', 'Next chapter.'):
+                self.assertNotIn(unwanted, prompt)
+            sizes = []
+            for path in images:
+                with Image.open(path) as im:
+                    sizes.append(im.size)
+            self.assertEqual(sizes, [(1920, 568), (2880, 1136)])
+            return {'model': 'fake', 'text': 'FIX_NOW: None'}
+        session.ask.side_effect = inspect
+        args = dict(images=[f'r/page-{n}.png' for n in range(1, 7)], pages=list(range(1, 7)),
+                    reference_images=['r/page-1.png', 'r/page-2.png'])
+        self.assertTrue(self.call(**args)['success'])
+        session.ask.side_effect = claude_vision.ClaudeUnavailable('offline')
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value={'model': 'fake', 'text': 'ok'}) as once:
+            self.assertTrue(self.call(**args)['success'])
+            self.assertEqual([p.name for p in once.call_args.args[2]], [f'{i:02d}.png' for i in range(8)])
+        self.assertLessEqual(len(self.tool._prior_fix_now_summary(max_chars=12)), 12)
+
+    def test_repair_grant_admits_exactly_one_additional_call(self):
+        self.tool.cfg['design_critique_max_calls'] = 1
+        args = {'images': ['r/page-1.png']}
+        self.assertTrue(self.call(**args)['success'])
+        self.assertFalse(self.call(**args)['success'])
+        self.tool.grant_repair_call()
+        self.assertTrue(self.call(**args)['success'])
+        self.assertFalse(self.call(**args)['success'])
+        self.tool = dc.DesignCritique(self.tool.cfg, self.job)
+        self.assertFalse(self.call(**args)['success'])
+        self.tool.grant_repair_call()
+        self.assertTrue(self.call(**args)['success'])
+
     def test_session_prompt_contains_promises_and_only_the_next_three_pages(self):
         session = Mock()
         session.ask.return_value = {'text': 'AHEAD_TIP: label the route', 'model': 'fixture', 'adapter': 'agy_cli'}
