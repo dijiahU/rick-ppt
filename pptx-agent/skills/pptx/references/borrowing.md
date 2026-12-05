@@ -31,16 +31,13 @@ would describe any well-made page, you have not found the decision yet.
    | middle | your own object, same relation | two stacked composition bars, the later one twice as tall |
    | far | only the principle | the quarter's bar carries its own breakdown inside it |
 
-3. **Choose one and apply it.** Prefer the farthest version that is still readable at the viewing
-   distance. The near one is what you would have done anyway.
+3. **Choose one and apply it.** Pick the distance (`near` / `middle` / `far`) that best fits this audience and stays clearly readable at viewing distance—prefer a genuine structural transfer over copying the source's surface.
 4. **Copy the advisor's sentence; do not rewrite it.** In `decision-plan.json` put the advisor's
    `principle` into the reference's `principle` field **word for word**, and the chosen version in
-   `distance` (`near` / `middle` / `far`). `save_candidate` refuses a paraphrase, and the reason is
-   not bureaucracy: every round the principle was rewritten as a summary ("a big illustration
-   beside a title on a dark ground"), the page implemented the summary, and the relation — who
-   carries the evidence, what is inverted, what repeats — was gone. Put the same sentence in the
-   page task's `principle`, and use `applications[].action` for where it lands (region, size,
-   crop, colour). `borrowed` stays as your own one-line statement of the page's move.
+   `distance` (`near` / `middle` / `far`). `scripts/candidate_save.py` refuses a paraphrase so the
+   borrowed structural relation is preserved rather than flattened into a generic summary. Put the
+   same sentence in the page task's `principle`, and use `applications[].action` for where it lands
+   (region, size, crop, colour). `borrowed` stays as your own one-line statement of the page's move.
 
 ## What the save will refuse
 
@@ -54,10 +51,10 @@ instead of failing — answer its two questions yourself and write the answers i
 
 ## Placed or made
 
-A picture in a white field beside a text box is **placed**. A picture that bleeds to two or more
-edges, shares a colour with the type field, or meets the type along a shaped seam is **made into
-the page**. The same test applies to a chart, a number or a diagram. A page can be very quiet; it
-still has to show a decision rather than the absence of one.
+A picture casually dropped beside a text box with no grid, colour, or scale relation is **placed**.
+Whether a picture bleeds to the edge, fades into a gradient, shares a colour tone, or sits in a clean
+intentional frame (such as an archival print, screenshot, or scientific paper figure), make the
+integration deliberate. A quiet page still shows a clear decision rather than an absence of one.
 
 ## Where it goes wrong
 

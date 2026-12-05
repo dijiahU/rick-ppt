@@ -295,7 +295,8 @@ class ReviewRecoveryTests(unittest.TestCase):
             self.run.review(artifact('First round'), {'pages':self.pages}, self.packet, self.payload, 1)
             self.assertEqual(model.call_count, 1)
             first = self.run._last_round_review
-            for case in ('ready', 'needs_revision', 'missing_readiness', 'has_comparison', 'required', 'presentation', 'changed_revision', 'changed_render', 'changed_slide'):
+            for case in ('ready', 'needs_revision', 'missing_readiness', 'has_comparison', 'required', 'presentation',
+                         'generated_tells', 'changed_revision', 'changed_render', 'changed_slide'):
                 with self.subTest(case=case):
                     prev = copy.deepcopy(first)
                     self.run._last_round_review = prev
@@ -310,6 +311,9 @@ class ReviewRecoveryTests(unittest.TestCase):
                         visual['findings'] = [{'id':'V1','severity':'required','pages':[1],'observation':'A visual defect'}]
                     elif case == 'presentation':
                         prev['receipt']['content']['presentation_findings'] = ['C1']
+                    elif case == 'generated_tells':
+                        visual['design_assessment'].update(generated_look='some_tells',
+                            generated_tells=[{'pages': [1], 'resembles': 'Waxy hands'}])
                     elif case == 'changed_revision':
                         prev['input_revision'] += 1
                     elif case == 'changed_render':
@@ -325,6 +329,8 @@ class ReviewRecoveryTests(unittest.TestCase):
                     self.assertEqual(model.call_count, 0 if case == 'ready' else 1)
                     self.assertEqual(len(reused), int(case == 'ready'))
                     self.assertTrue(any(name == 'content-evidence-2' for name, _, _ in self.calls))
+                    if case == 'generated_tells':
+                        self.assertIn('"pages":[1],"observation":"Waxy hands"', model.call_args.args[1])
                     if reused:
                         self.assertEqual(reused[0]['seconds'], 0)
                         self.assertEqual(receipt['visual'], visual)

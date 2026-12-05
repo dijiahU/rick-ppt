@@ -9,8 +9,8 @@ includes `review_index` and `object_index` alongside the existing fields.
 `review-index.json` (`native-review-index/v1`) is audience-only navigation:
 
 - `reading_pages`: ordered `{page,path,sha256,bytes,width,height}` receipts. Pass
-  each actual image as a separate first-request image block; do not replace these
-  with the thumbnail contact sheet. Portrait pages are also 900 pixels wide.
+  each actual image or high-resolution host-built labeled collage tile (e.g. `960×540`
+  per page); do not replace reading pages with tiny low-resolution thumbnail strips. Portrait pages are also 900 pixels wide.
 - `full_pages`: matching full-size image receipts, with `location: reviewer_root`.
   Their `page-N.png` paths refer to the host's copied original renders, not files
   stored in the packet. Other paths are packet-relative and copied to that root.

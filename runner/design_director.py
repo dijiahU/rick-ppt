@@ -168,9 +168,13 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
             try:
                 candidate = art_session.ask(prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, stage='director')
                 if not isinstance(candidate, dict) or not _valid_director_brief(candidate.get('structured')):
+                    if hasattr(art_session, 'clear_director_brief'):
+                        art_session.clear_director_brief()
                     raise claude_vision.ClaudeUnavailable('Director session returned invalid brief structure')
                 answer = candidate
             except claude_vision.ClaudeUnavailable as error:
+                if hasattr(art_session, 'clear_director_brief'):
+                    art_session.clear_director_brief()
                 record(trajectory, 'emit', 'design_director.session_fallback', {'reason': str(error)})
         if answer is None:
             answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, slot='director')

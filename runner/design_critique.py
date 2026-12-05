@@ -120,21 +120,27 @@ class DesignCritique:
         for path in sorted(self.folder.glob('*.json'), key=lambda p: (p.stat().st_mtime_ns, p.name)):
             receipt = _read_object(self.job, path.relative_to(self.job))
             pages = ', '.join(map(str, receipt.get('pages') or []))
-            collecting = False
-            for line in str(receipt.get('critique') or '').splitlines():
-                line = line.replace('**', '').strip().lstrip('#').strip()
+            lines = [line.replace('**', '').strip().lstrip('#').strip()
+                     for line in str(receipt.get('critique') or '').splitlines()]
+            heading_pattern = r'^[-*]?\s*FIX_NOW\b\s*[:：-]?\s*(.*)'
+            fallback = not any(re.match(heading_pattern, line, re.I) for line in lines)
+            collecting = after_ahead_tip = False
+            for line in lines:
                 page = re.match(r'^[-*]?\s*PAGE\s+(\d+)\b', line, re.I)
                 listed_fix = collecting and re.match(r'^[-*]\s*PAGE\s+\d+[:：]\s*\S', line, re.I)
                 if page and not listed_fix:
                     pages = page[1]
-                    collecting = False
+                    collecting = after_ahead_tip = False
                 elif re.match(r'^[-*]?\s*(?:AHEAD_TIP|VERDICT|DECK DIRECTION)\b', line, re.I):
                     collecting = False
-                heading = re.match(r'^[-*]?\s*FIX_NOW\b\s*[:：-]?\s*(.*)', line, re.I)
+                    after_ahead_tip = bool(re.match(r'^[-*]?\s*AHEAD_TIP\b', line, re.I))
+                heading = re.match(heading_pattern, line, re.I)
                 if heading:
                     collecting = True
                     item = heading[1]
                 elif collecting and re.match(r'^(?:[-*]|\d+[.)、])\s*', line):
+                    item = line
+                elif fallback and not after_ahead_tip and re.match(r'^\d+[.)、]\s+\S', line):
                     item = line
                 else:
                     if line:
@@ -192,7 +198,7 @@ class DesignCritique:
                    {'ids': ids, 'delivery': 'background_piggyback'})
         text = '\n\n'.join(blocks)
         tail = f' {running} more critique(s) still running.' if running else ''
-        return ('INDEPENDENT DESIGN CRITIQUE (arrived in the background; apply with edit_objects and render the affected '
+        return ('ART DIRECTOR CRITIQUE (arrived in the background; apply with edit_objects and render the affected '
                 'pages again):' + tail + '\n\n' + text)
 
     @staticmethod
@@ -403,7 +409,7 @@ class DesignCritique:
         ident = uuid.uuid4().hex; started = time.monotonic()
         record(self.trajectory, 'emit', 'design_critique.request', {'id': ident, 'images': [str(p.relative_to(self.job)) for p in images]})
         if self.reporter and report:
-            self.reporter.event('working', 'Independent design critique of the first rendered pages', state='started', category='review')
+            self.reporter.event('working', 'Design critique of the first rendered pages', state='started', category='review')
         applications = self._reference_applications(pages)
         if not references:
             references = self._registered_references(pages, applications=applications)
@@ -476,6 +482,9 @@ class DesignCritique:
             # available; the author backend is the fallback.
             import claude_vision
             answer = None
+            session_answer = False
+            director = design_director.format_director_brief_for_prompt(self.job)
+            director_brief = ('Art director brief (design-brief.json):\n' + director + '\n\n') if director else ''
             if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
                 session_images = copies
                 session_common = common
@@ -489,18 +498,23 @@ class DesignCritique:
                     session_images = ref_copies + build_labeled_collages(
                         [(f'PAGE {n}', p) for n, p in zip(pages, page_copies)], work, prefix='critique-pages',
                         cols=3 if len(page_copies) > 4 else 2)
-                prompt = design_prompts.build_persistent_critique_prompt(
-                    **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
-                    unclosed_fixes=self._prior_fix_now_summary() if report else '')
                 try:
                     timeout = _critique_timeout(self.cfg)
-                    answer = self.art_session.ask(prompt, session_images, timeout=timeout, stage='critique')
+                    with self.art_session.lock:
+                        if self.art_session.has_director_brief is not True:
+                            session_common = {**session_common, 'checkpoint_focus':
+                                f'TASK REQUIREMENTS:\n{brief}\n\n' + deck_plan + director_brief
+                                + audience_check + '\n\n' + session_common['checkpoint_focus']}
+                        prompt = design_prompts.build_persistent_critique_prompt(
+                            **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
+                            unclosed_fixes=self._prior_fix_now_summary())
+                        answer = self.art_session.ask(prompt, session_images, timeout=timeout, stage='critique')
+                        session_answer = answer is not None
                 except claude_vision.ClaudeUnavailable as error:
                     record(self.trajectory, 'emit', 'design_critique.session_fallback', {'id': ident, 'reason': str(error)})
             if answer is None:
-                director = design_director.format_director_brief_for_prompt(self.job)
                 prompt = design_prompts.build_critique_prompt(**common, brief=brief, deck_plan=deck_plan, audience_check=audience_check,
-                    director_brief=('Art director brief (design-brief.json):\n' + director + '\n\n') if director else '')
+                    director_brief=director_brief)
                 if claude_vision.available(self.cfg, 'critique'):
                     try:
                         answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique', timeout=_critique_timeout(self.cfg))
@@ -546,5 +560,6 @@ class DesignCritique:
             record(self.trajectory, 'emit', 'design_critique.delivered', {'ids': [ident], 'delivery': 'sync'})
         if self.reporter and report:
             self.reporter.event('edited', 'Design critique returned', state='completed', category='review')
-        return self.reply(True, text + '\n\nApply these instructions (edit_objects, then render and check again); carry '
+        prefix = 'ART DIRECTOR CRITIQUE\n\n' if session_answer and report else ''
+        return self.reply(True, prefix + text + '\n\nApply these instructions (edit_objects, then render and check again); carry '
                           'deck-direction changes into all later pages.')

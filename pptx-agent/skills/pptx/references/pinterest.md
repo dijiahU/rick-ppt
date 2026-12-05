@@ -23,7 +23,7 @@ task's search permissions, faithful-edit scope and supplied-only requirements.
   Preserve a task-local reference image when supported so the continuing author
   can see it too. A browser login or tool available in another session is not
   automatically available here. Check capabilities.json: when browser_research
-  exposes pptx_browser_sources and authorized sites, that mediated route can use
+  exposes `pptx_browse` (default CDP mode) or legacy `pptx_browser_sources` and authorized sites, that mediated route can use
   the operator-authorized Edge session. It does not expose cookies or arbitrary
   tabs. If absent, use hosted search and the media broker; do not assume login
   inheritance. Customer-funded/DSH tasks do not inherit the operator account.

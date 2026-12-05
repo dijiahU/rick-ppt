@@ -67,15 +67,7 @@ text also has intentional typography: `python PLUGIN/skills/pptx/scripts/font_as
 This changes native major/minor font schemes. Preserve the original theme during
 scoped edits unless the user asked to change it; explicit run fonts still take precedence.
 
-For a whole-page font substitution, retain versioned before/after renders and the
-actual source reference. Compare them at the normal reading scale during existing
-authoring and visual review: inspect the changed labels, glyphs, weight, wrapping,
-spacing and source fidelity. A different family name or a successful font inventory
-does not establish an improvement. If the change regresses the page, retain or
-restore the compliant earlier frozen candidate, or repair with the standard pair;
-preserve the attempted version. Review changed bytes through the existing bounded
-repair route, without a new review stage, content rewrite or imposed design style.
-Report unavailable comparison evidence honestly rather than claim it was checked.
+For a whole-page font substitution, compare versioned before/after renders at reading scale (weight, glyphs, wrapping, spacing); if it regresses readability, revert to the prior candidate. Report unavailable comparison evidence honestly.
 
 Fonts are installed inside the task, not globally by public jobs. Downloading
 does not embed fonts into a PPTX or install them on the recipient's machine.

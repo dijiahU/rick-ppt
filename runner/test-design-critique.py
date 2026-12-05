@@ -32,7 +32,7 @@ class Tests(unittest.TestCase):
         (self.tool.folder / 'older.json').write_text(json.dumps({'pages': [1, 2], 'critique':
             'PAGE 1\nFIX_NOW: None\nPAGE 2\n**FIX_NOW:**\n1. Move the caption left.\nAHEAD_TIP: Next chapter.'}))
         (self.tool.folder / 'other.json').write_text(json.dumps({'pages': [3], 'critique': 'FIX_NOW: 无'}))
-        session = Mock()
+        session = Mock(lock=threading.RLock(), has_director_brief=True)
         self.tool.art_session = session
         def inspect(prompt, images, **kwargs):
             self.assertIn('Page 2: Move the caption left.', prompt)
@@ -69,7 +69,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.call(**args)['success'])
 
     def test_session_prompt_contains_promises_and_only_the_next_three_pages(self):
-        session = Mock()
+        session = Mock(lock=threading.RLock(), has_director_brief=False)
         session.ask.return_value = {'text': 'AHEAD_TIP: label the route', 'model': 'fixture', 'adapter': 'agy_cli'}
         self.tool.art_session = session
         outline = [{'id': f'p{i}', 'title': f'Outline title {i}'} for i in range(1, 6)]
@@ -78,21 +78,41 @@ class Tests(unittest.TestCase):
             'detail_watch': 'Check the baseline', 'average': 'Flat grid', 'form': 'Survey map',
             'hero': 'River', 'reading_order': ['River', 'Caption'], 'visual_idea': 'Flood detail'}}))
         (self.job / 'design-brief.json').write_text(json.dumps({'page_blueprint': [
-            {'page': 2, 'role': 'evidence', 'intent': 'Compare bridges'}]}))
+            {'page': 2, 'role': 'evidence', 'intent': 'Compare bridges'}], 'feeling': 'curious'}))
+        (self.job / 'deck-plan.json').write_text(json.dumps({'occasion': 'classroom',
+                                                          'audience': 'new students'}))
         with patch('claude_vision.ask') as once:
             reply = self.call(images=['r/page-1.png'], pages=[1])
             once.assert_not_called()
         self.assertTrue(reply['success'])
+        self.assertTrue(reply['contentItems'][0]['text'].startswith('ART DIRECTOR CRITIQUE'))
         prompt, copies = session.ask.call_args.args
         self.assertEqual(session.ask.call_args.kwargs, {'stage': 'critique', 'timeout': 180})
         self.assertEqual([p.name for p in copies], ['00.png'])
         for text in ('Check the baseline', 'Flat grid', 'Survey map', 'River', 'Caption', 'Flood detail',
-                     'MID-BUILD CHECKPOINT', 'AHEAD_TIP', 'Compare bridges', 'evidence', 'Outline title 4'):
+                     'MID-BUILD CHECKPOINT', 'AHEAD_TIP', 'Compare bridges', 'evidence', 'Outline title 4',
+                     '初二历史课件', 'new students', 'curious'):
             self.assertIn(text, prompt)
         self.assertNotIn('Outline title 5', prompt)
 
+    def test_async_checkpoint_rolls_up_numbered_fallback_instructions(self):
+        self.tool.folder.mkdir()
+        (self.tool.folder / 'fallback.json').write_text(json.dumps({
+            'pages': [1], 'critique': 'Page 1: 6/10\n1. Align the label.\nAHEAD_TIP:\n1. Plan the next chapter.'}))
+        session = Mock(lock=threading.RLock(), has_director_brief=True)
+        session.ask.return_value = {'model': 'fixture', 'text': 'FIX_NOW: None'}
+        self.tool.art_session = session
+        self.assertTrue(self.submit([2], wait=False)['success'])
+        for thread in tuple(self.tool.threads):
+            thread.join(2)
+        prompt = session.ask.call_args.args[0]
+        self.assertIn('Page 1: Align the label.', prompt)
+        self.assertNotIn('Plan the next chapter.', prompt)
+        self.assertNotIn('初二历史课件', prompt)
+        self.assertTrue(self.tool.deliver().startswith('ART DIRECTOR CRITIQUE'))
+
     def test_configured_critique_timeout_and_lower_bound(self):
-        session = Mock()
+        session = Mock(lock=threading.RLock(), has_director_brief=True)
         session.ask.return_value = {'text': 'FIX_NOW: None', 'model': 'offline'}
         self.tool.art_session = session
         for configured, expected in [('245', 245), (5, 30), (None, 180), ('bad', 180), (True, 180), (float('inf'), 180), ('nan', 180)]:
@@ -103,7 +123,7 @@ class Tests(unittest.TestCase):
 
     def test_session_failure_restores_full_prompt_for_both_fallbacks(self):
         import claude_vision
-        self.tool.art_session = Mock()
+        self.tool.art_session = Mock(lock=threading.RLock(), has_director_brief=True)
         self.tool.art_session.ask.side_effect = claude_vision.ClaudeUnavailable('offline')
         for available in (True, False):
             with patch.object(claude_vision, 'available', return_value=available), \

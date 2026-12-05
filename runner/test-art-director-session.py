@@ -130,15 +130,20 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(self.session.conversation_id)
 
     def test_error_result_reaps_process_and_next_turn_starts_fresh(self):
-        self.session.ask('first turn')
+        self.session.ask('curation before the director', stage='curate')
+        self.assertFalse(self.session.has_director_brief)
+        self.session.ask('first director turn', stage='director')
+        self.assertTrue(self.session.has_director_brief)
         previous = self.session.process
         with self.assertRaisesRegex(ClaudeUnavailable, 'agy result: ERROR'):
             self.session.ask('result error')
         self.assertIsNone(self.session.process)
         self.assertIsNone(self.session.conversation_id)
+        self.assertFalse(self.session.has_director_brief)
         self.assertIsNotNone(previous.poll())
         self.assertIsNone(self.session.ask('next turn', schema={})['structured']['resumed'])
-        first, failed, fresh = self.wire()
+        self.assertFalse(self.session.has_director_brief)
+        _, first, failed, fresh = self.wire()
         self.assertEqual(first['pid'], failed['pid'])
         self.assertNotEqual(failed['pid'], fresh['pid'])
         self.assertNotIn('--conversation', fresh['argv'])

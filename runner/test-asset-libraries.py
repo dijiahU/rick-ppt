@@ -1,10 +1,12 @@
 """Icon conversion, library tools and native icon placement without network or models."""
 import json
+import io
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +25,19 @@ DUO = '<path fill="currentColor" d="M0 0h10v10H0z" opacity=".3"/><path fill="cur
 
 
 class GeometryTests(unittest.TestCase):
+
+    def test_image_sheet_uses_each_candidates_size_and_resolution_color(self):
+        from PIL import Image, ImageDraw
+        thumb = io.BytesIO()
+        Image.new('RGB', (8, 6)).save(thumb, 'PNG')
+        rows = [{'thumb': 'fixture', 'size': [240, 160], 'low_resolution': True},
+                {'thumb': 'fixture', 'size': [1800, 1200], 'low_resolution': False}]
+        with patch.object(libraries, 'http_get', return_value=thumb.getvalue()), \
+                patch.object(ImageDraw.ImageDraw, 'text') as label:
+            result = libraries.AssetLibraries.image_sheet(object.__new__(libraries.AssetLibraries), rows)
+        self.assertEqual(result['type'], 'inputImage')
+        self.assertEqual([(c.args[1], c.kwargs['fill']) for c in label.call_args_list],
+                         [('1  240x160', (200, 40, 40)), ('2  1800x1200', (60, 60, 60))])
 
     def test_image_sheet_leaves_the_process_wide_pixel_limit_alone(self):
         from PIL import Image
@@ -52,7 +67,7 @@ class GeometryTests(unittest.TestCase):
         shapes = geometry.convert('<circle cx="5" cy="5" r="4"/><rect x="1" y="1" width="8" height="4" rx="1"/>', 10, 10)
         self.assertEqual(shapes['layers'][0]['commands'][0][0], 'M')
         image = geometry.render(filled, 64)
-        self.assertLess(min(image.convert('L').getdata()), 50)
+        self.assertLess(image.convert('L').getextrema()[0], 50)
 
     def test_unsupported_svg_features_are_rejected_not_approximated(self):
         for body in ('<path transform="rotate(4)" d="M0 0L1 1"/>', DUO, '<image href="https://x/y.png"/>',
@@ -172,7 +187,7 @@ class PromptTests(unittest.TestCase):
         cfg = {'plugin': str(PLUGIN)}
         author = design_roles.visual_presence_instruction(cfg, 'author')
         self.assertIn('pptx_icons', author); self.assertIn('Do not assemble pictograms', author)
-        self.assertIn('built-in generation', author)
+        self.assertIn('generated illustrations', author)
         self.assertIn('generated illustrations', design_roles.visual_presence_instruction(cfg, 'research'))
         self.assertIn('assembled from primitive shapes', design_roles.visual_presence_instruction(cfg, 'render'))
         self.assertNotIn('pptx_icons', design_roles.visual_presence_instruction({**cfg, 'asset_libraries': False}, 'author'))

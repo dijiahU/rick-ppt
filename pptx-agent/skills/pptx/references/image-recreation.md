@@ -73,8 +73,7 @@ guessing from the diagram's topic. A screenshot's geometry is not a scientific
 correction opportunity. Reviewers should compare the exact region before making
 a required replacement, and keep genuine source ambiguity as a suggestion.
 
-Use the existing Times New Roman / SimSun policy unless explicit source-font
-requirements or verified exceptions apply. Don't spend repeated calls hunting a
+Follow the deck's open font choices (see `fonts.md`) unless explicit source-font requirements apply. Don't spend repeated calls hunting a
 decorative font or make an uncertain font match a required replacement. Measure
 actual faces and inspect reading-scale renders. Preserve syntax color roles and
 proper native sub/superscript runs or equations; literal underscores and missing

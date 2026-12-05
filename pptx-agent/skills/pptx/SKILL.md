@@ -19,13 +19,7 @@ ones you need with tool_prepare.py --group GROUP_ID.
    Commit outline, decisions and notes with
    [planning_commit](references/planning-commit.md). The v4 decision-plan.json
    format is in [delivery decisions](references/workflow-branches.md).
-2. **Design** ([art direction](references/art-direction.md), [design conversation](references/design-dialogue.md)): look at real decks of the
-   same genre, pick the register (restrained, standard, expressive, celebratory) and write
-   deck-style.json before page 1; use its @colour tokens for new designs and keep
-   template colours on retained pages. Work page by page with the design conversation:
-   intent, a candidate or two, a real render, page-specific questions, one visible
-   change, another look. Shared language across the deck; a different structural device
-   where the content differs.
+2. **Design** ([art direction](references/art-direction.md), [design conversation](references/design-dialogue.md)): first judge what style, mood, surface brightness, and restraint genuinely fit this task, setting, and audience (**fit beats flashiness**—e.g. an academic paper wants clean bright legibility and authentic figures; judge other genres on their own terms). Look at real examples of the same genre, pick the register (`restrained`, `standard`, `expressive`, `celebratory`), write `deck-style.json` before page 1, and work page by page with actual renders.
 3. **Author**: build native pages in order from assets/blank.pptx, a supplied template,
    or an editable library template fetched with `action=template`. Follow the
    [template paths](references/content.md). Fill base pages in place, build new pages
@@ -49,13 +43,14 @@ ones you need with tool_prepare.py --group GROUP_ID.
   external media dependencies.
 - Keep source facts, units, symbols, conditions and operation order. Separate
   reported results, interpretation, suggestions and illustrative examples. Real
-  interfaces, historical subjects and case evidence need authentic sources; generated
-  images are labelled illustrative. Acquisition rules: [research and assets](references/research-and-assets.md).
-- Fonts: choice is open. Pick families for the language (Japanese text in a Japanese
-  face, never SimSun), register and requested style, install the actual file into the
-  task so previews match, and list every family used in the completion summary. The
-  default pair (Times New Roman / SimSun, DengXian / Arial for display) applies when
-  nothing argues otherwise. See [fonts](references/fonts.md).
+  interfaces, historical subjects and case evidence need authentic sources; disclose
+  generated images honestly (discreetly in speaker notes or a closing colophon for
+  pure mood plates, or on-slide when an illustration could otherwise be mistaken for
+  real evidence). Acquisition rules: [research and assets](references/research-and-assets.md).
+- Fonts: choice is open. Pick families that fit the language (Japanese text in a
+  Japanese face, never SimSun), register and style, install the actual file into the
+  task so previews match, and list every family used in the completion summary. See
+  [fonts](references/fonts.md).
 - Respect supplied-only/offline instructions and the scope of an edit. Preserve
   original files and earlier exports.
 - Use the requested language for slides and notes; keep proper names and code.

@@ -52,6 +52,8 @@ illustrative.
 {"id":"R1","kind":"artwork","borrow_kind":"treatment","title":"Exact work title","creator":"Verified creator",
  "source":"https://original.source/work","inspection":"local_image","evidence":"references/work.png",
  "observed":"What is visible","borrowed":"Named visual decision, e.g. mist the edges and keep one clear channel",
+ "principle":"Exact verbatim principle returned by curate/migrate in design-study/migrate.json",
+ "distance":"middle",
  "applications":[{"pages":["method"],"action":"Concrete adaptation on this page, with size, crop or spacing"}]}
 ```
 
@@ -67,7 +69,7 @@ hosted_visual, read_text or unavailable (then evidence=null, borrowed=null,
 applications=[]). Artwork/design_work applications need actual visual inspection.
 `source` is an exact credential-free HTTPS URL or task-relative file. Record applied
 works and their page associations in the `decision-plan.json` `references` register.
-Record only works you actually looked at. Speaker notes contain only the speech script.
+Record only works you actually looked at. Speaker notes carry the spoken script (discreet source/licence credits are allowed; keep internal draft tags out).
 
 ## Checks
 

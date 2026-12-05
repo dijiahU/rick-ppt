@@ -409,8 +409,8 @@ class DesignStudy:
                                                    'model lists the tells that make it read as AI-generated, and what to change.'},
                     },
                     'description': 'Before committing a key asset, see its actual crop at placement scale and inspect '
-                                   'the required detail. Curate already reviews generated photos for realism. '
-                                   'Use realism=true only for uncurated or regenerated photos.'},
+                                   'the required detail. Use realism=true for a detailed photo check, including '
+                                   'photos previously screened on a curation contact sheet.'},
             }}}]
 
     def _curated_realism(self, rel, digest):
@@ -423,7 +423,8 @@ class DesignStudy:
         for row in reversed(curation['selected']):
             if not isinstance(row, dict) or row.get('file') != rel or row.get('sha256') != digest:
                 continue
-            if row.get('realism_verdict') in ('convincing', 'some_tells', 'obviously_generated'):
+            if (row.get('realism_review_resolution') == 'full'
+                    and row.get('realism_verdict') in ('convincing', 'some_tells', 'obviously_generated')):
                 return {'status': 'reviewed', 'verdict': row['realism_verdict'],
                         'tells': row['realism_tells'] if isinstance(row.get('realism_tells'), list) else [],
                         'fix': str(row.get('why') or '')[:500], 'by': str(curation.get('by') or 'curation'),
@@ -447,7 +448,7 @@ class DesignStudy:
             if args.get('realism') is True or self.trajectory is not None:
                 body = path.read_bytes()
                 source_sha = hashlib.sha256(body).hexdigest()
-                if args.get('realism') is True:
+                if args.get('realism') is True and not any(crop):
                     realism = self._curated_realism(rel, source_sha)
                 image = _load(io.BytesIO(body))
             else:
@@ -559,7 +560,10 @@ class DesignStudy:
     def _ask_advisor(self, build_prompt, images, schema, *, stage, timeout):
         if self._has_advisor_session():
             try:
-                return self.art_session.ask(build_prompt(True), images, schema=schema, stage=stage, timeout=timeout)
+                with self.art_session.lock:
+                    persistent = self.art_session.has_director_brief is True
+                    return self.art_session.ask(build_prompt(persistent), images, schema=schema,
+                                                stage=stage, timeout=timeout)
             except claude_vision.ClaudeUnavailable:
                 pass
         if not claude_vision.available(self.cfg, 'advisor'):
@@ -653,7 +657,8 @@ class DesignStudy:
                 if matches != [item['id']] or reported.is_absolute() or '..' in reported.parts:
                     continue
             seen.add(item['id'])
-            selected.append({**row, 'file': rel, 'sha256': item['sha256']})
+            selected.append({**{k: v for k, v in row.items() if k != 'realism_review_resolution'},
+                             'file': rel, 'sha256': item['sha256']})
         if not selected:
             raise ValueError('No selected item matched the candidate manifest')
         for row in result['rejected']:

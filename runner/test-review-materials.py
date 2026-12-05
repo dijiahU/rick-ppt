@@ -33,11 +33,14 @@ class ReviewMaterialsTests(unittest.TestCase):
         (self.root / 'design-reference-images/R1.jpg').write_bytes(b'ref')
         (self.root / 'design-references.json').write_text(json.dumps({'references': [
             {'id': 'R1', 'review_image': 'design-reference-images/R1.jpg',
-             'principle': 'the band is the same colour as the sky', 'borrowed': 'AUTHOR SUMMARY'}]}))
+             'principle': 'the band is the same colour as the sky', 'borrowed': 'AUTHOR SUMMARY',
+             'decision': 'ADVISOR VERDICT'}]}))
         prompt, images = prepare_review_materials(self.root, 'visual')
         self.assertIn('design-reference-images/R1.jpg', images)
         self.assertIn('reference_verdicts', prompt)
         self.assertIn('the band is the same colour as the sky', prompt)
+        self.assertIn('Inspect the candidate and reference pictures before', prompt)
+        self.assertNotIn('ADVISOR VERDICT', prompt)
         self.assertNotIn('AUTHOR SUMMARY', prompt, 'the author summary must not reach the reviewer')
         _, blind = prepare_review_materials(self.root, 'content-first')
         self.assertNotIn('design-reference-images/R1.jpg', blind)
@@ -60,6 +63,7 @@ class ReviewMaterialsTests(unittest.TestCase):
         self.index['page_contacts'].append({'path': 'unselected.jpg'})
         run = object.__new__(workflow.Execution)
         run.job, run.stages, run.threads, run.trace = self.root, [], [], Mock()
+        run.trajectory = None
         cases = [('visual', 7, 'agy_cli'), ('visual', 6, 'agy_cli'), ('visual', 7, 'claude_cli'),
                  ('content-first', 7, 'agy_cli'), ('content-first', 7, 'claude_cli')]
         for role, count, adapter in cases:
@@ -96,7 +100,7 @@ class ReviewMaterialsTests(unittest.TestCase):
                     expected.insert(0, 'contact-1.jpg')
                 self.assertEqual([p.name for p in images], expected)
                 self.assertEqual('MULTI-PAGE INSPECTION' in prompt, long_agy_visual)
-                self.assertEqual('DESIGN-CONVERSATION VISUAL REVIEW LENS' in prompt, role == 'visual')
+                self.assertEqual('INDEPENDENT VISUAL REVIEW LENS' in prompt, role == 'visual')
                 self.assertEqual("deck's stated occasion" in prompt, role == 'visual')
                 self.assertEqual('SINGLE-PASS REVIEW: use read_file' in prompt, adapter == 'agy_cli')
                 self.assertEqual('Use read_file only on the isolated' in prompt, adapter == 'agy_cli')

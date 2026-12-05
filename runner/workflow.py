@@ -339,6 +339,16 @@ def _open_finding_summary(findings):
                        for f in findings], ensure_ascii=False, separators=(',', ':'))
 
 
+def _generated_tell_summary(round_diff):
+    tells = round_diff.get('prior_generated_tells', []) if round_diff else []
+    if not tells:
+        return ''
+    return (' Prior generated-look observations to recheck (page numbers and visible details): '
+            + json.dumps(tells, ensure_ascii=False, separators=(',', ':'))
+            + '. Reinspect those regions at full reading size. Explain any different assessment on unchanged '
+              'pixels using visible evidence.')
+
+
 def _visual_review_collages(root, files, model_images, contacts, count, round_diff, work):
     from visual_collage import build_labeled_collages
 
@@ -377,7 +387,9 @@ def _visual_review_collages(root, files, model_images, contacts, count, round_di
     changed = round_diff.get('visual_changed_pages', round_diff['changed_pages']) if round_diff else []
     focus = []
     if round_diff and 'visual_changed_pages' in round_diff:
-        open_pages = {p for finding in round_diff['prior_visual_open'] for p in finding['pages']}
+        open_pages = {p for field in ('prior_visual_open', 'prior_content_open', 'prior_generated_tells')
+                      for finding in round_diff.get(field, []) for p in finding['pages']
+                      if type(p) is int and 1 <= p <= count}
         focus = sorted(set(changed) | open_pages | before_pages)
         summary = f'visual_changed_pages={changed}. '
     elif round_diff:
@@ -386,7 +398,8 @@ def _visual_review_collages(root, files, model_images, contacts, count, round_di
         if contacts:
             attachments.extend(pack_group(contacts, 1, 'visual-overview', 'CONTACT'))
         else:
-            items = [(f'UNCHANGED PAGE {n}', root / pages[n]) for n in unchanged]
+            overview = [n for n in unchanged if n not in focus]
+            items = [(f'UNCHANGED PAGE {n}', root / pages[n]) for n in overview]
             # Keep every unchanged page in the one overview even when more than six need thumbnails.
             if len(items) > 6:
                 groups = []
@@ -396,15 +409,18 @@ def _visual_review_collages(root, files, model_images, contacts, count, round_di
                     cols = math.ceil(math.sqrt(len(group)))
                     panel, = build_labeled_collages(group, work, prefix=f'overview-group-{i+1}',
                         tile_size=(640, 360), cols=cols, rows=math.ceil(len(group) / cols))
-                    groups.append((f'UNCHANGED PAGES {unchanged[start]}–{unchanged[end-1]}', panel))
+                    groups.append((f'UNCHANGED PAGES {overview[start]}–{overview[end-1]}', panel))
                 items = groups
-            attachments.extend(build_labeled_collages(items, work, prefix='visual-overview',
-                                                      tile_size=(640, 360), cols=3, rows=2))
+            if items:
+                attachments.extend(build_labeled_collages(items, work, prefix='visual-overview',
+                                                          tile_size=(640, 360), cols=3, rows=2))
         summary += (f'INCREMENTAL VISUAL REVIEW. changed_pages={changed}; '
                    f'unchanged_pages={unchanged}; focus_pages={focus}. Prior visual open findings: '
                    + _open_finding_summary(round_diff['prior_visual_open']) +
                    f'. Inspect focus_pages deeply and recheck those findings. Use the overview for continuity. '
                    f'Keep each unchanged passing page to one sentence in the complete 1..{count} JSON report.')
+        numbers, prefix = focus, 'visual-focus'
+    elif round_diff and focus and unchanged:
         numbers, prefix = focus, 'visual-focus'
     else:
         numbers, prefix = range(1, count + 1), 'visual-pages'
@@ -1331,7 +1347,9 @@ class Execution:
                      'Each tell also needs an ordinary finding on its pages (listed in finding_ids). A deck-scope tell or a pronounced level needs an actionable primary finding and readiness needs_revision; page-local tells may stay suggestions.')
         if reading_order:
             if not prepared:prompt+='\nTrusted visual-review policy:\n'+read_scoped(Path(self.cfg['plugin'])/'skills/pptx','references/visual-review.md',100000).decode()
-            prompt+='\nThe host schema offers design_assessment.reading_order. Apply the three-second glance rule from visual-review.md, then use the supplied page-plan reading order for comparison.'
+            prompt+=('\nThe host schema offers design_assessment.reading_order. Apply the three-second glance rule from '
+                     'visual-review.md. Record seen and takeaway from the rendered pixels first. Use the author’s '
+                     'proposed order afterward for comparison only.')
             from design_inputs import outline_pages,read_page_plans
             try:plans=read_page_plans(self.job)
             except (OSError,ValueError):plans={}
@@ -1628,16 +1646,22 @@ class Execution:
             visual_changed=[p for p in range(1,count+1) if p not in visual_unchanged]
             visual=prev['receipt']['visual']
             content=prev['receipt']['content']
-            primary=visual.get('design_assessment',{}).get('primary_findings',[])
+            assessment=visual.get('design_assessment') or {}
+            primary=assessment.get('primary_findings',[])
             presentation=content.get('presentation_findings',[])
             prior_visual_open=[f for f in visual['findings'] if f['severity']=='required' or f['id'] in primary]
             prior_content_open=[f for f in content['findings'] if f['severity']=='required' or f['id'] in presentation]
-            focus=sorted(set(changed) | {p for f in (prior_visual_open + prior_content_open) for p in f.get('pages',[])
+            prior_generated_tells=[]
+            if assessment.get('generated_look') in ('some_tells','pronounced','obviously_generated'):
+                prior_generated_tells=[{'pages':t['pages'], 'observation':t['resembles'][:140]}
+                                       for t in assessment.get('generated_tells', [])]
+            focus=sorted(set(changed) | {p for f in (prior_visual_open + prior_content_open + prior_generated_tells) for p in f.get('pages',[])
                                          if type(p) is int and 1 <= p <= count})
             round_diff={'changed_pages':changed,'unchanged_pages':unchanged,'focus_pages':focus,
                         'content_unchanged_pages':sorted(content_unchanged_pages(prev['artifact'], artifact)),
                         'visual_unchanged_pages':visual_unchanged,'visual_changed_pages':visual_changed,
-                        'prior_visual_open':prior_visual_open,'prior_content_open':prior_content_open}
+                        'prior_visual_open':prior_visual_open,'prior_content_open':prior_content_open,
+                        'prior_generated_tells':prior_generated_tells}
         if scoped:
             common+=' This is faithful source conversion/scoped editing. Check fidelity to the supplied original and the authorized edits. Existing source errors, missing scientific definitions, experimental details and unrelated improvements are suggestions, never delivery blockers. Do not demand rewriting inherited source content. Transcription changes, lost objects, broken connections, unreadable output and deviations from requested edits can be required. Verify any alleged source mismatch against the actual attachment before making it required.'
         else:
@@ -1697,6 +1721,7 @@ class Execution:
             return child.review_pass('content-evidence','content-evidence-'+str(round_number),evidence_prompt,evidence,evidence_files,sessions,check_identity,count,content=True,scoped=scoped)
         def visual_job(child):
             if (round_diff and round_diff['visual_unchanged_pages'] == list(range(1, count + 1))
+                    and not round_diff['prior_generated_tells'] and not round_diff['prior_content_open']
                     and not refinement_files and not source_files):
                 prev_vis = prev['receipt']['visual']
                 readiness = (prev_vis.get('design_assessment') or {}).get('readiness')
@@ -1730,6 +1755,7 @@ class Execution:
             visual_intro=' Read request.json. ' if prepared_review else f' Read {reference}/visual-review.md and request.json. '
             visual_intro+=revision_scope
             visual_prompt=common_visual+visual_intro+'Check sequence, typography, layout, diagram connections, density, image quality and native reveal order, and how well the style fits the content, purpose, audience and setting; summarise this briefly. Preserve supplied templates and conversions. Source validation belongs to the content reviewer.'
+            visual_prompt+=_generated_tell_summary(round_diff)
             if count>2:
                 try:
                     from importlib.util import module_from_spec,spec_from_file_location
@@ -1868,7 +1894,7 @@ def _repair_gap_sheets(run, review, number, images):
         required = {p for f in findings if f.get('severity') == 'required' for p in (f.get('pages') or []) if type(p) is int}
         nominated = {p for f in findings if f.get('id') in primary for p in (f.get('pages') or []) if type(p) is int}
         weak = {v['reference_id'] for v in (visual.get('reference_verdicts') or [])
-                if isinstance(v, dict) and v.get('reference_id') and v.get('verdict') in ('partial', 'copied', 'generic', 'dropped')}
+                if isinstance(v, dict) and v.get('reference_id') and v.get('verdict') in ('partial', 'copied', 'generic')}
         if not (required or nominated or weak):
             return []
         plan = read_json(run.job, 'decision-plan.json', 4 * 1024 * 1024)
@@ -1991,6 +2017,13 @@ def _repair_candidate(run,base,author,findings,number,*,content_required=True,re
             'Render each touched page once to confirm the fix; a suggestion that cannot be applied cleanly within its region is retained with a reason. '
             'Record applied/retained items in review.md. If bytes change, export a fresh file and update delivery.json; otherwise keep the existing artifact. '
             'The changed candidate is reviewed again and restored to the passed version if the review finds a new required problem.')
+    if not optional and not polish:
+        required = [{'id': f.get('id'), 'role': role, 'pages': f.get('pages', []),
+                     'observation': ' '.join(str(f.get('observation') or '').split())[:180]}
+                    for role in ('content', 'visual') for f in review[role]['findings']
+                    if f['severity'] == 'required']
+        if required:
+            direction += '\nOPEN REQUIRED FINDINGS:\n' + json.dumps(required, ensure_ascii=False, separators=(',', ':')) + '\n'
     if not polish:
         sheets = _repair_gap_sheets(run, review, number, images)
         if sheets:
@@ -2328,10 +2361,6 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
             break
         required=[f for k in ('content','visual') for f in receipt[k]['findings'] if f['severity']=='required']
         introduced=[]
-        if baseline is not None and polish_response(baseline['receipt']) and required:
-            # Finishing polish never trades a passed version for a new required problem.
-            artifact,frozen,rendered,receipt=_rollback_designer_response(run,bridge,cfg,job,lease,reporter,baseline,reason='polish_new_required')
-            break
         if baseline is not None:
             from design_completion import selection
             from design_feedback import introduced_required,unchanged_pages,mark_accepted
@@ -2341,6 +2370,9 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
                 record(getattr(run,'trajectory',None),'emit','design.required_origin',
                        {'baseline_sha256':baseline['receipt']['artifact_sha256'],'candidate_sha256':receipt['artifact_sha256'],
                         'introduced':introduced,'carried':carried})
+            if (introduced or (required and round_number >= 3)) and polish_response(baseline['receipt']):
+                artifact,frozen,rendered,receipt=_rollback_designer_response(run,bridge,cfg,job,lease,reporter,baseline,reason='polish_new_required')
+                break
             choice=selection(baseline['receipt'],receipt,introduced=introduced,polish=polish_response(baseline['receipt']))
             if choice is not None:
                 write_json(run.records/(task['id']+'-design-selection-'+uuid.uuid4().hex+'.json'),choice)

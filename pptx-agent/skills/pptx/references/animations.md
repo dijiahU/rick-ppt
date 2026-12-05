@@ -1,10 +1,6 @@
 # Native staged explanation
 
-New presentations must include content-led native click reveals. Entirely static
-output, slide transitions alone or a decorative title entrance do not fulfill
-Rick's presentation requirement. Cover/single-message pages may be static; preserve
-existing source behavior for faithful conversions and scoped edits. Historically
-admitted tasks retain their protected behavior contract.
+New decks require at least one content-led native click reveal unless admitted with `--allow-legacy` or a static-behavior contract (slide transitions alone or a decorative title entrance do not count). Cover and single-message pages may stay static; preserve existing source behavior for faithful conversions and scoped edits.
 
 For multi-step processes, arguments, worked examples and layered diagrams, select
 click_reveal and write a compact speaking sequence in source-notes.md: entry

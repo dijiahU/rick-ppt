@@ -101,7 +101,8 @@ class CollageTests(unittest.TestCase):
         review = {'round': 1, 'input_revision': 0, 'artifact_sha256': 'a'*64, 'review_mode': 'substantive',
                   'content': {'findings': []}, 'visual': {'reference_verdicts': [{'reference_id':'R1','verdict':'copied'}],
                   'design_assessment': {'primary_findings':['V']}, 'findings': [
-                      {'id':'V','severity':'required','pages':[3], 'route':'native_repair'}]}}
+                      {'id':'V','severity':'required','pages':[3], 'route':'native_repair',
+                       'observation':'Small caption under the diagram.'}]}}
         preview = self.job / 'page-1.png'
         Image.new('RGB', (120, 80), 'navy').save(preview)
         render = self.root / 'frozen.png'
@@ -123,7 +124,7 @@ class CollageTests(unittest.TestCase):
             for verdict in ('partial', 'copied', 'generic', 'dropped', 'transferred'):
                 review['visual']['reference_verdicts'][0]['verdict'] = verdict
                 prompt, images = repair()
-                self.assertEqual(len(images), 1 if verdict == 'transferred' else 3)
+                self.assertEqual(len(images), 3 if verdict in ('partial', 'copied', 'generic') else 1)
                 self.assertNotIn(self.job/'repair-gap-r1/gap-page-2.jpg', images)
             review['visual']['findings'] = [{'id':'V','severity':'suggestion','pages':[3],'route':'native_repair'}]
             retry_images = repair()[1]
@@ -211,7 +212,7 @@ class CollageTests(unittest.TestCase):
             (guides / f'{name}.md').write_text('Review policy.')
         packet = self.root / 'packet'
         packet.mkdir()
-        numbers = [1, 2, 3, 4]
+        numbers = [1, 2, 3, 4, 5]
         def image(folder, name, n):
             path = folder / name
             Image.new('RGB', (64, 36), (n*40, 50, 30)).save(path)
@@ -231,8 +232,12 @@ class CollageTests(unittest.TestCase):
         prompts = {}
         def answer(cfg, prompt, paths, schema, *, slot, **kwargs):
             role = 'visual' if slot == 'visual_review' else 'evidence' if 'SOURCE-EVIDENCE PASS' in prompt else 'blind'
-            prompts[role] = (prompt, [p.name for p in paths])
-            finding = {'id': role, 'severity': 'required', 'pages': [2], 'observation': role + ' gap',
+            sizes = []
+            for path in paths:
+                with Image.open(path) as img:
+                    sizes.append(img.size)
+            prompts[role] = (prompt, [p.name for p in paths], sizes)
+            finding = {'id': role, 'severity': 'required', 'pages': [1 if role == 'evidence' else 2], 'observation': role + ' gap',
                        'impact': 'Not legible.', 'recommendation': 'Enlarge label.', 'route': 'native_repair'}
             report = {'summary': 'Reviewed.', 'pages_reviewed': numbers, 'limitations': [], 'findings': [finding]}
             return {'model': 'fixture', 'seconds': 0, 'structured': report}
@@ -248,16 +253,22 @@ class CollageTests(unittest.TestCase):
             self.assertNotIn('INCREMENTAL', prompts['visual'][0])
             self.assertIn('COMPLETE ROUND-1 SWEEP: verify EVERY slide', prompts['evidence'][0])
             self.assertNotIn('COMPLETE ROUND-1 SWEEP', prompts['blind'][0])
+            self.run._last_round_review['receipt']['visual']['design_assessment'] = {
+                'generated_look': 'some_tells',
+                'generated_tells': [{'pages': [3], 'resembles': 'Waxy hands'}],
+            }
             deck.slides[0].notes_slide.notes_text_frame.text = 'Notes-only correction'
             deck.slides[3].shapes.add_textbox(0, 0, 100000, 100000).text = 'Revised'
             self.cfg['parallel_reviews'] = True
             review(2)
-            visual, paths = prompts['visual']
+            visual, paths, sizes = prompts['visual']
             self.assertEqual(paths, ['contact.jpg', 'visual-focus-1.jpg'])
-            for word in ('visual_changed_pages=[4]', 'unchanged_pages=[1, 2, 3]', 'focus_pages=[2, 4]', 'visual gap'):
+            self.assertEqual(sizes[-1], (1920, 1136))
+            for word in ('visual_changed_pages=[4]', 'unchanged_pages=[1, 2, 3, 5]', 'focus_pages=[1, 2, 3, 4]',
+                         'visual gap', '"pages":[3],"observation":"Waxy hands"'):
                 self.assertIn(word, visual)
             content = prompts['evidence'][0]
-            for word in ('INCREMENTAL CONTENT VERIFICATION (Round 2)', 'changed_pages=[1, 4]', 'unchanged_pages=[2, 3]',
+            for word in ('INCREMENTAL CONTENT VERIFICATION (Round 2)', 'changed_pages=[1, 4]', 'unchanged_pages=[2, 3, 5]',
                          'evidence gap', 'recheck every prior open content finding', 'cross-page claim',
                          "Do NOT raise a new severity='required'", "severity='suggestion'"):
                 self.assertIn(word, content)
@@ -317,3 +328,7 @@ class CollageTests(unittest.TestCase):
         self.assertEqual(repair['config']['model_reasoning_effort'], 'medium')
         self.assertIs(self.run._design_critique, critique)
         self.assertEqual(critique.repair_bonus, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

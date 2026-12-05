@@ -145,7 +145,7 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
             if isinstance(name, str) and (root / name).is_file() and name not in images:
                 images.append(name)
                 references.append({'id': entry.get('id'), 'image': name,
-                                   'principle': entry.get('principle'), 'decision': entry.get('decision')})
+                                   'principle': entry.get('principle')})
     compact = [{key: slide[key] for key in ('page', 'text', 'object_counts', 'native_reveal', 'formula_inventory') if key in slide}
                for slide in slides]
     instruction = (
@@ -166,8 +166,9 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
     if references:
         instruction += ('DESIGN REFERENCE IMAGES (attached last, in this order): '
                         + json.dumps([r['image'] for r in references], ensure_ascii=False) + '. '
-                        'Each is a work the author applied, with the advisor\'s own reading: '
+                        'These reference IDs map to the attached images. The optional principle is the advisor’s proposed interpretation: '
                         + json.dumps(references, ensure_ascii=False) + '. '
+                        'Inspect the candidate and reference pictures before considering that interpretation. '
                         'Compare each picture with the page it is applied to and give reference_verdicts: '
                         'transferred (the decision is visible on the page in a form this content needed), partial, '
                         'copied (the source\'s subject, arrangement or palette reproduced where the content did not '

@@ -259,7 +259,10 @@ class FeedbackTests(unittest.TestCase):
      _run_workflow(self.run,SimpleNamespace(),self.cfg,self.task,self.job,{'mode':mode},SimpleNamespace(check=lambda:None),self.reporter)
     name,prompt=self.run.phase.call_args.args
     self.assertEqual(name,'author')
-    self.assertEqual('Write only words the speaker will say' in prompt,mode=='create')
+    self.assertEqual('natural spoken script' in prompt,mode=='create')
+    self.assertEqual('licence or image-generation credits may sit in speaker notes' in prompt,mode=='create')
+    if mode=='create':
+     self.assertIn('Keep design references in decision-plan.json and reading order in page-plans.json',prompt)
     self.assertEqual('write delivery.json with scripts/candidate_save.py' in prompt,mode=='create')
     self.assertNotIn('design_references.py --workspace',prompt)
  def test_host_marks_only_first_full_review_and_preserves_optional_severity(self):

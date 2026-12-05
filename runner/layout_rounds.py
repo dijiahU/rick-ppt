@@ -6,12 +6,19 @@ import json
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 from training_episode_v2 import SHA, scrub, typed_command
 from training_export import _read_jsonl
 from training_images import ImageViews
 from trajectory_artifacts import atomic_write
+
+
+OFFICE_RELATIONSHIPS = (
+    'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+    'http://purl.oclc.org/ooxml/officeDocument/relationships',
+)
 
 
 def raw(ref):
@@ -41,9 +48,14 @@ class LayoutEvidence:
         self.views = ImageViews(self.root, manifest, self.events, catalog)
         self.scoped = defaultdict(list)
         self.renders = defaultdict(dict)
+        self.render_sources = set()
         self.outputs = defaultdict(set)
         self.views_by_image = defaultdict(list)
         self.previews = defaultdict(list)
+        self.page_previews = defaultdict(list)
+        self._indexed_page_previews = set()
+        self.request_fonts = {}
+        self.render_env_seen = set()
         self.repair_inputs = {}
         self.direct_inputs = defaultdict(list)
         self.tool_results = {}
@@ -55,19 +67,45 @@ class LayoutEvidence:
         self.by_seq = {e['seq']: e for e in self.events}
         self.steps = {s['after_snapshot']: s for s in _read_jsonl(self.root / 'steps.jsonl') if s.get('after_snapshot')}
         self.read_blob = lru_cache(maxsize=64)(self._read_blob)
-        completed = {e['data'].get('request_id') for e in self.events if e['kind'] == 'render.result'
-                     and e['data'].get('returncode') == 0}
+        self.render_completed = {e['data']['request_id']: e['seq'] for e in self.events
+                                 if e['kind'] == 'render.result' and e['data'].get('request_id')
+                                 and e['data'].get('returncode') == 0}
         for row in catalog:
             source = row.get('source') or {}
             sha = raw(row.get('original'))
             if sha and source.get('path'):
                 self.scoped[source.get('scope'), source['path'], sha].append(row)
-            if row['role'] == 'render-input' and sha and source.get('request_id') in completed:
-                self.renders[sha][source['request_id']] = source
+            if row['role'] == 'render-input' and sha and source.get('request_id'):
+                self.render_sources.add(sha)
+                if source['request_id'] in self.render_completed:
+                    self.renders[sha][source['request_id']] = source
             if row['role'] == 'render-output' and sha:
                 self.outputs[source.get('request_id')].add(sha)
+        req_source = {rid: (sha, src.get('source_parts_sha256'))
+                      for sha, by_rid in self.renders.items() for rid, src in by_rid.items()}
+        last_result = None
         for e in self.events:
             d = e['data']
+            if e['kind'] == 'render.result':
+                rid = d.get('request_id')
+                last_result = (rid, e['seq']) if (rid and d.get('returncode') == 0 and rid in req_source) else None
+            elif e['kind'] == 'render.environment' and d.get('source_sha256'):
+                key_env = (d['source_sha256'], d.get('source_parts_sha256'))
+                self.render_env_seen.add(key_env)
+                ff = d.get('font_files')
+                valid_ff = isinstance(ff, list) and all(isinstance(x, dict) and isinstance(x.get('sha256'), str) for x in ff)
+                rid = d.get('request_id')
+                if not rid and last_result is not None and req_source.get(last_result[0]) == key_env:
+                    rid = last_result[0]
+                if rid and valid_ff:
+                    fset = frozenset(x['sha256'] for x in ff)
+                    if rid in self.request_fonts and self.request_fonts[rid] != fset:
+                        self.request_fonts[rid] = None  # Ambiguous font environment: fail closed.
+                    elif rid not in self.request_fonts:
+                        self.request_fonts[rid] = fset
+                last_result = None
+            elif e['kind'] not in ('artifact.created',):
+                last_result = None
             item = d.get('item') or {}
             if item.get('type') in ('command_execution','file_change') and e['kind'] in ('item.started','item.completed'):
                 key = (d.get('thread_id') or e.get('thread_id'), item.get('id'))
@@ -97,7 +135,7 @@ class LayoutEvidence:
             elif e['kind'] == 'design.asset_crop' and d.get('call_id') is not None:
                 self.crops[d['source_path'], d['source_sha256']].append(e)
             elif e['kind'] == 'phase.input_images':
-                self.direct_inputs[e['phase_id']].extend(d.get('images', []))
+                self.direct_inputs[e['phase_id']].append(e)
             elif e['kind'] == 'host.tool_result' and d.get('delivery') == 'sent':
                 self.tool_results[e.get('phase_id'), d.get('thread_id'), d.get('turn_id'), d.get('call_id')] = e
             elif e['kind'] == 'item.completed' and (d.get('item') or {}).get('type') == 'image_view':
@@ -137,20 +175,160 @@ class LayoutEvidence:
                 return {'artifact_id': row['id'], 'sha256': sha}
         return None
 
-    def page_number(self, files, prefix, part):
+    def page_order(self, files, prefix):
         try:
             presentation, rels = [ET.fromstring(self.read_blob(files[prefix + p]['sha256']))
                                   for p in ('ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels')]
             targets = {r.get('Id'): posixpath.normpath(r.get('Target').lstrip('/') if r.get('Target').startswith('/')
                        else posixpath.join('ppt', r.get('Target'))) for r in rels
                        if r.get('Target') and r.get('Type', '').endswith('/slide') and r.get('TargetMode') != 'External'}
-            matches = []
-            for n, node in enumerate(presentation.findall('./{*}sldIdLst/{*}sldId'), 1):
-                if any(k.endswith('}id') and targets.get(v) == part for k,v in node.attrib.items()):
-                    matches.append(n)
-            return matches[0] if len(matches) == 1 else None
+            return [next((targets.get(v) for k, v in node.attrib.items() if k.endswith('}id')), None)
+                    for node in presentation.findall('./{*}sldIdLst/{*}sldId')]
         except (KeyError, TypeError, ET.ParseError):
+            return []
+
+    def page_number(self, files, prefix, part):
+        order = self.page_order(files, prefix)
+        return order.index(part) + 1 if order.count(part) == 1 else None
+
+    def page_fingerprint(self, snap, prefix, slide):
+        """Hash the OPC parts a static page can render, without its workspace path."""
+        files = snap['files']
+        unavailable = {item['path'] for item in snap.get('unavailable', [])}
+        hashes = {}
+
+        def digest(part):
+            path = prefix + part
+            sha = raw(files.get(path))
+            if path in unavailable or not isinstance(sha, str) or not SHA.fullmatch(sha):
+                raise ValueError('Missing original part hash')
+            return sha
+
+        def xml(part):
+            sha = digest(part)
+            body = self.read_blob(sha)
+            if body is None:
+                name = 'raw-blobs/' + sha
+                if self.views.content_hash(name) != sha:
+                    raise ValueError('Missing original XML')
+                body = (self.root / name).read_bytes()
+            return ET.fromstring(body)
+
+        def relations(part):
+            path = PurePosixPath(part)
+            rels = str(path.parent / '_rels' / (path.name + '.rels'))
+            if prefix + rels not in files and prefix + rels not in unavailable:
+                return rels, []
+            tree = xml(rels)
+            namespace = '{http://schemas.openxmlformats.org/package/2006/relationships}'
+            if tree.tag != namespace + 'Relationships' or any(rel.tag != namespace + 'Relationship' for rel in tree):
+                raise ValueError('Invalid OPC relationship part')
+            ids = [rel.attrib['Id'] for rel in tree]
+            if any(not ident for ident in ids) or len(set(ids)) != len(ids):
+                raise ValueError('Invalid OPC relationship identifiers')
+            return rels, list(tree)
+
+        def target_part(part, rel):
+            if rel.get('TargetMode', 'Internal') != 'Internal':
+                raise ValueError('External render dependency')
+            uri = urlsplit(rel.attrib['Target'])
+            name = unquote(uri.path)
+            if uri.scheme or uri.netloc or uri.query or uri.fragment or '\\' in name or not name:
+                raise ValueError('Unresolved OPC target')
+            name = posixpath.normpath(name.lstrip('/') if name.startswith('/') else posixpath.join(posixpath.dirname(part), name))
+            if name in ('.', '..') or name.startswith('../'):
+                raise ValueError('OPC target escapes package')
+            return name
+
+        def visit(part, *, requires=None):
+            if part in hashes:
+                return
+            hashes[part] = digest(part)
+            rels, entries = relations(part)
+            if prefix + rels in files:
+                hashes[rels] = digest(rels)
+            if part.endswith('.xml'):
+                ids = {rel.attrib['Id'] for rel in entries}
+                references = {value for node in xml(part).iter() for key, value in node.attrib.items()
+                              if key.startswith(tuple('{' + ns + '}' for ns in OFFICE_RELATIONSHIPS)) and value}
+                if references - ids:
+                    raise ValueError('Unresolved XML relationship identifier')
+            required = 0
+            for rel in entries:
+                namespace, _, kind = rel.attrib['Type'].rpartition('/')
+                standard = namespace in OFFICE_RELATIONSHIPS
+                if standard and kind == 'hyperlink':
+                    continue
+                name = target_part(part, rel)
+                # Notes and slide actions are not drawn on the static page. The
+                # master may list sibling layouts that this slide never uses.
+                if standard and (kind in ('notesSlide', 'slide') or (requires == 'theme' and kind == 'slideLayout')):
+                    continue
+                required += standard and kind == requires
+                visit(name, requires={'slideLayout': 'slideMaster', 'slideMaster': 'theme'}.get(kind) if standard else None)
+            if requires and required != 1:
+                raise ValueError('Missing or ambiguous inherited render part')
+
+        try:
+            presentation = xml('ppt/presentation.xml')
+            sizes = presentation.findall('./{*}sldSz')
+            if len(sizes) != 1 or any(int(sizes[0].attrib[key]) <= 0 for key in ('cx', 'cy')):
+                return None
+            # These presentation-level settings can change typography or table fills.
+            for tag in ('defaultTextStyle', 'embeddedFontLst'):
+                element = presentation.find('./{*}' + tag)
+                if element is not None:
+                    hashes[tag] = hashlib.sha256(ET.tostring(element)).hexdigest()
+            if presentation.find('./{*}embeddedFontLst/{*}embeddedFont') is not None:
+                # Resolve embedded fonts only with a package-wide match.
+                return None
+            _, entries = relations('ppt/presentation.xml')
+            for rel in entries:
+                if rel.attrib['Type'].endswith(('/tableStyles', '/theme')):
+                    visit(target_part('ppt/presentation.xml', rel))
+            visit(slide, requires='slideLayout')
+            # A part can retain its bytes while its declared content type changes.
+            types = xml('[Content_Types].xml')
+            defaults = {node.attrib['Extension'].lower(): node.attrib['ContentType']
+                        for node in types.findall('./{*}Default')}
+            overrides = {node.attrib['PartName']: node.attrib['ContentType']
+                         for node in types.findall('./{*}Override')}
+            content_types = {name: overrides.get('/' + name, defaults.get(name.rsplit('.', 1)[-1].lower()))
+                             for name in hashes if '/' in name}
+            if not all(content_types.values()):
+                return None
+            hashes['content_types'] = content_types
+            hashes['presentation_attributes'] = presentation.attrib
+            hashes['sldSz'] = dict(sizes[0].attrib)
+            # Hash only actual task-local font binaries (matching _stage_render_fonts); ignore path-dependent fonts.conf.
+            font_map = self._snap_font_map(snap)
+            if font_map is None:
+                return None
+            hashes['task_fonts'] = font_map
+            return hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        except (KeyError, TypeError, ValueError, ET.ParseError):
             return None
+
+    @staticmethod
+    def _snap_font_map(snap):
+        if not isinstance(snap, dict):
+            return None
+        unavailable = {item['path'] for item in snap.get('unavailable', [])}
+        if any(p.startswith('fonts/') and p.lower().endswith(('.ttf', '.otf')) for p in unavailable):
+            return None
+        out = {}
+        for p, ref in sorted((snap.get('files') or {}).items()):
+            if p.startswith('fonts/') and p.lower().endswith(('.ttf', '.otf')):
+                sha = raw(ref)
+                if not isinstance(sha, str) or not SHA.fullmatch(sha):
+                    return None
+                out[p] = sha
+        return out
+
+    @classmethod
+    def _snap_font_shas(cls, snap):
+        fmap = cls._snap_font_map(snap)
+        return None if fmap is None else frozenset(fmap.values())
 
     def index_previews(self, e, snap):
         files = snap['files']
@@ -165,7 +343,7 @@ class LayoutEvidence:
                 continue
             home = PurePosixPath(path).parent
             prefix = str(home / 'workspace') + '/'
-            fp, _ = fingerprints(files, prefix)
+            fp, package = fingerprints(files, prefix)
             for number, entry in state['page_previews'].items():
                 if not isinstance(entry, dict) or fp != entry.get('workspace_fingerprint') or not number.isdigit():
                     continue
@@ -181,42 +359,143 @@ class LayoutEvidence:
                 record = {'page': int(number), 'source': source, 'sha': sha,
                           'render_source': entry.get('source_hash'), 'seq': e['seq'], 'phase_id': e['phase_id'],
                           'pdf':raw(files.get(str(PurePosixPath(source).parent / 'deck.pdf'))),
-                          'render_snapshot':snap['id'], 'state_ref':files[path]}
+                          'render_snapshot':snap['id'], 'state_ref':files[path],
+                          'scope':snap['scope'], 'package':package}
                 if not self.previews[key] or self.previews[key][-1] != record:
                     self.previews[key].append(record)
+                if self.page_number(files, prefix, part) == record['page']:
+                    self.index_page_preview(snap, prefix, part, record)
+
+    def index_page_preview(self, snap, prefix, part, record):
+        seen_key = (record['scope'], record['source'], record['sha'], record['package'], record['page'])
+        if seen_key in self._indexed_page_previews:
+            return
+        snap_fonts = self._snap_font_shas(snap)
+        if snap_fonts is None:
+            return
+        requests = self.render_requests(record, record['package'], record['page'], record['seq'] + 1, snap_fonts=snap_fonts)
+        if requests:
+            fingerprint = self.page_fingerprint(snap, prefix, part)
+            if fingerprint:
+                self._indexed_page_previews.add(seen_key)
+                completed = max(self.render_completed[rid] for rid in requests)
+                self.page_previews[fingerprint, record['page']].append((completed, record))
+
+    def index_frozen_previews(self, e, snap):
+        # Execution.freeze records the native validation result and actual PNGs
+        # together in the host validation snapshot.
+        if snap.get('reason') != 'host.validation':
+            return
+        files = snap['files']
+        receipt = files.get('render.json')
+        candidate = raw(files.get('result.pptx'))
+        if not receipt or not candidate:
+            return
+        try:
+            render = json.loads(self.read_blob(receipt['sha256']) or b'{}')
+        except (KeyError, ValueError):
+            return
+        if not isinstance(render, dict) or render.get('ok') is not True or render.get('selected_page_export') is not False:
+            return
+
+        scope = snap['scope']
+        token = '$' + scope.upper() + '/'
+        prefix = '.pptx-agent/result/workspace/'
+        fp, package = fingerprints(files, prefix)
+        order = self.page_order(files, prefix)
+        images = render.get('pages')
+        pdf_name = render.get('pdf')
+        if (fp != render.get('workspace_fingerprint') or not order
+                or not isinstance(images, list) or len(images) != len(order)
+                or render.get('page_numbers') != list(range(1, len(order) + 1))
+                or not isinstance(pdf_name, str) or not pdf_name.startswith(token)):
+            return
+        pdf_path = pdf_name[len(token):]
+        pdf = raw(files.get(pdf_path))
+        if not pdf:
+            return
+        base = PurePosixPath(pdf_path).parent
+        for page, (part, name) in enumerate(zip(order, images), 1):
+            source = str(base / f'slide-{page}.png')
+            sha = raw(files.get(source))
+            if not part or order.count(part) != 1 or name != token + source or not sha:
+                continue
+            record = {'page': page, 'source': source, 'sha': sha, 'render_source': render.get('source_hash'),
+                      'seq': e['seq'], 'phase_id': e['phase_id'], 'pdf': pdf, 'require_pdf': True,
+                      'render_snapshot': snap['id'], 'state_ref': receipt, 'scope': scope, 'package': package,
+                      'reviewed_candidate': candidate}
+            self.index_page_preview(snap, prefix, part, record)
+
+    def _request_fonts_match(self, rid, render_source, package, snap_fonts):
+        if snap_fonts is None:
+            return True
+        if rid in self.request_fonts:
+            return self.request_fonts[rid] == snap_fonts
+        if (render_source, package) in self.render_env_seen:
+            return False
+        return True
+
+    def render_requests(self, preview, package, page, before_seq=None, *, snap_fonts=None):
+        return {rid for rid, src in self.renders[preview['render_source']].items()
+                if package and src.get('source_parts_sha256') == package
+                and (not src.get('exported_pages') or page in src['exported_pages'])
+                and (before_seq is None or self.render_completed[rid] < before_seq)
+                and (not preview.get('pdf') or preview['pdf'] in self.outputs[rid]
+                     or (not preview.get('require_pdf') and not self.outputs[rid]))
+                and self._request_fonts_match(rid, preview['render_source'], package, snap_fonts)}
 
     def picture(self, version, row, *, after):
         target_page = row['page'] if after else row.get('before_page')
         if not version or not version['sha'] or target_page is None:
             return {}
         key = (version['scope'], version['path'], version['fp'])
-        candidates = []
-        for p in self.previews[key]:
+        for p in sorted(self.previews[key], key=lambda p: p['seq'], reverse=not after):
             if ((p['page'] != target_page and p.get('xml_sha') != version['sha'])
                     or (after and p['phase_id'] != row['phase_id'])
-                    or (after and not row['patch_seq'] <= p['seq'] < row['next_patch_seq']) or (not after and p['seq'] > row['patch_seq'])):
+                    or (after and not row['patch_seq'] <= p['seq'] < row['next_patch_seq'])
+                    or (not after and p['seq'] >= row['patch_seq'])):
                 continue
-            candidates.append(p)
-        if not candidates:
-            return {}
-        candidates.sort(key=lambda p: p['seq'])
-        p = candidates[0] if after else candidates[-1]
+            proof = self.preview_picture(p, version['scope'], version['package'], target_page, row, after=after)
+            if proof:
+                return proof
+        if not after:
+            snap = self.views.snapshot(row['before_snapshot'])
+            prefix = version['path'][:-len(row['slide_part'])]
+            fingerprint = self.page_fingerprint(snap, prefix, row['slide_part'])
+            if fingerprint:
+                candidates = self.page_previews[fingerprint, target_page]
+                for _, p in sorted(candidates, key=lambda item: (item[0], item[1]['seq']), reverse=True):
+                    if p['seq'] >= row['patch_seq']:
+                        continue
+                    proof = self.preview_picture(p, p['scope'], p['package'], target_page, row, after=False)
+                    if proof:
+                        return {**proof, 'matched_by': 'page_render_fingerprint'}
+        return {}
+
+    def preview_picture(self, p, scope, package, target_page, row, *, after):
         source, sha = p['source'], p['sha']
-        artifact = self.artifact(version['scope'], source, sha)
+        artifact = self.artifact(scope, source, sha)
         if not artifact and p.get('artifact_id'):
             exact = self.by_id.get(p['artifact_id'])
             if exact and raw(exact['original']) == sha and self.views.content_hash(exact['path']) == sha:
                 artifact = {'artifact_id':exact['id'], 'sha256':sha}
         if not artifact:
             return {}
+        target_snap = self.views.snapshot(row['after_snapshot'] if after else row['before_snapshot'])
+        target_fonts = self._snap_font_shas(target_snap)
+        if target_fonts is None:
+            return {}
+        if not after and p.get('render_snapshot'):
+            render_fonts = self._snap_font_shas(self.views.snapshot(p['render_snapshot']))
+            if render_fonts is None or render_fonts != target_fonts:
+                return {}
         reported = self.renders[p['render_source']]
-        requests = {rid for rid,src in reported.items()
-                    if (not src.get('exported_pages') or target_page in src['exported_pages'])
-                    and src.get('source_parts_sha256') == version['package'] and version['package']
-                    and (not p.get('pdf') or not self.outputs[rid] or p['pdf'] in self.outputs[rid])}
+        requests = self.render_requests(p, package, target_page, None if after else row['patch_seq'], snap_fonts=target_fonts)
+        if p['render_source'] in self.render_sources and not reported:
+            return {}
         if any(src.get('source_parts_sha256') for src in reported.values()) and not requests:
             return {}
-        views = self.views_by_image[version['scope'],source,sha] + self.views_by_image[row['phase_id'],source,sha]
+        views = self.views_by_image[scope,source,sha] + self.views_by_image[row['phase_id'],source,sha]
         observed = [v['seq'] for v in views if v.get('phase_id') == row['phase_id'] and
                     (row['patch_seq'] <= v['seq'] < row['next_patch_seq'] if after else v['seq'] < row['patch_seq'])]
         proof = {k:p[k] for k in ('render_snapshot','state_ref') if k in p}
@@ -234,7 +513,19 @@ class LayoutEvidence:
             if (page.get('page') != target_page or native.get('part') != row['slide_part']
                     or native.get('workspace') != row['workspace'] or native.get('page_sha256') != old['sha']):
                 continue
-            for slot in self.direct_inputs[row['phase_id']]:
+            candidate = payload.get('artifact_sha256')
+            if not candidate or self.reviewed_seed(row, old, exact=True) != candidate:
+                continue
+            snap = self.views.snapshot(row['before_snapshot'])
+            prefix = old['path'][:-len(row['slide_part'])]
+            fingerprint = self.page_fingerprint(snap, prefix, row['slide_part'])
+            if not any(p.get('reviewed_candidate') == candidate and p['seq'] < row['patch_seq']
+                       and p['sha'] == page.get('reviewed_image_sha256')
+                       for _, p in self.page_previews[fingerprint, target_page]):
+                continue
+            slots = (slot for e in self.direct_inputs[row['phase_id']] if e['seq'] < row['patch_seq']
+                     for slot in e['data'].get('images', []))
+            for slot in slots:
                 if (slot.get('sha256') and slot['sha256'] == page.get('sha256') and slot.get('scope') == old['scope']
                         and slot.get('path') == page.get('file') and slot.get('artifact_id')):
                     artifact = self.views.exact_artifact(old['scope'], slot['path'], slot['sha256'], slot['artifact_id'])
@@ -256,7 +547,7 @@ class LayoutEvidence:
                             'crop':d['crop'], 'author_view_event_seq':result['seq']}
         return None
 
-    def reviewed_seed(self, row, old):
+    def reviewed_seed(self, row, old, *, exact=False):
         scope = old['scope']
         prior = self.views.snapshot(row['before_snapshot']).get('files', {})
         for e in reversed(self.seeds[row['workspace']]):
@@ -274,6 +565,10 @@ class LayoutEvidence:
                 continue
             parts = receipt.get('baseline_parts') or {}
             prefix = row['workspace'][len(token):] + '/'
+            if exact:
+                present = {p[len(prefix):]: raw(ref) for p, ref in prior.items() if p.startswith(prefix)}
+                if present != {p: ref.get('hash') for p, ref in parts.items()} or not all(present.values()):
+                    continue
             if (receipt.get('binding') == d.get('binding') and prefix == str(receipt.get('workspace_relative')) + '/'
                     and old['sha'] and (parts.get(row['slide_part']) or {}).get('hash') == old['sha']
                     and all(raw(prior.get(prefix+p)) == (parts.get(p) or {}).get('hash') and p in parts
@@ -369,6 +664,7 @@ class LayoutEvidence:
             prior = previous.get(scope)
             previous[scope] = snap
             self.index_previews(e, snap)
+            self.index_frozen_previews(e, snap)
             if not prior or prior.get('phase_id') != snap.get('phase_id'):
                 continue
             if snap.get('reason') == 'host.validation':

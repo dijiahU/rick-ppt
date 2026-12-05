@@ -50,15 +50,22 @@ FEELING_STYLE = re.compile(
     r'高级|简洁|简约|克制|专业|现代|极简|低调|商务|大气|时尚|精致|干净|沉稳|典雅|优雅|华丽|留白|编辑设计|'
     r'整体|风格|感觉|感|气质|并且|以及|而且|且|与|和|的|很|非常|有|'
     r'\b(?:premium|sleek|clean|simple|minimal(?:ist)?|restrained|professional|modern|elegant|and|or|very)\b', re.I)
-SOCIAL_OCCASION = re.compile(r'婚|寿|生日|年会|庆|招新|迎新|晚会|派对|节日|团建|颁奖')
+_CELEBRATION = (r'(?:婚礼|婚宴|订婚|结婚|寿宴|贺寿|祝寿|大寿|生日|年会|庆典|庆功|周年庆|开业庆|'
+                r'校庆|院庆|节庆|晚会|派对|节日|颁奖)(?!率|法|登记|经济|产业|市场|统计|数据|消费|成本|机制|研究|分析|调研|报告|趋势|论文|政策|法规)')
+SOCIAL_OCCASION = re.compile(_CELEBRATION + r'|招新|迎新|团建|喜庆')
 SOCIAL_FEELING = re.compile(r'克制|冷静|极简|低调')
 # Festive occasions need the celebration itself, not only warmth (2026-11-22: a wedding plan
 # with 温暖、亲切、会心 passed and the deck came out as a muted nostalgic film).
-FESTIVE_OCCASION = re.compile(r'婚|寿|生日|年会|庆|晚会|派对|节日|颁奖|典礼')
+FESTIVE_OCCASION = re.compile(_CELEBRATION)
+MEMORIAL_OCCASION = re.compile(r'追悼|悼念|统计分析|成本分析|机制研究|学术论文|市场调研|消费分析')
+SUPPLIED_DESIGN = re.compile(
+    r'^(?:(?:请)?(?:使用|只用|沿用|采用|参照)(?:我(?:提供|上传|自带)的|随附的?|附件(?:中|里)的?|'
+    r'用户提供的|外部)(?:参考|模板)|(?:please\s+)?(?:use|follow|reuse)\s+(?:only\s+)?'
+    r'(?:my|the supplied|the attached|the provided|the external)\s+(?:design\s+)?(?:reference|template)\b)', re.I | re.M)
 FESTIVE_FEELING = re.compile(r'喜庆|欢乐|喜悦|热闹|庆祝|欢庆|欢快|开心|快乐|幸福|甜蜜|祝福|喜气|celebrat|joy|festive|happy', re.I)
 PEOPLE = re.compile(r'人|成员|社员|队员|同学|大家|团队|合影|群像|新郎|新娘|亲友|朋友|宾客|嘉宾|师生|学生|员工|观众')
 PLAN_MISSING = '这页是封面、收尾或关键页，先提交 page_plan，再判断渲染是否达到设计单，不合格就按设计单重做'
-ORDINARY_PLAN_MISSING = '这页还没有设计单。每一页（包括普通页）都先提交 kind=ordinary 的 page_plan（takeaway、relationship、reading_order、device、anchor、form、average、reference），再按它检查这张渲染图。'
+ORDINARY_PLAN_MISSING = '这页还没有设计单。每一页（包括普通页）都先提交 kind=ordinary 的 page_plan（takeaway、relationship、reading_order、device、anchor、form、average），再按它检查这张渲染图。'
 PLAN_CHECK = ('对照这张图检查三件事——主角是否就是 hero、视线是否按 reading_order 走、visual_idea 是否真的做出来了；'
               '没有做到就改，不要改写设计单去迁就现状。')
 GENERIC_STYLE = re.compile(
@@ -134,15 +141,17 @@ def deck_plan_issues(plan):
             for n, value in enumerate(values, 1):
                 if not isinstance(value, str) or sum(ch.isalnum() for ch in value) < size:
                     issues.append(f'{field} 第 {n} 条必须是至少 {size} 个字的文字。')
-    if any(isinstance(plan.get(field), str) and SOCIAL_OCCASION.search(plan[field])
-           for field in ('occasion', 'audience', 'feeling')):
+    occasions = [plan[field] for field in ('occasion', 'audience')
+                 if isinstance(plan.get(field), str) and not MEMORIAL_OCCASION.search(plan[field])]
+    if (any(SOCIAL_OCCASION.search(text) for text in occasions)
+            or (isinstance(feeling, str) and SOCIAL_OCCASION.search(feeling))):
         expectations = plan.get('expectations')
         if ((isinstance(feeling, str) and SOCIAL_FEELING.search(feeling))
                 or not (isinstance(expectations, list) and any(
                     isinstance(value, str) and PEOPLE.search(re.sub(r'无人|人工|机器人', '', value))
                     for value in expectations))):
             issues.append('这是庆典或社交场合，观众期待热闹和看到人')
-        if (any(isinstance(plan.get(field), str) and FESTIVE_OCCASION.search(plan[field]) for field in ('occasion', 'audience'))
+        if (any(FESTIVE_OCCASION.search(text) for text in occasions)
                 and not (isinstance(feeling, str) and FESTIVE_FEELING.search(feeling))):
             issues.append('这是庆典场合：feeling 里要写出庆祝类情绪（喜庆、欢乐、喜悦、热闹、幸福等），温馨可以和它们并存。')
     return issues
@@ -214,7 +223,7 @@ class PageDesignInputs:
                  'inputSchema': {'type': 'object', 'properties': {
                                   'page_id': {'type': 'string', 'description': 'Required for context and page_plan. Omit for deck_plan.'},
                                   'action': {'type': 'string', 'enum': ['context', 'deck_plan', 'page_plan'],
-                                             'description': 'Default context. For deck_plan provide occasion, audience, feeling, expectations, subject and wrong_looks, with optional references. Submit page_plan before building or editing each page. Key plans require all eight design fields. Ordinary plans require takeaway, relationship, reading_order and device. Both kinds require anchor, form and average, and reference when the library is present.'},
+                                             'description': 'Default context. For deck_plan provide occasion, audience, feeling, expectations, subject and wrong_looks, with optional references. Submit page_plan before building or editing each page. Key plans require all eight design fields. Ordinary plans require takeaway, relationship, reading_order and device. Both kinds require anchor, form and average.'},
                                   'occasion': {'type': 'string', 'description': 'Deck occasion and how the slides will be shown.'},
                                   'audience': {'type': 'string', 'description': 'Who is watching and their relationship to the speaker.'},
                                   'feeling': {'type': 'string', 'description': 'Two to four words for how the audience should feel. Social occasions cannot use 克制、冷静、极简 or 低调.'},
@@ -225,7 +234,7 @@ class PageDesignInputs:
                                   'kind': {'type': 'string', 'enum': ['key', 'ordinary'],
                                            'description': 'Required for page_plan. On a context call, key flags a page that needs a key plan.'},
                                   'reading_order': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'items': {'type': 'string'}},
-                                  'reference': {'type': 'string', 'description': 'For page_plan, enter a page ID from pptx_reference_library action=inspire or search, or craft-1 through craft-6 from action=craft.'},
+                                  'reference': {'type': 'string', 'description': 'For page_plan, enter a library page ID, craft-1 through craft-6, or a reference listed in deck-plan.json. If this page needs no reference, use 无： with the reason.'},
                                   'anchor': {'type': 'string', 'description': 'For page_plan: the concrete real-world thing this page is anchored to — real numbers or labelled example data, an actual quote, a specific person or scene.'},
                                   'form': {'type': 'string', 'description': 'For page_plan: the real-world object or document whose form this page borrows (receipt, bag label, badge, ticket, minutes, calendar...), or 无： with the reason.'},
                                   'average': {'type': 'string', 'description': 'For page_plan: the most common, average layout for this content, which this page will not use.'},
@@ -279,13 +288,25 @@ class PageDesignInputs:
         page_id = args.get('page_id')
         issues = plan_issues(args)
         reference = args['reference'].strip() if isinstance(args.get('reference'), str) else ''
-        if (reference_library.root(self.cfg).is_dir() and reference not in CRAFT_REFERENCES
-                and (not reference or not reference_library.has_page(self.cfg, reference))):
-            issues.append(REFERENCE_REQUIRED)
         try:
             deck_plan = read_deck_plan(self.job)
         except (OSError, ValueError):
             deck_plan = {}
+        declared = deck_plan.get('references')
+        declared = declared if isinstance(declared, list) else []
+        no_reference = re.fullmatch(r'无\s*[：:]\s*\S.*', reference)
+        if reference_library.root(self.cfg).is_dir() and not no_reference:
+            if reference:
+                if reference not in CRAFT_REFERENCES and reference not in declared and not reference_library.has_page(self.cfg, reference):
+                    issues.append(REFERENCE_REQUIRED)
+            elif not declared:
+                try:
+                    request = json.loads(read_scoped(self.job, 'request.json', 200000))
+                except (OSError, ValueError):
+                    request = {}
+                if not isinstance(request, dict) or not any(
+                        SUPPLIED_DESIGN.search(str(request.get(key) or '').strip()) for key in ('brief', 'style')):
+                    issues.append(REFERENCE_REQUIRED)
         if args.get('kind') == 'key' and not deck_plan:
             issues.insert(0, DECK_PLAN_MISSING)
         fields = PLAN_FIELDS | {'device'} if args.get('kind') == 'ordinary' else PLAN_FIELDS

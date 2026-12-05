@@ -799,6 +799,34 @@ class PolishTests(unittest.TestCase):
         self.assertEqual(receipt['round'], 1)
         self.assertEqual([n for n, _ in self.calls], ['repair-1'])
 
+    def test_carried_required_after_polish_enters_required_repair(self):
+        first = {}
+        def review(body, rendered, packet, payload, number):
+            value = self.passed(body, number, required=number == 2)
+            if number == 1:
+                first.update(value)
+            if number == 2:
+                compared(first, value)
+                value['visual']['carried_findings'] = [{'id': 'F9', 'prior_id': 'F1'}]
+                value['content']['findings'] = [{'id': 'C1', 'pages': [1], 'severity': 'required',
+                                                 'route': 'native_repair', 'observation': 'A label needs more contrast.'}]
+            return value
+        self.run.review.side_effect = review
+        self.action = 'change'
+        with patch('design_feedback.unchanged_pages', return_value={1}), \
+                patch('design_feedback.restore_baseline', side_effect=self.fake_restore) as restore:
+            _, receipt = self.execute()
+        restore.assert_not_called()
+        self.assertEqual(receipt['round'], 3)
+        self.assertEqual([n for n, _ in self.calls], ['repair-1', 'repair-2'])
+        self.assertNotIn('OPEN REQUIRED FINDINGS', self.prompts[0])
+        prompt = self.prompts[1]
+        self.assertIn('Read review-findings-2-', prompt)
+        inline = json.loads(prompt.split('OPEN REQUIRED FINDINGS:\n', 1)[1].splitlines()[0])
+        self.assertEqual([(f['id'], f['role']) for f in inline], [('C1', 'content'), ('F9', 'visual')])
+        self.assertEqual(inline[0]['pages'], [1])
+        self.assertIn('contrast', inline[0]['observation'])
+
     def test_equivalent_polish_with_a_resolved_suggestion_is_kept(self):
         first = {}
         def review(body, rendered, packet, payload, number):

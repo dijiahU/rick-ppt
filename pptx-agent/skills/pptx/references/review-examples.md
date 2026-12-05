@@ -1,4 +1,4 @@
-# Examples from the 68-deck review
+# Review failure and repair calibration examples
 
 Recognize the problem; do not prescribe one layout.
 

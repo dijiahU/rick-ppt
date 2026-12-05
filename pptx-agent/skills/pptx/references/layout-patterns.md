@@ -21,9 +21,8 @@ Choose patterns by the page relationship. Use pptx_reference_library (action=sea
 | **Section opener** (one big line on a full colour or with one illustration) | chapter breaks | lesson stages | report sections (only in long decks) |
 | **Repeatable feature template** (same grid, new content) | a series of parallel items | parallel cases or regions | one slide per workstream |
 
-Use one palette and type system. Follow art-direction.md for layout reuse and rhythm.
+Use one palette and type system suited to the deck's occasion (whether lesson, report, academic talk, or live storytelling). Follow art-direction.md for layout reuse and rhythm.
 
-Build them natively: numbers and labels as editable text, circles and bars as native
-shapes sized to the data, connectors for flows, real pictures for subjects. Never keep a
+Build them natively: numbers and labels as editable text, quantitative charts as real data-bound charts (see `charts.md`) or proportionally accurate native shapes, connectors for flows, real pictures for subjects. Never keep a
 library slide's sample text or stock pictures; borrow the arrangement, or edit the
 template itself with the deck's own content.

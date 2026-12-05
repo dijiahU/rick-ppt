@@ -1,4 +1,5 @@
 import base64, hashlib, io, json, sys, tempfile, unittest
+import threading
 from pathlib import Path
 from unittest import mock
 from PIL import Image, ImageDraw
@@ -40,7 +41,7 @@ class DesignStudyTest(unittest.TestCase):
                   'rejected': [{'id': '#04', 'reason': 'duplicate'}],
                   'refined_palette': {'background': 'ffffff', 'text': '111111', 'muted': 'aaaaaa',
                                       'primary': '284565', 'accent': 'F06030', 'rationale': 'sampled shadows'}}
-        session = mock.Mock()
+        session = mock.Mock(lock=threading.RLock())
         session.ask.return_value = {'model': 'fake', 'adapter': 'agy_cli', 'structured': result}
         tool = design_study.DesignStudy({}, self.job, art_session=session)
         with mock.patch.object(claude_vision, 'ask') as once:
@@ -106,18 +107,20 @@ class DesignStudyTest(unittest.TestCase):
                 self.assertFalse(reply['success'])
                 ask.assert_not_called()
 
-    def test_realism_cache_is_bound_to_the_image_shown_to_curation(self):
+    def test_thumbnail_realism_always_gets_a_detailed_check(self):
         candidates = self.candidates(2)
         first, second = [c['file'] for c in candidates]
         digests = {name: hashlib.sha256((self.job / name).read_bytes()).hexdigest() for name in (first, second)}
-        selected = [{'id': f'#{i:02d}', 'file': name, 'realism_verdict': 'some_tells',
+        selected = [{'id': f'#{i:02d}', 'file': name, 'realism_verdict': verdict,
                      'realism_tells': ['waxy skin'], 'why': 'Use available light.'}
-                    for i, name in enumerate((first, second), 1)]
+                    for i, (name, verdict) in enumerate(zip((first, second), ('convincing', 'some_tells')), 1)]
         def curate(*args, **kwargs):
             # Regenerate the other candidate while the advisor still sees the original contact sheet.
             Image.new('RGB', (10, 10), 'white').save(self.job / second)
-            return {'model': 'advisor', 'structured': {'selected': selected, 'rejected': [], 'refined_palette': {}}}
+            reported = [{**selected[0], 'realism_review_resolution': 'full'}, selected[1]]
+            return {'model': 'advisor', 'structured': {'selected': reported, 'rejected': [], 'refined_palette': {}}}
         session = mock.Mock()
+        session.lock = threading.RLock()
         session.ask.side_effect = curate
         tool = design_study.DesignStudy({}, self.job, art_session=session)
         reply = tool._curate({'candidates': candidates})
@@ -129,16 +132,11 @@ class DesignStudyTest(unittest.TestCase):
         session.ask.reset_mock()
         with mock.patch.object(claude_vision, 'ask') as stateless, \
                 mock.patch.object(tool, '_realism', return_value={'status': 'self_check'}) as realism:
-            for name in (first, second):
+            for n, name in enumerate((first, second), 1):
                 reply = tool._asset_check({'file': name, 'detail': 'skin texture', 'realism': True})
                 verdict = json.loads(reply['contentItems'][0]['text'])['realism']
-                if name == first:
-                    self.assertEqual(verdict, {'status': 'reviewed', 'verdict': 'some_tells', 'tells': ['waxy skin'],
-                                               'fix': 'Use available light.', 'by': 'claude:advisor', 'source': 'curation'})
-                    realism.assert_not_called()
-                else:
-                    realism.assert_called_once()
-                    self.assertEqual(verdict, {'status': 'self_check'})
+                self.assertEqual(realism.call_count, n)
+                self.assertEqual(verdict, {'status': 'self_check'})
             session.ask.assert_not_called()
             stateless.assert_not_called()
 
@@ -154,12 +152,19 @@ class DesignStudyTest(unittest.TestCase):
             'file_sha256': {name: h2},
             'selected': [
                 {'id': '#01', 'file': name, 'sha256': h1, 'realism_verdict': 'convincing', 'realism_tells': [], 'why': 'old'},
-                {'id': '#02', 'file': name, 'sha256': h2, 'realism_verdict': 'obviously_generated', 'realism_tells': ['plastic'], 'why': 'new'},
+                {'id': '#02', 'file': name, 'sha256': h2, 'realism_verdict': 'obviously_generated',
+                 'realism_review_resolution': 'full', 'realism_tells': ['plastic'], 'why': 'new'},
             ],
         }))
         verdict = self.tool._curated_realism(name, h2)
         self.assertEqual(verdict['verdict'], 'obviously_generated')
         self.assertEqual(verdict['tells'], ['plastic'])
+        self.assertIsNone(self.tool._curated_realism(name, h1))
+        with mock.patch.object(self.tool, '_realism', return_value={'status': 'self_check'}) as review:
+            self.tool._asset_check({'file': name, 'realism': True, 'detail': 'face'})
+            review.assert_not_called()
+            self.tool._asset_check({'file': name, 'realism': True, 'detail': 'face', 'crop': [0.25, 0, 0, 0]})
+            review.assert_called_once()
 
     def test_realism_prefers_persistent_session_then_falls_back(self):
         session = mock.Mock()
@@ -183,6 +188,8 @@ class DesignStudyTest(unittest.TestCase):
         items = self.candidates(2)
         (self.job / 'design-brief.json').write_text('{"feeling":"delight"}')
         session = mock.Mock()
+        session.lock = threading.RLock()
+        session.has_director_brief = True
         session.ask.side_effect = claude_vision.ClaudeUnavailable('offline')
         tool = design_study.DesignStudy({}, self.job, art_session=session)
         answer = {'model': 'advisor', 'structured': {'selected': [{'id': '#01', **items[0], 'role': 'hero_photo'}],
@@ -194,8 +201,21 @@ class DesignStudyTest(unittest.TestCase):
         self.assertIn('delight', once.call_args.args[1])
         self.assertEqual(once.call_args.kwargs['slot'], 'advisor')
 
+    def test_curation_sends_cached_brief_and_style_before_any_director_turn(self):
+        items = self.candidates(2)
+        (self.job / 'design-brief.json').write_text('{"feeling":"delight"}')
+        (self.job / 'deck-style.json').write_text('{"register":"quiet"}')
+        session = mock.Mock(lock=threading.RLock(), has_director_brief=False)
+        session.ask.return_value = {'model': 'fixture', 'structured': {'selected': [{'id': '#01', **items[0]}],
+                                    'rejected': [], 'refined_palette': {}}}
+        tool = design_study.DesignStudy({}, self.job, art_session=session)
+        self.assertTrue(tool._curate({'candidates': items})['success'])
+        prompt = session.ask.call_args.args[0]
+        self.assertIn('delight', prompt)
+        self.assertIn('quiet', prompt)
+
     def test_single_migration_reuses_session_and_can_fall_back(self):
-        session = mock.Mock()
+        session = mock.Mock(lock=threading.RLock())
         tool = design_study.DesignStudy({}, self.job, art_session=session)
         answer = {'model': 'fake', 'structured': {'decision': 'read margin', 'principle': 'scale',
                   'migrations': [{'distance': d, 'page': d} for d in ('near', 'middle', 'far')]}}

@@ -70,12 +70,13 @@ class ArtDirectorSession:
                 self.slot = name
                 break
         self.trajectory = trajectory
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.closed = False
         self.process = None
         self.conversation_id = None
         self.session_id = uuid.uuid4().hex
         self.seq = 0
+        self._director_turn_completed = False
         self._cancel = threading.Event()
         self._temp = tempfile.TemporaryDirectory(prefix='pptx-art-director-')
         self.staging_root = Path(self._temp.name).resolve()
@@ -88,6 +89,14 @@ class ArtDirectorSession:
         value = _agy_slot(cfg, slot)
         return value is not None and all(self.config.get(key) == value.get(key)
                                          for key in ('executable', 'model', 'effort', 'settings_override'))
+
+    @property
+    def has_director_brief(self):
+        return self._director_turn_completed and bool(self.process is not None or self.conversation_id)
+
+    def clear_director_brief(self):
+        with self.lock:
+            self._director_turn_completed = False
 
     def _start(self, timeout):
         value = self.config
@@ -147,9 +156,6 @@ class ArtDirectorSession:
                                       ensure_ascii=False) + '\n').encode())
         with selectors.DefaultSelector() as selector:
             def wait_io():
-                retry_of = None
-                attempt_index = 0
-                phase_id = uuid.uuid4().hex
                 while True:
                     if self._cancel.is_set():
                         raise SessionCancelled('agy turn cancelled')
@@ -202,6 +208,7 @@ class ArtDirectorSession:
                 raise claude_vision.ClaudeUnavailable('Art director session unavailable')
             if self.seq and self.process is None and not self.conversation_id:
                 self.session_id = uuid.uuid4().hex
+                self._director_turn_completed = False
             started = time.monotonic()
             turn_deadline = started + timeout
             self.seq += 1
@@ -297,6 +304,8 @@ class ArtDirectorSession:
                     prompt = claude_vision._schema_prompt('Correct your previous answer. Return only the requested JSON.', schema)
                     staged = []
                     corrected = True
+                if stage == 'director':
+                    self._director_turn_completed = True
                 details = {'conversation_id': self.conversation_id, 'seconds': round(time.monotonic() - started, 2),
                            'model': self.config['model'], 'usage': usage}
                 record(self.trajectory, 'emit', 'art_director.turn', {'stage': stage, 'turn': self.seq, **details})

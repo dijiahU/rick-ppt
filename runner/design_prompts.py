@@ -216,25 +216,24 @@ User request:
 {req_json}
 {attachments}{vault_block}
 Design standards to enforce:
-1. **Decode the real room and emotion (not style buzzwords)**:
-   - `feeling` must name genuine human emotions or room atmosphere (e.g. 好奇、屏息、顿悟、温暖笃定、锋利紧迫), never empty style labels like "简洁高级" or "现代专业".
-   - For celebratory/social occasions, name joyful human presence; for technical/academic/editorial talks, aim for the precision of Financial Times graphics, Swiss exhibition catalogs, Massimo Vignelli, or Kenya Hara — quiet does not mean plain.
-   - `wrong_looks` must name specific clichés that would ruin THIS topic (e.g. "深蓝科技风配霓虹发光线条", "每页标题下放三张等宽浅灰卡片").
-2. **Build one cohesive, LUMINOUS, NON-CLICHÉ visual world (`visual_direction`)**:
-   - **TRUE REGISTER CALIBRATION**: Match `register` honestly to the occasion—product launches, consumer hardware keynotes, brand pitches, and advertising decks MUST use `register: "expressive"` (dramatic dark/light polarity breaks, full-bleed product photography, bold display contrast), NEVER `restrained` corporate white! Reserve `restrained` for financial briefings, academic papers, or board/training decks—and even restrained decks need deliberate tonal rhythm and visual richness rather than sterile monotony.
-   - **DUAL PALETTE BAN (1st-gen AND 2nd-gen AI clichés)**: NEVER choose 1st-gen generic **dark navy/slate blue (`#102030`–`#284565`) + orange/coral (`#C84B20`–`#F07030`) on cool grey**, AND NEVER choose 2nd-gen **muddy "pseudo-literary Morandi" dirty yellow-beige (`#F3EFE8`/`#EFECE2`) + muddy olive/moss green + dull ochre brown**! Keep light surfaces crisp, luminous, and atmospheric (pure gallery white, alabaster-pearl daylight, or subtle directional light depth) paired with crisp deep ink and decisive, clean semantic accents; use deep velvety obsidian/midnight/charcoal dark slides for dramatic contrast peaks. Note in `surface_and_palette` that final `deck-style.json` colours will be refined during reference/photo curation so cover and body pages inhabit ONE unified lighting world.
-   - Keep `allow_warm_ground=false` unless the subject truly earns a crisp warm-editorial/museum light world (never muddy grey-yellow; explain why in `warm_ground_reason`, otherwise `""`).
-   - `signature_devices` and `quiet_system` (`ground`, `display`, `mark`, each >= 8 characters) should deliver refined, tactile modern craft (layered elevation with subtle ambient shadows, translucent frosted tint badges, crisp pill indicators, dashed threshold scales, subtle edge folio) rather than repeating a mechanical full-width clerical header line + bottom footer line on every single slide!
-3. **Choreograph the deck as a rich, non-monotonous sequence (`page_blueprint`)**:
+1. **FIRST AND MOST IMPORTANT — Determine the right style for this task BEFORE anything else**:
+   - Before picking colors, layouts, references, or images, decide what visual style, surface tone, emotional temperature, and level of restraint genuinely **fit** this specific task, setting, audience, and subject. **Appropriate fit always outweighs flashiness, trendiness, or slick agency polish.**
+   - *Illustrative example*: An academic conference paper oral talk normally wants clean, bright, high-clarity slides (mostly crisp light grounds, clean high-contrast readable colors, authentic paper figures/charts), building rhythm through typography, spacing, and visual structure rather than heavy dark slides or low-saturation stylized effects. Judge every other scenario (live storytelling talks, classes, executive reports, product launches, celebrations, technical briefings) from its own real room and audience—do NOT collapse different tasks into one house look.
+   - `feeling` must name genuine human emotions or room atmosphere (e.g. 温暖共鸣、好奇、屏息、顿悟、笃定、欢快), never empty style labels like "简洁高级" or "现代专业".
+   - `wrong_looks` must name specific clichés or tone mismatches that would ruin *this* topic (e.g. cold architectural minimalism on an intimate human story, heavy dark pitch-deck styling on an academic paper, or identical grey card templates).
+2. **Choose one cohesive, subject-authentic visual world (`visual_direction`)**:
+   - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly to the occasion and audience. Avoid defaulting every topic to either sterile grey-blue reports or glossy dark-obsidian keynotes.
+   - Pull palette and surface tone from the subject, real imagery, and occasion—prefer clear, legible contrast over generic or muddy low-contrast default palettes (e.g. avoid default navy+orange tech templates or dull grey-brown/muddy olive palettes when the subject does not call for them). Do not repeat the same dark-charcoal + crimson look across unrelated briefs.
+   - Set `allow_warm_ground` purely by fit: use `true` whenever a clean warm-white, ivory, or paper light ground genuinely suits the subject's temperature (explain briefly in `warm_ground_reason`), and `false` when a crisp neutral/cool white or colored ground fits better (`""`).
+   - Choose `signature_devices` and `quiet_system` (`ground`, `display`, `mark`, each >= 8 characters) that match the chosen style (from clean typographic precision to subtle elevation, framing, rules, or tactile color accents). Note in `surface_and_palette` that final `deck-style.json` colours will be refined once real visuals and references are selected.
+3. **Choreograph natural narrative rhythm (`page_blueprint`)**:
    - {page_rule}
-   - Plan genuine rhythm across BOTH `weight` (`peak` / `working` / `rest`) AND **surface polarity**: on decks `>= 7` pages, never let 4+ consecutive body slides sit on the exact same flat white ground with the exact same top header bar—weave in deliberate dark/deep-brand polarity interludes, full-bleed edge photography/atmospheric plates, or asymmetric dark-monolith panels so thumbnail-level rhythm feels cinematic and intentional.
-   - **Never repeat the same topological structure on consecutive pages** (do NOT fool yourself by renaming 3 consecutive horizontal hairline text lists as "ledger", "proof sheet", and "index"—they look identical to the eye!). Vary genuinely across: full-bleed atmospheric/product photography with smooth linear gradient veil, logic-first stepped spectrum / threshold diagram with bespoke studio macro visuals & elevated frosted/white modules, paired visual divergence charts (show BOTH sides of a contrast visually instead of hiding one side in side prose), asymmetric dark-monolith contrast rail, focused data exhibit, macro callout diagram with precision leader lines, and intentional visual rest pages.
-   - **Rich Visual Medium & Cohesive World Discipline (`image_prompt_seed`)**: Never leave working/comparison slides as bare walls of 150+ characters OR sparse 4-word wireframe stubs with tiny 1px outline icons standing in as the main visual. Aim for crisp, substantive on-screen copy (sharp verdict + concrete evidence line, pushing long nuance to speaker notes) anchored by REAL visual craft: high-resolution documentary/product photographs, bespoke unified-lighting editorial still-life or architectural plates (generated with consistent lighting/material seeds so slides feel shot by ONE studio photographer—NEVER inject generic glowing-neural-wires or sci-fi abstract AI art into a realistic photography deck!), rich multi-series native charts, or elevated layered diagrams with refined micro-details (semantic pills, subtle ambient `shadow`, `fill_opacity` translucent glass/tint layers, dashed threshold guides, micro-ticks). Save `pptx_icons` thin icons for small semantic tags/micro-indicators, not as the sole hero visual. Always specify how photos integrate *into* the slide (full-bleed edge seam or smooth `gradFill` melt—NEVER shrink a key feature photo into an awkward floating rectangular box on plain white!).
+   - Plan genuine pacing across `weight` (`peak` / `working` / `rest`), density, scale, and layout structure so consecutive slides do not look mechanically identical when their jobs differ. Shift surface tone or dark/light polarity **when the genre and story genuinely call for it**—never insert arbitrary dark slides just to break a streak on a naturally light-ground deck (like an academic paper), and never flatten an atmospheric deck that benefits from bold contrast.
+   - **Visual medium & authenticity (`image_prompt_seed`)**: Anchor each slide in whatever communicates *its* point most honestly: authentic photographs (prefer real photography for real-world places, objects, and everyday human scenes), source figures/documents/screenshots, crisp editable charts/diagrams, purposeful typography, or original illustration when conceptual. Leave `image_prompt_seed` empty unless a slide truly calls for a bespoke generated visual—never invent unrelated abstract props (such as generic glass prisms, floating frosted panels, or glowing tech wires) just to fill a cover or corner. Choose image integration (bleed, gradient melt, or clean intentional framing) to fit the image and genre.
    - `research_needs` tells the engineer concretely what verified numbers, real examples, documentary photos, or authentic domain imagery to gather for that page (never invent unverified facts here — flag what needs verification).
-4. **World-knowledge outside reference search directions (`outside_reference_directions`)**:
-   - Propose 2–4 **concrete** reference search directions outside generic PowerPoint templates, **explicitly covering BOTH high-craft visual infographics/diagrams (icons, elevation, micro-details, spatial hierarchy) AND rich editorial/product photography**—do NOT limit references to bare text-only Swiss directories!
-   - **Archetype coverage & semantic shape fit**: Cover ALL distinct visual archetypes in this deck (hero atmosphere/product drama, quantitative data/infographic storytelling, AND visual comparison/framework diagrams) so every slide archetype starts rich and layered on Draft 1. Match each reference's geometric logic to the target page's real data/logic shape.
-   - Name the **specific genre/studio/publication/visual tradition**, **exact English (and optional Chinese) search queries** across our verified elite archives (`Information is Beautiful Awards`, `The Pudding`, `Designspiration`, `Minimalissimo`, `AIGA Eye on Design`, `Pinterest`, `BP&O`, `Siteinspire`, `The Brand Identity`, `Fonts In Use`, `BestPitchDeck`), and **which target pages** each informs.
+4. **Outside reference search directions (`outside_reference_directions`)**:
+   - Propose 2–4 concrete reference search directions beyond generic PowerPoint templates that genuinely match THIS topic's genre, mood, and viewing setting (covering layout/typography, data/diagrams, or photography/illustration as the deck actually needs).
+   - Draw from whichever traditions and searchable archives fit best—editorial publications, data journalism (`The Pudding`, `Information is Beautiful Awards`), documentary photography, textbooks/scientific figures, cultural/event posters, `Pinterest`, `Designspiration`, `AIGA Eye on Design`, `Fonts In Use`, `BP&O`, `The Brand Identity`, `Minimalissimo`, `Siteinspire`, `BestPitchDeck`, etc.—and state which target pages each informs.
 5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
    - Minimize Neon↔GPT round-trip overhead while still gating quality before defects propagate:
      - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after the last page).
@@ -381,14 +380,12 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         '`some_tells`, or `obviously_generated`) and list concrete visible tells in `realism_tells` (empty list if '
         'convincing). Use `realism_verdict: "not_applicable"` and `realism_tells: []` for posters, templates, or '
         'scientific schematics.\n'
-        '4. **Derive `refined_palette` from the REAL selected visuals**: Pull crisp, luminous, non-cliché 6-digit hex codes '
-        '(`background`, `text`, `muted`, `primary`, `accent`) grounded in the actual lighting and materials of the '
-        'chosen hero photographs/references so cover and body pages inhabit ONE authentic atmospheric world—NEVER '
-        'generic navy+orange on cool grey, AND NEVER muddy dirty-beige/olive/ochre "pseudo-Morandi" palettes! '
-        'Bright-room contrast floor: on light grounds, keep `muted` clearly legible at 4-meter projection distance '
-        '(crisp charcoal/slate `#475569`–`#524D45` or darker—never washed-out pale grey). Also reject any candidate '
-        'photograph/illustration whose visual medium breaks the deck\'s established photographic world (e.g. generic '
-        'glowing sci-fi filaments inside a warm natural-light photography deck).\n'
+        '4. **Derive `refined_palette` from the topic and REAL selected visuals**: Choose clean, high-contrast, '
+        'subject-appropriate 6-digit hex codes (`background`, `text`, `muted`, `primary`, `accent`)—warm when the '
+        'subject is warm and human, crisp light/neutral when clarity leads (e.g. academic papers), bold or dark only '
+        'when the occasion calls for it. Keep `muted` clearly legible at 4-meter projection distance on the chosen '
+        'ground, avoid muddy low-contrast or generic stock palettes, and do not discard warm tones if they fit the '
+        'audience. Reject any candidate image whose visual medium or emotional tone clashes with the deck.\n'
         'Keep every text field tight and actionable (1–2 crisp sentences). Use the exact `id` and `file` strings from '
         'the candidate manifest above. Return ONLY the JSON object.'
     )
@@ -440,35 +437,28 @@ def build_persistent_critique_prompt(
     if upcoming_pages:
         sections.append(f'UPCOMING PAGES THE AUTHOR IS ABOUT TO BUILD NEXT:\n{upcoming_pages.strip()}')
     sections.append(
-        'Check EVERY page ruthlessly against true client-deliverable studio standards (STRICT ANTI-INFLATION SCALE: '
-        '6.5–7.0 = clean/readable with no overlap; 8.0 = well-designed with clear visual carrier; 9.0+ = genuinely '
-        'impressive agency/keynote craft with atmospheric depth, refined visual richness, unmistakable hierarchy, and '
-        'zero monotony—NEVER hand out 9.0–9.5 to bare hairline text lists or sparse white pages!).\n'
-        'Enforce these non-negotiable visual red lines:\n'
-        '- **Kill bare walls, barren emptiness, and crude icons**: Flag pages that read as dry wordy text lists (>130 '
-        'chars with no real visual structure), barren empty lower voids (>35% uncomposed blank air), tiny wireframe '
-        'outline icons trying to carry a whole slide, or feature photographs trapped inside floating rectangular boxes '
-        'on plain white instead of bleeding/integrating seamlessly via smooth gradient veils.\n'
-        '- **Kill clerical & polarity monotony across earlier + current pages**: Flag immediately if 3+ consecutive '
-        'pages repeat the same horizontal hairline-row skeleton OR 4+ consecutive body slides sit on the exact same '
-        'flat white ground + identical top-bar header rule with zero dark/atmospheric/full-bleed rhythm break, OR if '
-        'a product launch/expressive deck stays flat corporate white, OR if muddy dirty-beige/olive Morandi or '
-        'overly flashy/sci-fi dark stock art breaks visual unity.\n'
-        '- **Data-fidelity overrides visual metaphor**: Flag immediately if any bar/band height, thickness, or scale '
-        'contradicts the underlying quantitative data, or if a headline promises a two-sided contrast while hiding one '
-        'side inside plain side prose instead of showing it visually.\n'
-        '- **Diagram leader-line & 0-click discipline**: Flag leader lines that cross unrelated objects/text, '
-        'inconsistent marker dot styles within one diagram, or orphaned dots/lines left visible before their step enters.\n'
-        'If saved page plans above include `average`, `form`, `visual_idea`, or `detail_watch`, explicitly verify '
-        'whether the rendered pixels actually beat `average`, realized `form`/`visual_idea`, and nailed `detail_watch`.\n\n'
-        'Reply concisely in this exact structure (skip praise; 1 tight sentence per bullet; target <= 500 words total):\n'
+        'Judge EVERY page against what genuinely works for *this* specific occasion, theme, and audience '
+        '(**appropriate fit always beats flashiness**; scale: 6 = working draft, 7 = usable with minor polish, '
+        '8 = finished for this brief, 9+ = exemplary). For example, an academic paper shines through clean bright '
+        'legibility and authentic figures, not forced dark pages; judge every other genre on its own terms.\n'
+        'Check these essentials:\n'
+        '- **Style & empathy fit**: Does the tone, palette, imagery, and copy voice genuinely connect with this '
+        'audience (warm/human when the topic is personal, crisp/clear when analytical, bold when celebratory/launch)? '
+        'Flag slick-but-distant stock/AI styling or off-tone palettes immediately.\n'
+        '- **Clear visual hierarchy & real visuals**: Flag walls of dense text, genuinely unfinished emptiness, '
+        'tiny crude icons acting as a slide\'s sole focal point, synthetic-looking generated people/scenes, or '
+        'repetitive layouts across consecutive slides serving different jobs.\n'
+        '- **Data fidelity & clean diagrams**: Flag any visual metaphor/height/scale that contradicts actual numbers, '
+        'or messy/crossing leader lines and broken 0-click states.\n'
+        'If saved page plans above include `average`, `form`, `visual_idea`, or `detail_watch`, verify the actual '
+        'rendered pixels against them.\n\n'
+        'Reply concisely in this exact structure (skip praise; 1 tight sentence per bullet; target <= 450 words total):\n'
         'VERDICT: pass | revise\n'
-        'DECK DIRECTION: 1–2 sentences on atmospheric lighting, palette clarity, and polarity rhythm continuity from earlier pages.\n'
+        'DECK DIRECTION: 1–2 sentences on whether the style, palette, emotional tone, and pacing fit the task and audience.\n'
         'For each rendered page:\n'
-        '- PAGE <N> (<score>/10): GLANCE (3s takeaway & eye path) | PROMISE_CHECK (beat `average` + rich visual carrier & depth?) | KEEP (1 thing to preserve).\n'
-        '- FIX_NOW (0–4 numbered executable changes naming exact object/region, exact edit, and visible result; write "None" ONLY if >= 8.5/10).\n'
-        'AHEAD_TIP: 1–2 concrete proactive art-direction ideas for the UPCOMING pages listed above (how to shift surface '
-        'polarity or layout topology away from the pages just reviewed, elevate imagery/micro-details, or avoid monotony before drawing).'
+        '- PAGE <N> (<score>/10): GLANCE (3s takeaway & eye path) | FIT_CHECK (suits topic/audience & clear visual carrier?) | KEEP (1 thing to preserve).\n'
+        '- FIX_NOW (0–4 numbered executable changes naming exact object/region, exact edit, and visible result; write "None" if already >= 8/10).\n'
+        'AHEAD_TIP: 1–2 concrete tips for UPCOMING pages (pacing, visual variety, or tone fit—never forcing arbitrary dark breaks or style effects).'
     )
     if fonts:
         sections.append(f'Fixed constraints: fonts available ({fonts}); keep slides native and editable.')
@@ -537,84 +527,29 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
     )
 
 
-CRITIQUE_PROMPT_TEMPLATE = '''You are a demanding art director. A designer has just rendered the slides attached
-below ({pages}). You never saw their reasoning; judge only the pictures (any design sheet below states intent, not proof).
+CRITIQUE_PROMPT_TEMPLATE = '''# Role & Task
+You are a demanding art director inspecting rendered slides ({pages}). Judge only the attached pixels (any design sheet below states intent, not proof).
 
 The deck: {brief}
 
-{references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}Standard: what a master of this register would make for exactly this audience and
-setting (for restrained genres think Swiss and editorial information design, Vignelli,
-FT graphics, Kenya Hara: simple, but every proportion and every empty area decided),
-never a generic AI-generated deck and never merely an average example of the genre.
-A clean page built from the usual parts (title bar, tinted cards, boxes joined by
-lines, dot timelines) is not yet the standard, however tidy; neither is a bare page
-where everything sits boxed inside the margins with no recurring graphic device, no
-element bleeding, overlapping or breaking the grid, and text set flat. Simple is not
-plain.
+{references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
+- **First principle — fit beats flashiness**: Judge first whether the visual style, surface brightness, colour temperature, imagery, and voice genuinely suit *this* occasion, topic, and audience. For example, restrained genres such as academic papers normally favor clean bright light grounds, high-clarity readable colors, and authentic source figures rather than heavy dark slides or stylized low-saturation effects; judge every other genre (talks, lessons, reports, launches, celebrations) on its own terms.
+- **No generic AI defaults**: Flag unmotivated stock/AI styling (identical card grids, off-tone dark/glossy templates, unrelated abstract props such as glass prisms, synthetic/waxy AI portraits, primitive-shape pictograms, muddy low-contrast palettes) as well as bare unformatted text walls.
+- **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. If APPLIED BORROWING PRINCIPLES are listed, verify whether the structural relation actually transferred (`transferred` / `partial` / `generic`). Check contrast of all footers/labels over photos.
+- **Hard constraints**: Font choice is open ({fonts}; script must match language—e.g. Japanese needs a Japanese face, never SimSun). Tinted or warm grounds are fine when set as the deck's declared background in `deck-style.json`. Slides stay native and editable. Do not invent factual content changes.
+</principles>
 
-Registers: restrained genres (lessons, work and weekly reports, academic talks, training)
-look best on white or a quiet tint taken from the deck's imagery, with dark text, one primary colour and at most
-one accent, real pictures and clear charts, a few graphic devices with a job; standard genres
-(proposals, reviews, explainers) add a coloured cover or section style; expressive
-genres (product launches, pitches, brand decks) may use bold colour, full-bleed photos
-and dark surfaces. Content pages are calmer than the cover in every register. Every page is
-held to the craft of a good poster or magazine spread in its register; a restrained page
-reaches it by precision, not effects.
-
-The generic AI look is made of defaults. For each page name the elements a generic
-AI-generated deck would have made the same way (layout, card, kicker, icon, colour,
-equal sizes, centring) and say what a designer would decide instead for this content,
-using the attached real references where they apply.
-If APPLIED BORROWING PRINCIPLES are listed above, explicitly judge whether each target
-page actually carries the advisor's structural principle (transferred / partial / generic);
-if it collapsed into generic surface resemblance, make fixing that structural transfer
-Instruction #1.
-Also check medium integrity strictly: if an organic, anatomical, biological or figurative
-subject (e.g. brain, organ, person, animal, scene) was crudely hand-drawn out of raw vector
-paths/primitives instead of a real photograph, authentic scientific figure or generated
-illustration, flag it immediately and instruct replacing it with a real image or generated
-illustration paired with clean native labels. Also inspect all footers, captions and labels
-over photography to ensure zero highlight collision or legibility loss.
-
-Write in {language}. {audience_check}Start with "DECK DIRECTION": is the register right for this genre and
-setting, and keep or change the overall direction (surface and palette, type, image
-treatment), in two to four sentences. With three or more pages add "RHYTHM": which pages
-carry weight and which rest, and whether they all weigh the same. Then for each page:
-"GLANCE": what a viewer takes away in three seconds and where the eye goes first, second
-and third, judged from the picture alone (the designer compares it with what the page
-was meant to say); a score out of 10 against that standard; "ASKS": three to five
-questions generated from this page's own content and picture, never from a reusable
-checklist. Each question points at a visible region or object (the empty lower half, the
-right-hand card, the cropped umbrella, the caption under the chart) and is answered with
-a decision: keep, or change to a named alternative. Ask about emptiness against
-breathing, whether this page would look like an ordinary generated deck and which
-element gives it away, whether the image should be cropped, inset, full-bleed or
-replaced, whether the type suits this subject and register, and which detail (rule,
-corner mark, leader line, node, contour, texture, icon treatment, caption style) would
-make the page belong to this deck. Reuse a question only when the page genuinely has the
-same symptom; do not ask what any slide could be asked.
-"DETAIL": the one small decision that would make this page unmistakably this deck, and
-the one generic default (equal cards, floating labels, stock palette, default icon set,
-undecorated callout) to remove; "KEEP": the one thing that
-works and must survive the changes; and up to six numbered instructions the designer
-can execute immediately. Each instruction names the object
-or region, the exact change (size, position, colour, crop, replace with a real
-photo or a generated illustration or a library icon, delete, regroup, realign) and the
-visible result it should produce. For a set of consecutive pages, also name the
-structural device that repeats and one content-led alternative that breaks the
-repetition without changing the deck's language. Look for these symptoms but turn each
-into this page's question rather than reporting the list: subjects described in text
-instead of shown, small or missing pictures, pictograms or objects drawn from
-primitive shapes, the same card grid repeated, default-looking palettes (navy or dark
-"tech" themes on unrelated subjects), weak focal point, crowded or empty areas,
-misalignment, unattached labels, small text for the viewing setting. Skip what is
-already good; do not praise. No facts or content changes beyond presentation.
-
-Fixed project constraints (never suggest otherwise): font choice is open ({fonts}); suggest a
-different face only when it does not suit the script, register or requested style (Japanese text
-needs a Japanese face, not SimSun or DengXian); hierarchy from size, spacing and weights; a tinted ground is fine when it is the deck's
-declared background in deck-style.json (taken from its imagery or references), never a
-default off-white; slides stay native and editable.
+<output_contract>
+Write in {language}. Skip empty praise. {audience_check}
+- Start with "DECK DIRECTION": is the register right for this occasion, topic, and audience? Keep or adjust what (2–3 sentences)?
+- With three or more pages add "RHYTHM": how weight, focus, and density flow across the sequence (without forcing arbitrary dark slides on light-ground genres).
+- For each page:
+  - **GLANCE**: 3-second takeaway, eye path (1→2→3), and score `/10`.
+  - **ASKS**: 2–4 concrete questions tied to visible regions of *this* page (not a boilerplate list), each answered with keep or a specific alternative.
+  - **DETAIL**: one change that elevates fit/craft, and one generic default to remove (if any).
+  - **KEEP**: one strength to preserve.
+  - **FIX_NOW** (0–5 numbered executable instructions naming object/region, exact edit, and visible result; write `None` if ready).
+</output_contract>
 '''
 
 
@@ -660,20 +595,20 @@ def build_visual_review_addon(
 ):
     """Supplemental visual-review craft lens for Neon visual review."""
     parts = [
-        '\nDESIGN-CONVERSATION VISUAL REVIEW LENS: Be a demanding client-delivery Creative Director, NOT a rubber stamp. '
-        '"Clean, legible, no overlap" is only a 6–7 draft—NEVER score 8/8/8/8 ready when the whole-deck contact sheet '
-        'reveals: (a) 4+ consecutive body slides trapped on the exact same flat white ground + identical top clerical '
-        'header rule with zero dark/brand polarity break; (b) 3+ consecutive bare horizontal hairline-row text lists; '
-        '(c) barren dry slides with >35% uncomposed empty lower voids or bare text walls lacking rich visual carriers '
-        '(editorial photography, bespoke still-life/diagrams, paired divergence charts, or layered elevated modules with '
-        'micro-details); (d) key/feature photographs shrunk into floating rectangular boxes on plain white instead of '
-        'bleeding or blending cleanly; (e) crude wireframe outline icons standing in as a slide\'s sole hero visual; or '
-        '(f) muddy dirty-beige/olive "pseudo-Morandi" palettes or off-tone sci-fi AI stock art clashing with a realistic '
-        'photo deck. Mark any deck with these systemic gaps `needs_revision` (with concrete `primary_findings` naming '
-        'exact pages and structural upgrades) so the repair loop actually elevates craft! Also verify data-vs-geometry '
-        'honesty and clean leader-line routing. Adjacent slides must not reuse the same photograph or a crop of it as their main background. When judging `reference_verdicts`, if a page genuinely transfers a '
-        'reference\'s structural/spatial/visual hierarchy while omitting a local motif that would distort real numbers, '
-        'score it `transferred`. Keep every JSON text field crisp and non-repetitive (1–2 tight sentences per field).'
+        '\nINDEPENDENT VISUAL REVIEW LENS: First infer from `request.json` what style, emotional tone, surface '
+        'brightness, and level of restraint genuinely **fit** this specific task, audience, and viewing room—before '
+        'judging polish. **Appropriate fit beats flashiness.** For example, an academic conference paper should '
+        'normally stay crisp, clean, and predominantly light-ground with clear readable colors and authentic figures '
+        '(penalize heavy dark pitch-deck styling or off-tone low-saturation AI palettes, NOT consecutive light '
+        'academic slides); judge every other genre (live talks, personal stories, lessons, business reports, '
+        'launches, celebrations) on its own terms. Do NOT award `8/8/8/8 ready` merely because a deck looks slick '
+        'and tidy if its visual style, color temperature, image authenticity, or copy feel detached from the '
+        'audience and subject. Flag genuine defects: tone/audience mismatch, obvious AI/stock artificiality in '
+        'photos or people, unrelated decorative props, repetitive identical layouts for distinct jobs, data-vs-geometry '
+        'distortion, messy leader lines, or reusing the same photograph/crop across slides (including cover→closing). '
+        'When judging `reference_verdicts`, score `transferred` when a reference\'s structural/spatial decision '
+        'clearly serves the page (even if a conflicting local motif was omitted for data honesty). Keep every JSON '
+        'text field crisp and non-repetitive (1–2 tight sentences).'
     ]
     if has_director_brief:
         parts.append(
@@ -683,10 +618,10 @@ def build_visual_review_addon(
         )
     if is_agy_cli and collage_mode:
         parts.append(
-            f'FAST COLLAGE INSPECTION ({page_count} pages): Pages are packed into high-resolution labeled grid '
-            'sheet(s) (`PAGE N` at 960×540 per tile) alongside state/reference sheets. Call read_file on ALL listed '
-            'isolated image files in ONE SINGLE PARALLEL TURN (do not open them one by one), inspect EVERY page tile '
-            f'1–{page_count} thoroughly (do NOT skim later pages), and immediately emit the complete JSON verdict.'
+            f'FAST COLLAGE INSPECTION ({page_count} pages): Attached labeled grid sheet(s) pack full-detail page '
+            'tiles (`PAGE N` at 960×540) alongside overview/state/reference sheets (if incremental, see below). '
+            'Call read_file on ALL listed isolated image files in ONE SINGLE PARALLEL TURN, inspect every '
+            f'page 1–{page_count} attentively (do NOT skim later pages), and immediately emit the complete JSON verdict.'
         )
     elif is_agy_cli and page_count >= 7:
         parts.append(

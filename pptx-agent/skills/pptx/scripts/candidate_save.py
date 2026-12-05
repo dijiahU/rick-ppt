@@ -40,13 +40,12 @@ SHIPPED_FONTS = {'times new roman', 'simsun', '宋体', 'dengxian', 'dengxian li
                  'microsoft yahei', 'microsoft yahei light', '微软雅黑', '微软雅黑 light', 'simhei', '黑体', 'kaiti', '楷体',
                  'fangsong', '仿宋', 'calibri', 'calibri light', 'cambria', 'cambria math', 'georgia', 'century gothic',
                  'verdana', 'tahoma', 'wingdings', 'wingdings 2', 'wingdings 3', 'webdings', 'symbol'}
-# A label line ("来源：…", "Click 2: …"), not a spoken sentence that happens to begin with
-# such a word ("Photographs from the lab show…", "点击之后…").
-NOTE_LABEL = re.compile(r'(?:来源|出处|Sources?|Credits?|Photo(?: credit)?|图片来源|设计参考|Design references?|'
+# A draft label starts a line. Spoken text such as "点击之后…" can remain.
+NOTE_LABEL = re.compile(r'(?:设计参考|Design references?|'
                         r'阅读顺序|Reading order|点击\s*\d*|Click\s*\d*|备注|Notes?|TODO)\s*[：:]', re.I)
+NOTE_SOURCE = re.compile(r'(?:来源|出处|Sources?|Credits?|Photo(?: credit)?|图片来源|许可|Licen[cs]e)\s*[：:]', re.I)
 NOTE_LINK = re.compile(r'https?://', re.I)
 NOTE_MARKER = re.compile(r'\[PPTX-', re.I)
-NOTE_CREDIT = re.compile(r'\b(?:CC[\s-]+BY|CC[\s-]*0|Creative Commons|Wikimedia|Unsplash|Pexels)\b', re.I | re.ASCII)
 HAN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ebef\U0002f800-\U0002fa1f\U00030000-\U000323af]')
 ENGLISH_WORD = re.compile(r"[a-z]+(?:['’-][a-z]+)*", re.I | re.ASCII)
 MINIMAL_NOTES = re.compile(
@@ -84,41 +83,47 @@ def check_speaker_notes(archive, slides, *, allow_short=False):
         part = resolve_target('ppt/presentation.xml', targets[slide.get('{%s}id' % NS['r'])])
         note = next((rel for rel in relations(part) if rel.get('Type', '').endswith('/notesSlide')
                      and rel.get('TargetMode') != 'External'), None)
-        lines, links = [], set()
+        lines = []
         if note is not None:
             note_part = resolve_target(part, note.get('Target'))
             tree = etree.fromstring(archive.read(note_part))
+            web_links = {rel.get('Id') for rel in relations(note_part) if NOTE_LINK.match(rel.get('Target', ''))}
             for shape in tree.findall('.//p:sp', NS):
                 if shape.find('p:nvSpPr/p:nvPr/p:ph[@type="body"]', NS) is None:
                     continue
                 for paragraph in shape.findall('p:txBody/a:p', NS):
-                    lines.append(''.join('\n' if node.tag == '{%s}br' % NS['a'] else node.findtext('a:t', '', NS)
-                                         for node in paragraph))
-                links.update(node.get('{%s}id' % NS['r']) for tag in ('hlinkClick', 'hlinkMouseOver')
-                             for node in shape.iter('{%s}%s' % (NS['a'], tag)))
-        text = '\n'.join(lines)
+                    line, linked = '', False
+                    for node in paragraph:
+                        if node.tag == '{%s}br' % NS['a']:
+                            lines.append((line, linked))
+                            line, linked = '', False
+                        else:
+                            line += node.findtext('a:t', '', NS)
+                            linked |= any(link.get('{%s}id' % NS['r']) in web_links
+                                          for tag in ('hlinkClick', 'hlinkMouseOver')
+                                          for link in node.iter('{%s}%s' % (NS['a'], tag)))
+                    lines.append((line, linked))
+        lines = [(line, linked) for text, linked in lines for line in text.splitlines()]
+        speech = '\n'.join(line for line, _ in lines if not NOTE_SOURCE.match(line.lstrip()))
         reasons = []
         if not allow_short:
-            if not text.strip():
+            if not speech.strip():
                 reasons.append('缺少讲稿备注')
-            elif len(HAN.findall(text)) < 60 and len(ENGLISH_WORD.findall(text)) < 25:
+            elif len(HAN.findall(speech)) < 60 and len(ENGLISH_WORD.findall(speech)) < 25:
                 reasons.append('讲稿过短，至少需要 60 个汉字或 25 个英文单词')
-        for line in text.splitlines():
+        for line, _ in lines:
             match = NOTE_LABEL.match(line.lstrip())
             if match:
                 reasons.append(f'含非讲稿行首标签「{match.group().rstrip("：: ")}」')
                 break
-        if NOTE_LINK.search(text) or (links and any(rel.get('Id') in links and NOTE_LINK.match(rel.get('Target', ''))
-                                                    for rel in relations(note_part))):
+        if any((linked or NOTE_LINK.search(line)) and not NOTE_SOURCE.match(line.lstrip()) for line, linked in lines):
             reasons.append('含 HTTP/HTTPS 链接')
-        if NOTE_MARKER.search(text):
+        if any(NOTE_MARKER.search(line) for line, _ in lines):
             reasons.append('含 [PPTX- 标记')
-        if NOTE_CREDIT.search(text):
-            reasons.append('含许可说明或图库名')
         if reasons:
             errors.append(f'第 {number} 页（' + '、'.join(reasons) + '）')
     if errors:
-        raise ValueError('；'.join(errors) + '。备注只写讲者要说的话。来源和许可写在页面上的图注或参考文献页，'
+        raise ValueError('；'.join(errors) + '。备注可写讲稿及简短的来源和许可。'
                          '设计记录写在 decision-plan.json 或 page-plans.json。')
 
 
@@ -190,8 +195,9 @@ def director_warm_ground(root):
         curation = None
     if isinstance(curation, dict):
         palettes.append(curation.get('refined_palette'))
-    return {p['background'].upper() for p in palettes if isinstance(p, dict)
-            and isinstance(p.get('background'), str) and re.fullmatch('[a-fA-F0-9]{6}', p['background'])}
+    return {color.upper() for palette in palettes if isinstance(palette, dict)
+            for field in ('background', 'muted', 'primary', 'accent', 'panel')
+            if isinstance(color := palette.get(field), str) and re.fullmatch('[a-fA-F0-9]{6}', color)}
 
 
 def template_grounds(root):
@@ -611,23 +617,6 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                     plain = plain_pages(archive)
                 except Exception:
                     pass
-        wording = ' '.join(str(request.get(k) or '') for k in ('brief', 'style')).lower()
-        if request.get('mode', 'create') == 'create' and not any(w in wording for w in ALLOW_CREAM):
-            cream = cream_slides(artifact)
-            inherited = template_grounds(root)
-            allowed_grounds = inherited | director_warm_ground(root)
-            cream = [(n, c) for n, c in cream if c.upper() not in allowed_grounds]
-            panels = [(n, c, pct) for n, c, pct in surfaces(artifact)['cream_surfaces']
-                      if c.upper() not in inherited | template_surfaces(root)]
-            if panels and not cream:
-                raise ValueError('Warm-white/cream/beige panels are excluded for new decks (2026-11-22: cream cards '
-                    'read as generated): ' + ', '.join(f'slide {n} #{c} ({pct}% of the page)' for n, c, pct in panels)
-                    + '. Put the text on the page ground, on white, on a photo field or on a colour at clearly '
-                    'visible strength, or group it with space and a rule instead of a box, and save again.')
-            if cream:
-                raise ValueError('Warm-white/cream/beige backgrounds are excluded for new decks: ' + ', '.join(
-                    f'slide {n} #{c}' for n, c in cream) + '. Use white, a cool or neutral light grey, a colour taken '
-                    'from the subject at clearly visible strength, or a dark ground, and save again.')
         authored = None
         if has_plan:
             outline = json.loads(read(root, 'outline.json'))
@@ -730,10 +719,6 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                     '这些参考的借鉴顾问没有返回完整阅读（返回的是 self_work 兜底），所以页面上的一手很可能是自己想的，'
                     '不是从参考里读出来的。审核会按"借到/照搬/平庸"判；有条件的话重跑一次 migrate。')}}
                    if self_worked else {}),
-                **({'outside_reference_warning': {'meaning': (
-                    '本套所有借鉴都来自模板库或用户附图。模板库是商业 PPT 模板，适合借结构，不适合作为工艺标准。'
-                    '封面和关键页请自己再找至少一件库外的真实作品（展览视觉、海报、书刊版面、摄影、电影画面、品牌实物印刷品），'
-                    '借它最与众不同的那个决定，登记后再保存。')}} if library_only and research_searches(plan) else {}),
                 **({'poster_move_warning': {'pages': move_gaps, 'meaning': (
                     '封面或结尾页没有写 poster_move：这一页作为海报的那一个动作。在页面任务块里写一句能指着画面认出来的决定'
                     '（例如：整幅静物出血；深色文字面用 S 形曲边与图表相接；22.8% 与柱顶共用同一亮绿）。'

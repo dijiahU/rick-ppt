@@ -56,20 +56,13 @@ def research_breadth_instruction(cfg):
     from browser_sources import capability, direct, configured_sites, mode
     browser = capability(cfg)
     if mode(cfg) == 'cdp':
-        text += ('pptx_browse reads one page in the operator\'s logged-in Edge in a few seconds (text, links and a '
-                 'screenshot) for sites built-in search cannot reach: ' + ', '.join(configured_sites(cfg)) + '. Pass a site '
-                 'search URL covering BOTH rich visual infographics/diagrams AND studio editorial/product craft—for example '
-                 'https://www.informationisbeautifulawards.com/showcase?type=awards (world-class visual infographics & data stories), '
-                 'https://pudding.cool/ (visual data essays), '
-                 'https://www.designspiration.com/search/saves/?q=... (clean visual diagrams, UI elevation & color craft), '
-                 'https://www.pinterest.com/search/pins/?q=... (mood photography, modern keynotes & infographic layouts), '
-                 'https://minimalissimo.com/ (minimal industrial/product photography), '
-                 'https://eyeondesign.aiga.org/category/design/ or https://bpando.org/?s=... or https://the-brandidentity.com/?s=... (brand, editorial & illustration systems), '
-                 'https://www.siteinspire.com/websites?categories=... (modern digital hierarchy), or '
-                 'https://fontsinuse.com/search?terms=... (editorial typography)—then open a promising result URL from its '
-                 'links if needed. Do NOT pull only bare text-only Swiss directories; balance with rich graphic, photographic, '
-                 'and infographic specimens. Pass save_images (e.g. 4) to keep full-size design specimens under '
-                 'references/pinterest/ or references/design-web/. Screenshots and saved images are design references, not slide assets. ')
+        text += ('`pptx_browse` opens one page in the authorized Edge browser (text, links, screenshot) for: '
+                 + ', '.join(configured_sites(cfg)) + '. Pick URLs matching this deck’s real genre and mood '
+                 '(e.g. `https://www.pinterest.com/search/pins/?q=...`, `https://pudding.cool/`, '
+                 '`https://www.informationisbeautifulawards.com/showcase?type=awards`, '
+                 '`https://www.designspiration.com/search/saves/?q=...`, `https://fontsinuse.com/search?terms=...`, '
+                 'editorial/design archives). Pass `save_images` (e.g. 4) to save specimens under `references/`. '
+                 'Screenshots and saved pins are design references, not slide assets. ')
     elif direct(cfg):
         try:
             from browser_runtime import installed_runtime
@@ -135,17 +128,19 @@ def visual_presence_instruction(cfg, stage):
     from asset_libraries import enabled as libraries_enabled
     if libraries_enabled(cfg):
         text += {
-            'research': ('Image routes: pptx_open_images (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago) for real '
-                         'places, artefacts, artworks, maps and historical figures—use short 2–3 word core queries (e.g. "limbic system Blausen") '
-                         'instead of long multi-clause strings so Wikimedia/Openverse actually hit; image_query for other web pictures (check the rights '
-                         'on the source page); built-in image generation for covers, scenes, concepts, illustrative people and atmosphere plates when the deck direction calls for mood pictures (texture, light, landscape; generated plates usually beat free stock snapshots, and when design-brief.json provides image_prompt_seed use it as your photographic base prompt), which is a '
-                         'normal first choice when the brief supplies no imagery. Icons come from pptx_icons. '),
+            'research': ('Image routes: prefer real photographs for real places, artefacts, artworks, maps, historical subjects, '
+                         'and everyday documentary scenes/people—use pptx_open_images (Openverse, Wikimedia Commons, The Met, '
+                         'Art Institute of Chicago) with short 2–3 word core queries (e.g. "limbic system Blausen"), or '
+                         'image_query for web photographs (verify rights on the source page). Use built-in image generation '
+                         'when conceptual illustration, non-photographic artwork, or a bespoke visual genuinely fits better '
+                         'than available photos (do not copy-paste one rigid style prefix across unrelated pages; match the '
+                         'slide\'s real mood and cultural context). Icons come from pptx_icons. '),
             'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
-                       'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. For an object, scene '
-                       'or idea with no supplied picture use an open-licence image or built-in generation instead of drawing it from '
-                       'shapes. Before placing an anatomical or scientific figure that needs callouts, verify every named structure is '
-                       'actually visible in the pixels and free of leftover foreign labels or erase marks; otherwise swap or generate a '
-                       'clean-ground scientific figure. Record each asset\'s source and licence; label generated images as illustrative. '),
+                       'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
+                       'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
+                       'pixels and free of leftover foreign labels. Record each asset\'s source and licence; disclose generated '
+                       'images honestly (in speaker notes or a closing colophon for mood plates, or in a discreet caption when '
+                       'an illustration could be mistaken for real evidence). '),
             'render': ('Pictograms or objects assembled from primitive shapes, or a big generic icon as the main visual, should become a '
                        'library icon, an open-licence image or a generated illustration. '),
         }[stage]
@@ -195,23 +190,17 @@ def role_contract(cfg,stage):
 
 
 CURATION_INSTRUCTION = (
-    'After gathering candidate references, templates, and photos (2–16 files covering hero atmosphere, data/chart '
-    'structure, AND comparison/editorial text grids so every slide archetype starts strong on Draft 1), call '
-    'pptx_study_reference curate ONCE so the art director selects from contact sheets, returns refined_palette, '
-    'records all migrate.json borrowing receipts, and checks photographic realism (realism_verdict) together in one '
-    'turn—avoid serial migrate calls and skip redundant asset_check(realism=true) on files already vetted by curate '
-    'unless you regenerate them. ')
+    'After gathering candidate references, templates, and photos (2–16 files matching this deck\'s topic and tone), '
+    'call pptx_study_reference curate ONCE so the art director selects from contact sheets, returns refined_palette, '
+    'and records migrate.json borrowing receipts in one turn—avoid serial migrate calls. For generated photos used '
+    'prominently, still verify photographic realism at placement scale via asset_check(realism=true). ')
 DETAIL_INSTRUCTION = (
-    'Before coding any key, data, or comparison page that borrows a reference, LOOK at the reference image with your '
-    'own eyes and measure 5 perceptual dimensions (0.5-second focal hero & scale dominance, atmospheric light/tonal '
-    'depth & surface elevation, visual carrier richness [editorial photography/still-life/diagram vs bare text], '
-    'tactile micro-details [semantic pills, dashed thresholds, ambient shadow, translucent glass/tint layers], and '
-    'crisp on-screen copy economy pushing nuance into speaker notes) rather than falling back to bare hairline text '
-    'lists or clerical top/bottom rules. Keep visual tone cohesive across the deck (never mix cold SaaS white or '
-    'sci-fi glowing stock art into an atmospheric photography deck, and never use tiny 1px outline icons as a slide\'s '
-    'main visual). Use native_canvas/native_batch `gradient` (for seamless photo melts), `shadow` (ambient elevation), '
-    '`corner_radius` (0.06–0.08 cards, 0.5 pills), `fill_opacity`/`stroke_opacity` (frosted layers), and `dash` '
-    '(threshold/guide lines) for genuine studio finish; add an optional one-sentence detail_watch in page_plan. ')
+    'Before coding a key page that borrows a reference, inspect the reference pixels directly and note what actually '
+    'makes it work for this occasion: focal dominance, tonal balance, visual carrier, typography, spacing, and copy '
+    'economy suited to the viewing mode. Available native_canvas/native_batch tools include `gradient`, `shadow`, '
+    '`corner_radius`, `fill_opacity`/`stroke_opacity`, and `dash`—use only what fits the deck\'s chosen style (for '
+    'example, clean bright academic slides rarely need heavy dark panels or glassy effects). Add an optional '
+    'one-sentence detail_watch in page_plan. ')
 
 
 def role_instruction(cfg,stage):
@@ -219,51 +208,45 @@ def role_instruction(cfg,stage):
     if contract is None:return ''
     page_tools=(Path(cfg['plugin'])/'skills/pptx/scripts/page_design.py').is_file()
     transfer = reference_transfer_enabled(cfg)
-    if stage=='research':
-        return ('RESEARCH AND PLANNING. '+('You stay the author of every page afterward. ' if continuous_author(cfg) else '')+
-                'Understand the topic and audience well enough to plan a deck worth watching. '
-                +research_breadth_instruction(cfg)+style_context_instruction(cfg, 'research')+
-                'For each page decide the one point, its evidence and what the audience will see. '
-                +('For design guidance, state the precise audience task before looking for images. Consider references solving '
-                  'different parts of that task, such as organizing information and depicting an action. Respect the brief\'s '
-                  'reference scope, use only useful roles, and name exactly what each chosen image contributes. ' if transfer else '')
-                +visual_presence_instruction(cfg, 'research')+explanation_instruction(cfg, 'research')+
-                'When the brief is thin, add useful analysis, implications and next steps, labeled as suggestions; never invent '
-                'numbers, quotes, screenshots or results. '
-                +('Write page tasks as fenced pptx-handoff blocks (page_design) in source-notes.md and give each outline summary a short description '
-                  'of the planned visual. ' if page_tools else '')+
-                (CURATION_INSTRUCTION if transfer else '')+
-                'Do not create slides in this phase.\n')
-    return ('AUTHOR. You design and build the whole deck in page order and make later repairs. Use the planned page tasks as '
-            'a starting point; improve a weak plan rather than executing it literally. Read art-direction.md once. '
-            +style_context_instruction(cfg, 'author')+visual_presence_instruction(cfg, 'author')+
-            (CURATION_INSTRUCTION + 'For an individual reference without a curation receipt, call pptx_study_reference migrate: it returns the decision, the '
-             'principle and near / middle / far versions of your page. Apply one and record it. '
-             'Before building around an essential photo or illustration, use asset_check or open the actual image at its intended '
-             'crop and size; point to the detail the audience needs. If it is absent, change the view, asset or native explanation. '
-             'Use the paired examples in art-direction.md to judge tradeoffs and the first render to verify them. '
-             if transfer else '')+
-            ('Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for individual pages. '
-             'For the cover, key pages and closing page, submit the design sheet with page_plan before building so the host can check it on submission. '
-             + DETAIL_INSTRUCTION
-             if page_tools and cfg.get('_harness_transport') != 'dsh-sdk' else '')+
-            ('After rendering a page call pptx_page_design_context with its page_id and workspace to see the actual render (or open '
-             'the preview in the image viewer) and fix weak or broken parts before moving on. ' if page_tools else
-             'Render and look at each page before moving on. ')+
-            'Submit the cover and the first body page that sets the style to pptx_design_critique (plus any real reference '
-            'examples you collected); other pages need no critique. It runs in the background, so go straight on. Its instructions arrive with your next '
-            +('pptx_page_design_context result' if page_tools else 'call of that tool')+
-            ': compare its GLANCE line with what the page should say, keep what it says to keep, apply the instructions, and carry deck-direction and rhythm changes forward. After the last page call it '
-            'once more with all pages and wait=true, and fix what it finds before saving. '
-            'Apply such changes in place with the edit_objects command (native_edit.py: move/resize, text size/colour/content, '
-            'fill, delete, and poster properties rotate, vertical, tracking, leading, opacity, gradient scrim, picture shape, crop) '
-            'instead of rebuilding a page for layout or text problems. When the critique or your own look says a key page is '
-            'structurally weak (flat, empty, template-like, its main relationship not visible), search for a different structure '
-            '(pptx_reference_library action=inspire, a template page with that arrangement, a picture), read it and rebuild that page once. '
-            'Search upfront in clean batches where useful: gather key-page reference/template/picture ideas together '
-            'rather than scattering one-off inspire calls, and search at the point of use only when a slide genuinely '
-            'exposes a missing fact, picture or structural need. '
-            'For a finished deck or repair use manifest save_candidate to export, check and declare the new file.\n')
+    if stage == 'research':
+        lines = [
+            '# Role: Research & Planning',
+            ('You own this deck end-to-end through authoring and repairs.' if continuous_author(cfg) else 'Hand off verified notes, outline, and plan to authoring.'),
+            '- ' + research_breadth_instruction(cfg) + '\n- ' + style_context_instruction(cfg, 'research'),
+            '- ' + visual_presence_instruction(cfg, 'research').strip(),
+            '- ' + explanation_instruction(cfg, 'research').strip(),
+            '- For each slide, decide one takeaway, its evidence, and what the audience will see. Label added suggestions when the brief is thin; never invent facts.',
+        ]
+        if transfer:
+            lines.append('- State the audience task before searching references; record what each chosen work contributes.')
+            lines.append('- ' + CURATION_INSTRUCTION.strip())
+        if page_tools:
+            lines.append('- Write key page tasks as fenced `pptx-handoff` blocks (`page_design`) in `source-notes.md` and note planned visuals in `outline.json`.')
+        lines.append('- Do not create slides in this phase.\n')
+        return '\n'.join(lines)
+
+    lines = [
+        '# Role: Deck Designer & Author',
+        'Design and build the deck in page order (improving weak plans rather than executing them blindly). Read `references/art-direction.md` once.',
+        '- ' + style_context_instruction(cfg, 'author'),
+        '- ' + visual_presence_instruction(cfg, 'author').strip(),
+    ]
+    if transfer:
+        lines.append('- ' + CURATION_INSTRUCTION.strip())
+        lines.append('- For any uncurated applied reference, call `pptx_study_reference` (`migrate`) and apply one distance (`near`/`middle`/`far`). Inspect key assets at placement crop via `asset_check` (`realism=true` for generated photos).')
+    if page_tools and cfg.get('_harness_transport') != 'dsh-sdk':
+        lines.append('- Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for each slide (for cover, key, and closing pages, submit the design sheet with page_plan before building).')
+        lines.append('- ' + DETAIL_INSTRUCTION.strip())
+    lines.append(
+        '- After rendering each page, call `pptx_page_design_context` with `page_id` and `workspace` to inspect the pixels and fix real defects before moving on.'
+        if page_tools else '- Render and inspect each page before moving on.'
+    )
+    lines.append(
+        '- Design critique: follow `critique_checkpoints` in `design-brief.json` when present; otherwise submit cover + first body page to `pptx_design_critique` (`wait=false`) and run a final `wait=true` check before saving. '
+        'Fix layout/text locally with `edit_objects` (`native_edit.py`); rebuild only when a page’s core structure fails.'
+    )
+    lines.append('- Batch reference/asset searches upfront where useful; save/declare final decks and repairs via `scripts/candidate_save.py` (manifest `save_candidate`).\n')
+    return '\n'.join(lines)
 
 
 def handoff_index(documents,deferred,stage):

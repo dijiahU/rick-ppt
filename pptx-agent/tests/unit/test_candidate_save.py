@@ -123,8 +123,7 @@ def test_create_reports_every_missing_or_short_script(create_task):
     assert '第 1 页（缺少讲稿备注）' in message
     assert '第 2 页（缺少讲稿备注）' in message
     assert '第 3 页（讲稿过短' in message
-    assert '备注只写讲者要说的话' in message
-    assert '页面上的图注或参考文献页' in message
+    assert '备注可写讲稿及简短的来源和许可' in message
     assert 'decision-plan.json 或 page-plans.json' in message
     assert not (root / 'delivery.json').exists()
 
@@ -141,8 +140,8 @@ def test_only_explicit_notes_requests_relax_the_length(key, text, expected):
 
 
 @pytest.mark.parametrize(('extra', 'reason'), [
-    ('https://example.test', '链接'), ('来源：图一', '行首标签'),
-    ('[PPTX-MARK]', '标记'), ('Unsplash', '图库名'),
+    ('https://example.test', '链接'), ('设计参考：图一', '行首标签'),
+    ('[PPTX-MARK]', '标记'), ('TODO: check draft', '行首标签'),
 ])
 def test_short_notes_still_block_non_speech(create_task, extra, reason):
     root, ws = create_task
@@ -154,11 +153,10 @@ def test_short_notes_still_block_non_speech(create_task, extra, reason):
     assert '讲稿过短' not in str(failure.value)
 
 
-@pytest.mark.parametrize(('background', 'panel', 'expected_error'), [
-    ('FAF5EA', None, None), ('FAF7EF', None, 'backgrounds'),
-    ('FAF5EA', 'FAF5EA', 'panels'), ('FFFFFF', 'FFFCF5', 'panels'),
+@pytest.mark.parametrize(('background', 'panel'), [
+    ('FAF5EA', None), ('FAF7EF', None), ('FAF5EA', 'FAF5EA'), ('FFFFFF', 'FFFCF5'),
 ])
-def test_director_approves_only_the_declared_page_ground(tmp_path, background, panel, expected_error):
+def test_warm_backgrounds_and_large_panels_can_be_saved(tmp_path, background, panel):
     from pptx.dml.color import RGBColor
     deck = Presentation()
     slide = deck.slides.add_slide(deck.slide_layouts[6])
@@ -176,13 +174,7 @@ def test_director_approves_only_the_declared_page_ground(tmp_path, background, p
     set_notes(ws.root, 2, 'One sentence.')
     (tmp_path / 'request.json').write_text(json.dumps({'mode': 'create', 'style': 'minimal speaker notes'}))
     (tmp_path / 'deck-style.json').write_text(json.dumps(STYLE))
-    (tmp_path / 'design-brief.json').write_text(json.dumps({
-        'visual_direction': {'allow_warm_ground': True, 'palette_hex': {'background': 'faf5ea'}}}))
-    if expected_error:
-        with pytest.raises(ValueError, match=expected_error):
-            save((tmp_path, ws))
-    else:
-        assert save((tmp_path, ws))['ok']
+    assert save((tmp_path, ws))['ok']
 
 
 def test_malformed_or_implicit_director_ground_grants_no_exemption(tmp_path):
@@ -204,11 +196,12 @@ def test_curated_background_requires_explicit_warm_ground_permission(tmp_path):
     path.write_text(json.dumps({'refined_palette': {'background': 'fbeace'}}))
     for allow in (False, 'true', True):
         (tmp_path / 'design-brief.json').write_text(json.dumps({
-            'visual_direction': {'allow_warm_ground': allow, 'palette_hex': {'background': 'fffaaa'}}}))
-        assert tool.director_warm_ground(tmp_path) == ({'FFFAAA', 'FBEACE'} if allow is True else set())
+            'visual_direction': {'allow_warm_ground': allow,
+                                 'palette_hex': {'background': 'fffaaa', 'muted': 'efe8db'}}}))
+        assert tool.director_warm_ground(tmp_path) == ({'FFFAAA', 'EFE8DB', 'FBEACE'} if allow is True else set())
     for body in ('invalid', '[]', '{"refined_palette":null}', '{"refined_palette":{"background":"#FFEEDD"}}'):
         path.write_text(body)
-        assert tool.director_warm_ground(tmp_path) == {'FFFAAA'}
+        assert tool.director_warm_ground(tmp_path) == {'FFFAAA', 'EFE8DB'}
 
 
 def test_applied_url_matches_local_evidence_before_source_and_id(tmp_path):
@@ -231,8 +224,7 @@ def test_applied_url_matches_local_evidence_before_source_and_id(tmp_path):
     assert tool.paraphrased_principles(plan, tmp_path) == ['references/art.jpg (recorded principle is a paraphrase)']
 
 
-@pytest.mark.parametrize('label', ['来源', '出处', 'Source', 'Sources', 'Credit', 'Photo', '图片来源',
-                               '设计参考', 'Design reference', '阅读顺序', 'Reading order', '点击',
+@pytest.mark.parametrize('label', ['设计参考', 'Design reference', '阅读顺序', 'Reading order', '点击',
                                'Click', '备注', 'Note:', 'TODO'])
 def test_create_rejects_non_speech_line_prefixes(create_task, label):
     _, ws = create_task
@@ -245,9 +237,6 @@ def test_create_rejects_non_speech_line_prefixes(create_task, label):
     ('http://example.test/work', '含 HTTP/HTTPS 链接'),
     ('HTTPS://example.test/work', '含 HTTP/HTTPS 链接'),
     ('[PPTX-DESIGN-REFERENCES-BEGIN]', '含 [PPTX- 标记'),
-    ('CC BY-SA 4.0', '含许可说明或图库名'), ('CC0', '含许可说明或图库名'),
-    ('维基图库Wikimedia提供', '含许可说明或图库名'),
-    ('unsplash', '含许可说明或图库名'), ('Pexels', '含许可说明或图库名'),
 ])
 def test_create_rejects_non_speech_inside_a_line(create_task, extra, reason):
     _, ws = create_task
@@ -268,15 +257,50 @@ def test_create_rejects_embedded_hyperlink_and_label_after_soft_break(create_tas
     etree.SubElement(run.find('a:rPr', NS), '{%s}hlinkClick' % NS['a'], {'{%s}id' % NS['r']: 'rIdLink'})
     run.addnext(etree.Element('{%s}br' % NS['a']))
     label = etree.SubElement(run.getparent(), '{%s}r' % NS['a'])
-    etree.SubElement(label, '{%s}t' % NS['a']).text = '来源：附录'
+    etree.SubElement(label, '{%s}t' % NS['a']).text = '设计参考：附录'
     tree.write(path, encoding='UTF-8')
     path = ws.root / rels_part(note)
     tree = etree.parse(path)
     etree.SubElement(tree.getroot(), '{%s}Relationship' % NS['pr'], Id='rIdLink',
                      Type=NS['r'] + '/hyperlink', Target='https://example.test/work', TargetMode='External')
     tree.write(path, encoding='UTF-8')
-    with pytest.raises(ValueError, match='第 2 页（含非讲稿行首标签「来源」、含 HTTP/HTTPS 链接'):
+    with pytest.raises(ValueError, match='第 2 页（含非讲稿行首标签「设计参考」、含 HTTP/HTTPS 链接'):
         save(create_task)
+
+@pytest.mark.parametrize('credit', [
+    '来源：Wikimedia，CC BY-SA 4.0，https://example.test/work',
+    '出处：馆藏编号 101，CC0',
+    'Sources: Creative Commons archive, http://example.test/work',
+    'Photo credit: Unsplash / Pexels',
+    '图片来源：馆藏',
+])
+def test_create_accepts_source_and_license_in_notes(create_task, credit):
+    from native_canvas import add_shape, reveal
+    from pptx_core.common import NS
+    from pptx_core.relationships import rels_part
+
+    root, ws = create_task
+    for number in (1, 3):
+        set_notes(ws.root, number, ENGLISH_SPEECH)
+    note = set_notes(ws.root, 2, ENGLISH_SPEECH + '\n' + credit)['notes_part']
+    path = ws.root / note
+    tree = etree.parse(path)
+    run = tree.findall('.//a:r', NS)[-1]
+    etree.SubElement(run.find('a:rPr', NS), '{%s}hlinkClick' % NS['a'], {'{%s}id' % NS['r']: 'rIdCredit'})
+    tree.write(path, encoding='UTF-8')
+    rels = ws.root / rels_part(note)
+    tree = etree.parse(rels)
+    etree.SubElement(tree.getroot(), '{%s}Relationship' % NS['pr'], Id='rIdCredit',
+                     Type=NS['r'] + '/hyperlink', Target='https://example.test/work', TargetMode='External')
+    tree.write(rels, encoding='UTF-8')
+    shape = add_shape(ws.root, 2, (1, 1, 2, 1), geometry='ellipse', fill=None,
+                      stroke='202020', line_width=1, name='Result')
+    reveal(ws.root, 2, [[shape]])
+    plan_path = root / 'decision-plan.json'
+    plan = json.loads(plan_path.read_text())
+    plan['pages'][1]['behavior'] = 'click_reveal'
+    plan_path.write_text(json.dumps(plan))
+    assert save(create_task)['ok']
 
 
 def test_create_accepts_chinese_and_english_speech(create_task):

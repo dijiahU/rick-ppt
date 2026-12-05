@@ -72,9 +72,9 @@
         "standard",
         "expressive"
       ],
-      "v2_vs_v3_rule": "Flagship north-star move for 3–5 item comparisons, method rankings, or effectiveness spectrums: refined luminous daylight gallery atmosphere (subtle window light/shadow, never sterile cold SaaS white, never muddy beige, never flashy dark neon glass).",
-      "rejected_default": "Muddy beige ground with 4 equal horizontal hairline text rows OR sterile cold SaaS white with tiny 1px wireframe icons and sparse 4-word boxes OR overly flashy dark glass effects.",
-      "transferable_principle": "Anchor the slide on a clean luminous daylight architectural backdrop (gentle directional sunlight/shadow, warm-pearl or crisp gallery tone), arrange items spatially in stepped progression across a delicate vertical dashed threshold line (3 lighter elevated white cards with whisper ambient shadow vs 1 commanding full-bleed photo hero card with smooth bottom gradient scrim), top each minor card with a high-contrast unified-lighting studio macro photograph, compress on-screen copy to ~90–115 crisp chars (dot-pill status + sharp verdict + brief mechanism + 4-dot progress ticks), and drop a delicate pin connector from the hero into a clean actionable next-step/exit bar.",
+      "v2_vs_v3_rule": "Optional situational layout for consumer/editorial 3–5 item comparisons when photographic still-life cards genuinely fit the subject's mood; skip for academic, classroom, or sparse narrative talks.",
+      "rejected_default": "Flat equal-width text rows with no visual differentiation or cluttered low-contrast boxes.",
+      "transferable_principle": "Arrange items in stepped progression across a subtle vertical dashed threshold line contrasting lighter secondary cards with one primary visual card and tight readable labels; adapt palette, ground temperature, and imagery to the deck's actual subject rather than copying a gallery aesthetic.",
       "world_anchor": "Kinfolk / Monocle luminous daylight gallery spread contrasting crisp elevated white cards with dark editorial still-life photography and a single warm sunlit hero plate.",
       "assets": {
         "v0_default": "cases/case-04-atmospheric-still-life-spectrum/v0-dry-hairline-list.png",
@@ -92,7 +92,7 @@
         "standard",
         "expressive"
       ],
-      "v2_vs_v3_rule": "Ideal every 3–4 light slides in corporate, financial, academic, or editorial decks to shatter multi-slide white-page monotony without adding decorative clutter.",
+      "v2_vs_v3_rule": "Optional situational split when an expressive/editorial deck genuinely wants a bold dark-column contrast pivot; do NOT force onto bright-ground academic papers, warm stories, or classroom decks.",
       "rejected_default": "4-row bordered spreadsheet table or another identical white-background slide with top clerical header rule.",
       "transferable_principle": "Dedicate ~35% of the canvas width to a full-bleed solid deep-primary/obsidian architectural monolith rail carrying bold crisp white verdicts at 2.5x display scale, paired against an open luminous right evidence field with borderless optical alignment and zero horizontal row borders.",
       "world_anchor": "Exhibition catalog split monolith with architectural color block polarity.",

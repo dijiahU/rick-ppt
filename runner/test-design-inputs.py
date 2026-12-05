@@ -320,6 +320,28 @@ class Tests(unittest.TestCase):
         self.assertNotIn('reference', json.loads((self.job/'page-plans.json').read_text())['first'])
         self.assertTrue(self.submit({**plan, 'reference':'unavailable-on-server'})[0])
 
+    def test_page_plan_accepts_a_declared_outside_reference_or_no_reference_reason(self):
+        plan = self.key_plan()
+        self.assertTrue(self.submit(self.deck_plan())[0])
+        self.assertTrue(self.submit({**plan, 'reference': '无：这页仅保留用户原始报价'})[0])
+        self.assertFalse(self.submit({**plan, 'reference': '无：'})[0])
+        self.assertTrue(self.submit(self.deck_plan(references=['https://museum.example/work']))[0])
+        self.assertTrue(self.submit({**plan, 'reference': 'https://museum.example/work'})[0])
+        del plan['reference']
+        self.assertTrue(self.submit(plan)[0])
+        self.assertFalse(self.submit({**plan, 'reference': 'unknown'})[0])
+
+    def test_explicit_supplied_design_in_the_brief_does_not_require_a_library_reference(self):
+        self.assertTrue(self.submit(self.deck_plan())[0])
+        plan = self.key_plan()
+        del plan['reference']
+        request = self.job/'request.json'
+        for brief, accepted in [('请沿用我上传的模板。', True), ('Use the attached design reference.', True),
+                                ('Do not use the attached template.', False)]:
+            with self.subTest(brief=brief):
+                request.write_text(json.dumps({'brief': brief}))
+                self.assertEqual(self.submit(plan)[0], accepted)
+
     def test_render_returns_missing_warning_first_then_saved_plan_alongside_pixels(self):
         ws = self.native(); self.rendered(ws)
         params = {**self.params(), 'arguments':{'page_id':'first', 'workspace':str(ws.root)}}
@@ -807,9 +829,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(PageDesignInputs({**self.cfg,'plugin':str(self.root/'old')},self.job).specs(),[])
 
 
-if __name__=='__main__': unittest.main()
-
-
 class FestiveFeelingTests(unittest.TestCase):
     def test_wedding_needs_a_celebration_feeling(self):
         from design_inputs import deck_plan_issues
@@ -818,3 +837,16 @@ class FestiveFeelingTests(unittest.TestCase):
                     wrong_looks=['商务风'], references=[])
         self.assertTrue(any('庆典场合' in issue for issue in deck_plan_issues(plan)))
         self.assertEqual(deck_plan_issues(dict(plan, feeling='喜庆、温馨、甜蜜')), [])
+
+    def test_subject_terms_do_not_turn_a_brief_into_a_celebration(self):
+        from design_inputs import deck_plan_issues
+        plan = dict(audience='研究组', feeling='冷静、庄重', expectations=['看见数据趋势变化', '核对两组统计结果'],
+                    subject='案例分析', wrong_looks=['商务风'])
+        for occasion in ('重庆规划汇报', '国庆经济研究', '婚姻法与离婚', '寿命与长寿', '追悼典礼',
+                         '悼念晚会', '结婚率统计', '婚礼产业分析', '节日消费统计分析', '婚礼成本分析', '颁奖机制研究'):
+            with self.subTest(occasion=occasion):
+                self.assertEqual(deck_plan_issues(dict(plan, occasion=occasion)), [])
+        self.assertTrue(deck_plan_issues(dict(plan, occasion='重庆校庆')))
+
+
+if __name__=='__main__': unittest.main()

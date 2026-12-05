@@ -492,6 +492,151 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':json.
         self.assertEqual(path.read_bytes(),original)
         RunPlan(self.run.root).verify()
 
+    def test_before_preview_across_workspaces_requires_the_exact_page_dependency_graph(self):
+        import shutil
+        import zipfile
+        from pptx import Presentation
+        from pptx.chart.data import ChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+        from pptx.util import Inches
+        from layout_rounds import LayoutEvidence, fingerprints
+        from render_inputs import source_parts_sha256
+
+        first = self.job/'projects/blank/workspace'
+        first.mkdir(parents=True)
+        deck = Presentation()
+        for _ in range(2):
+            deck.slides.add_slide(deck.slide_layouts[6])
+        data = ChartData()
+        data.categories = ['Before', 'After']
+        data.add_series('Values', [1, 2])
+        deck.slides[1].shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(3), Inches(3), data)
+        deck_bytes = io.BytesIO()
+        deck.save(deck_bytes)
+        with zipfile.ZipFile(deck_bytes) as archive:
+            archive.extractall(first)
+        part = 'ppt/slides/slide2.xml'
+        slide_rels = first/'ppt/slides/_rels/slide2.xml.rels'
+        rel_xml = slide_rels.read_text().replace('</Relationships>',
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+            ' Target="../media/example.png"/></Relationships>')
+        slide_rels.write_text(rel_xml)
+        media = first/'ppt/media/example.png'
+        media.parent.mkdir()
+        media.write_bytes(self.image)
+        types = first/'[Content_Types].xml'
+        types.write_text(types.read_text().replace('</Types>',
+            '<Default Extension="png" ContentType="image/png"/></Types>'))
+        self.run.begin('author', self.job, 'render', [])
+
+        def render(request, image, *, returncode=0):
+            body = io.BytesIO()
+            parts = {p.relative_to(first).as_posix(): p.read_bytes() for p in first.rglob('*') if p.is_file()}
+            with zipfile.ZipFile(body, 'w') as archive:
+                for name, data in parts.items():
+                    archive.writestr(name, data)
+            self.run.artifact(body.getvalue(), 'preview.pptx', 'render-input',
+                              {'request_id': request, 'source_parts_sha256': source_parts_sha256(body.getvalue())})
+            self.run.emit('render.result', {'request_id': request, 'returncode': returncode})
+            png = first.parent/f'renders/{request}/slide-2.png'
+            png.parent.mkdir(parents=True)
+            png.write_bytes(image)
+            fp = sha(json.dumps({name: sha(data) for name, data in parts.items()},
+                                sort_keys=True, separators=(',', ':')).encode())
+            (first.parent/'state.json').write_text(json.dumps({'page_previews': {'2': {
+                'part': part, 'image': str(png.relative_to(first.parent)), 'image_sha256': sha(image),
+                'source_hash': sha(body.getvalue()), 'workspace_fingerprint': fp}}}))
+            return self.run.snapshot(self.job, 'after.render')
+
+        baseline_snapshot = render('previous', self.image)
+        slide_a = first/'ppt/slides/slide1.xml'
+        slide_a.write_bytes(slide_a.read_bytes() + b'\n')
+        render('latest-valid', self.other)
+        slide_a.write_bytes(slide_a.read_bytes() + b'\n')
+        render('failed', picture('green'), returncode=1)
+        self.run.end()
+        second = self.job/'repair-workspaces/round-1/native/candidate/workspace'
+        shutil.copytree(first, second)
+        self.run.begin('repair-1', self.job, 'repair', [])
+
+        def edit(part_path, suffix, ident):
+            item = {'type': 'command_execution', 'id': ident, 'command': 'python edit.py ' + part_path}
+            self.run.consume({'type': 'item.started', 'item': item})
+            target = second/part_path
+            target.write_bytes(target.read_bytes() + suffix)
+            self.item('command_execution', ident, command=item['command'], aggregated_output='saved', exit_code=0)
+
+        edit('ppt/slides/slide1.xml', b'\n', 'other-page')
+        edit(part, b'\n', 'target-page')
+        # The valid render still has the preceding page version. A later one
+        # cannot fill the before gap, even with exactly the edited XML.
+        edit(part, b'\n', 'edit-without-preview')
+        (first/part).write_bytes((second/part).read_bytes()[:-1])
+        render('too-late', picture('blue'))
+        self.run.end()
+        self.finish()
+
+        layouts = [r for r in rows(self.run.root/'layout-rounds.jsonl')
+                   if r['workspace'].startswith('$TASK/repair-workspaces/') and r['slide_part'] == part]
+        self.assertEqual(len(layouts), 2)
+        linked, missing = layouts
+        self.assertEqual(linked['before']['sha256'], sha(self.other))
+        self.assertEqual(linked['before']['render_request_id'], 'latest-valid')
+        self.assertEqual(linked['before']['matched_by'], 'page_render_fingerprint')
+        self.assertIn('before_image_unbound', missing['gaps'])
+        RunPlan(self.run.root).verify()
+
+        ev = LayoutEvidence(self.run.root)
+        snap = ev.views.snapshot(baseline_snapshot)
+        prefix = 'projects/blank/workspace/'
+        expected = ev.page_fingerprint(snap, prefix, part)
+        self.assertIsNotNone(expected)
+        workbook = next(name[len(prefix):] for name in snap['files'] if name.startswith(prefix + 'ppt/embeddings/'))
+        for dependency in ('ppt/slides/_rels/slide2.xml.rels', 'ppt/slideLayouts/slideLayout7.xml',
+                           'ppt/slideLayouts/_rels/slideLayout7.xml.rels', 'ppt/slideMasters/slideMaster1.xml',
+                           'ppt/slideMasters/_rels/slideMaster1.xml.rels', 'ppt/theme/theme1.xml',
+                           'ppt/media/example.png', 'ppt/presentation.xml', 'ppt/charts/chart1.xml',
+                           'ppt/charts/_rels/chart1.xml.rels', workbook, '[Content_Types].xml'):
+            with self.subTest(dependency=dependency):
+                incomplete = {**snap, 'files': {name: ref for name, ref in snap['files'].items()
+                                               if name != prefix + dependency}}
+                self.assertIsNone(ev.page_fingerprint(incomplete, prefix, part))
+        changed = copy.deepcopy(snap)
+        changed['files'][prefix + 'ppt/theme/theme1.xml']['raw_sha256'] = sha(b'changed theme')
+        self.assertNotEqual(ev.page_fingerprint(changed, prefix, part), expected)
+        self.assertEqual(fingerprints(snap['files'], prefix)[0],
+                         fingerprints(changed['files'], prefix)[0])
+        with_font = copy.deepcopy(snap)
+        with_font['files']['fonts/custom-regular.ttf'] = {'raw_sha256': sha(b'font-v1')}
+        fp_v1 = ev.page_fingerprint(with_font, prefix, part)
+        self.assertNotEqual(fp_v1, expected)
+        with_font['files']['fonts/custom-regular.ttf'] = {'raw_sha256': sha(b'font-v2')}
+        self.assertNotEqual(ev.page_fingerprint(with_font, prefix, part), fp_v1)
+        unavail_font = {**snap, 'unavailable': [*snap.get('unavailable', []), {'path': 'fonts/custom-regular.ttf'}]}
+        self.assertIsNone(ev.page_fingerprint(unavail_font, prefix, part))
+        # Path-dependent fonts.conf differences must NOT break fingerprint matching when .ttf/.otf binaries match.
+        diff_conf = copy.deepcopy(snap)
+        diff_conf['files']['fonts.conf'] = {'raw_sha256': sha(b'<dir>/other/tmp/fonts</dir>')}
+        self.assertEqual(ev.page_fingerprint(diff_conf, prefix, part), expected)
+        # Per-request font verification must block page 1's pre-font render even if page 2 later rendered with the font.
+        ev.request_fonts['req-p1-old'] = frozenset()
+        ev.request_fonts['req-p2-new'] = frozenset({sha(b'font-v1')})
+        ev.render_env_seen.add(('src-x', 'pkg-x'))
+        ev.render_completed['req-p1-old'] = 10
+        ev.render_completed['req-p2-new'] = 20
+        ev.renders['src-x'] = {
+            'req-p1-old': {'source_parts_sha256': 'pkg-x', 'exported_pages': [1]},
+            'req-p2-new': {'source_parts_sha256': 'pkg-x', 'exported_pages': [2]},
+        }
+        self.assertEqual(
+            ev.render_requests({'render_source': 'src-x'}, 'pkg-x', 1, 30, snap_fonts=frozenset({sha(b'font-v1')})),
+            set(),
+        )
+        self.assertEqual(
+            ev.render_requests({'render_source': 'src-x'}, 'pkg-x', 2, 30, snap_fonts=frozenset({sha(b'font-v1')})),
+            {'req-p2-new'},
+        )
+
     def test_prepublication_direct_rebuild_and_failed_export(self):
         for name in ('episode-v2.json','art-director-episodes.json','layout-rounds.jsonl'):
             (self.run.root/name).write_text('{}\n')

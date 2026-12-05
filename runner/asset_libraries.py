@@ -295,7 +295,7 @@ class AssetLibraries:
         limit = args.get('limit', 8)
         if (not isinstance(query, str) or not query.strip() or len(query) > 150 or source not in IMAGE_SOURCES
                 or type(limit) is not int or not 1 <= limit <= 12):
-            return self.reply(False, {'status': 'invalid', 'reason': 'Give query (≤150 chars), source wikimedia/met/artic and limit 1–12'})
+            return self.reply(False, {'status': 'invalid', 'reason': f'Give query (≤150 chars), source {"/".join(IMAGE_SOURCES)} and limit 1–12'})
         query = query.strip()
         candidates = getattr(self, 'search_' + source)(query, limit)
         record(self.trajectory, 'emit', 'asset_library.image_search', {'source': source, 'query': query, 'returned': len(candidates)})
@@ -434,6 +434,7 @@ class AssetLibraries:
         sheet = Image.new('RGB', (tile * columns, (tile + 20) * rows), 'white')
         draw = ImageDraw.Draw(sheet)
         for n, thumb in enumerate(thumbs):
+            item = candidates[n]
             x, y = (n % columns) * tile, (n // columns) * (tile + 20)
             if thumb:
                 sheet.paste(thumb, (x + (tile - thumb.width) // 2, y + (tile - thumb.height) // 2))
