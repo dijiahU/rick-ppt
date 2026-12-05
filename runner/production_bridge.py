@@ -16,7 +16,8 @@ def launch_environment(worker,credentials,environ=None):
         if json.loads((plugin/'skills/pptx/assets/workflow-choices.json').read_text()).get('version',0)>=4:
             required+=['skills/pptx/assets/workflow-choices-v3.json']
         if json.loads((plugin/'skills/pptx/assets/workflow-choices.json').read_text()).get('version',0)>=3:
-            required+=['skills/pptx/references/native-canvas.md','skills/pptx/scripts/native_canvas.py','skills/pptx/scripts/design_references.py']
+            native_guide = 'skills/pptx/references/native-batch.md' if (plugin/'skills/pptx/references/native-batch.md').is_file() else 'skills/pptx/references/native-canvas.md'
+            required+=[native_guide,'skills/pptx/scripts/native_canvas.py','skills/pptx/scripts/design_references.py']
         for relative in required:
             if not (plugin/relative).is_file():raise ValueError('Incomplete staged workflow: '+relative)
     blank=Path(cfg['blank']).resolve(strict=True)
@@ -80,7 +81,8 @@ def write_runtime_receipt(root,cfg,status):
     body['reference_notes_available']=(plugin/'skills/pptx/scripts/design_references.py').is_file()
     body['font_assets_available']=(plugin/'skills/pptx/scripts/font_assets.py').is_file() and (Path(root)/'font-proxy.py').is_file()
     body['page_authoring']='single-main-author-in-order'
-    body['output_progress_recovery']=((plugin/'skills/pptx/references/execution-continuity.md').is_file()
+    from execution_continuity import enabled as _continuity_enabled
+    body['output_progress_recovery']=(_continuity_enabled({'plugin': str(plugin)})
                                       and (Path(root)/'execution_continuity.py').is_file())
     body['design_author_role']='one-continuing-deck-designer' if (plugin/'skills/pptx/references/art-direction.md').is_file() else 'legacy-author'
     body['usage_ledger_available']=(Path(root)/'usage_ledger.py').is_file()

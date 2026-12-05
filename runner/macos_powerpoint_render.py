@@ -418,6 +418,95 @@ def _remaining(deadline):
     return remaining
 
 
+_COUNT_SCRIPT = 'tell application "Microsoft PowerPoint" to count of presentations'
+_QUIT_IDLE_SCRIPT = """
+if application "Microsoft PowerPoint" is running then
+    tell application "Microsoft PowerPoint"
+        if (count of presentations) is not 0 then return "busy"
+        quit
+    end tell
+end if
+repeat while application "Microsoft PowerPoint" is running
+    delay 0.1
+end repeat
+return "idle"
+"""
+
+
+def _recover_idle(lock_fd, deadline):
+    # All callers hold both export locks. Store monotonic time in the shared
+    # lock file so a second worker cannot immediately repeat the recovery.
+    now = time.monotonic()
+    saved = os.pread(lock_fd, 64, 0)
+    if saved:
+        try:
+            age = now - float(saved)
+        except ValueError:
+            return False
+        if 0 <= age <= 300:
+            return False
+    os.ftruncate(lock_fd, 0)
+    os.pwrite(lock_fd, str(now).encode('ascii'), 0)
+    def query(script, cap):
+        result = subprocess.run(['osascript', '-e', script], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=min(cap, _remaining(deadline)))
+        return result.stdout.strip() if result.returncode == 0 else None
+    try:
+        return query(_COUNT_SCRIPT, 3) == b'0' and query(_QUIT_IDLE_SCRIPT, 5) == b'idle'
+    except (OSError, TimeoutError, subprocess.SubprocessError):
+        return False
+
+
+def _export_once(source, output, deadline, tick):
+    command = ['osascript', '-e', _EXPORT_SCRIPT, str(source), str(output)]
+    reader, writer = os.pipe()
+    tail = bytearray()
+    def drain():
+        # Continue draining even after the limit so a full pipe cannot stall export.
+        for _ in range(32):
+            try:
+                data = os.read(reader, 4096)
+            except BlockingIOError:
+                break
+            if not data:
+                break
+            excess = max(0, len(tail) + len(data) - 4096)
+            del tail[:excess]
+            tail.extend(data)
+    try:
+        os.set_blocking(reader, False)
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=writer) as process:
+            try:
+                while True:
+                    if tick:
+                        tick()
+                    drain()
+                    try:
+                        status = process.wait(timeout=min(.25, _remaining(deadline)))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    if status == 0:
+                        return 'ok'
+                    drain()
+                    match = re.search(rb'\((-?[0-9]{1,9})\)\s*$', tail)
+                    return match[1].decode('ascii') if match else 'failed'
+            finally:
+                status = process.poll()
+                if status is None:
+                    process.kill()
+                if status != 0:
+                    try:
+                        subprocess.run(['osascript', '-e', _CLOSE_SCRIPT, str(source)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=.75)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
 def _export(source, output, deadline, tick) -> str:
     # Include lock contention in the same budget as the actual Apple events.
     while not _LOCK.acquire(timeout=min(.25, _remaining(deadline))):
@@ -440,33 +529,14 @@ def _export(source, output, deadline, tick) -> str:
                     time.sleep(min(.15, _remaining(deadline)))
             if _in_cooldown():
                 return 'cooldown'
-            command = ['osascript', '-e', _EXPORT_SCRIPT, str(source), str(output)]
             try:
-                with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL) as process:
-                    try:
-                        while True:
-                            if tick:
-                                tick()
-                            try:
-                                if process.wait(timeout=min(.25, _remaining(deadline))) == 0:
-                                    return 'ok'
-                                # Record cooldown BEFORE releasing _LOCK so queued waiters cannot race.
-                                _set_cooldown()
-                                return 'failed'
-                            except subprocess.TimeoutExpired:
-                                continue
-                    finally:
-                        status = process.poll()
-                        if status is None:
-                            process.kill()  # Popen's context manager reaps the child.
-                        if status != 0:
-                            try:
-                                subprocess.run(['osascript', '-e', _CLOSE_SCRIPT, str(source)],
-                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                               stderr=subprocess.DEVNULL, timeout=.75)
-                            except (OSError, subprocess.SubprocessError):
-                                pass
+                code = _export_once(source, output, deadline, tick)
+                if code == '-9074' and _recover_idle(lock_fd, deadline):
+                    output.unlink(missing_ok=True)
+                    code = _export_once(source, output, deadline, tick)
+                if code != 'ok':
+                    _set_cooldown()
+                return code
             except (TimeoutError, subprocess.SubprocessError, OSError):
                 _set_cooldown()
                 raise
@@ -510,7 +580,7 @@ def render_pdf(frozen_bytes, *, stem, expected_pages, requested_fonts=(), job_fo
                 return None, 'powerpoint_cooldown'
             if outcome != 'ok':
                 _set_cooldown()
-                return None, 'osascript_failed'
+                return None, 'osascript_failed:-9074' if outcome == '-9074' else 'osascript_failed'
             try:
                 pdf = read_scoped(stage, output.name, _MAX_PDF)
             except (OSError, ValueError):

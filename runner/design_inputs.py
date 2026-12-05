@@ -492,6 +492,8 @@ class PageDesignInputs:
             if context.get('native', {}).get('formula_inventory', {}).get('warnings'):
                 plugin = Path(self.cfg['plugin']).resolve()
                 guide = plugin / 'skills/pptx/references/technical/formula-fidelity.md'
+                if not guide.is_file():
+                    guide = plugin / 'skills/pptx/references/ooxml.md'
                 try:
                     body = read_scoped(plugin, guide, 16384).decode('utf-8')
                 except (OSError, ValueError, UnicodeError):

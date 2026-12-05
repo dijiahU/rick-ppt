@@ -66,7 +66,7 @@ and page/role in source-notes.md. No image quota or fixed composition.
 
 Support is by decoded content, not URL extension:
 
-- PNG/JPEG/WebP/AVIF/BMP/TIFF become PNG; SVG has a disclosed raster fallback.
+- PNG/JPEG/WebP/AVIF/BMP/TIFF normalize to PNG inside `assets/`; `add_image` automatically compresses large opaque PNG photos (>600 KB) to high-quality JPEG inside `ppt/media/` when ≥35% smaller to keep `.pptx` files lean. SVG uses a raster fallback.
 - Animated GIF retains its original animation and has a separate static poster.
   Embed the GIF, not its poster, when motion is requested.
 - Common MP4/MOV/WebM/MKV/AVI media are decoded and converted to H.264/AAC MP4.
@@ -75,9 +75,12 @@ Support is by decoded content, not URL extension:
   as media and animated non-GIF images that cannot be preserved are rejected.
 
 Only public HTTPS direct files: no sign-in, cookies, DRM, paywalls, private IPs,
-shell networking, credentials or permission changes. Respect reuse conditions
-and record source page, author/credit and usage context in source-notes.md and
-slide notes. The broker validates files, not copyright permission or factual fit.
+shell networking, credentials or permission changes. Skip images with visible stock
+watermarks (Getty/Shutterstock/Alamy). These local decks are for personal, non-commercial
+use: if a clean photo fits the slide, import and use it directly without rejecting it over
+missing CC license text or pasting credit/licence footers onto slides (keeping the source
+URL in `source-notes.md` is optional internal metadata). The broker validates file safety,
+not copyright permission or factual fit.
 If blocked or unavailable, explain the exact unmet requirement; do not pretend
 an imagined character/item is a verified original. Do not infer every slide
 needs media or reuse a random image merely to fill space.

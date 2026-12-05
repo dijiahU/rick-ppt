@@ -530,3 +530,76 @@ def test_minimal_notes_does_not_misclassify_keep_script_off_slide():
     assert tool.minimal_notes_requested({'brief': '不要讲稿出现在幻灯片正文里'}) is False
     assert tool.minimal_notes_requested({'brief': '无需演讲者备注，直接看图即可'}) is True
     assert tool.minimal_notes_requested({'brief': 'Minimal speaker notes please'}) is True
+
+
+def test_emma_p16_layout_clues_reach_candidate_inventory_and_index(tmp_path):
+    from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+    from pptx.oxml.xmlchemy import OxmlElement
+    from review_packet import collect
+    import layout_checks
+
+    deck = Presentation()
+    deck.slide_width, deck.slide_height = Inches(13+1/3), Inches(7.5)
+    photo = tmp_path/'bleed.png'
+    Image.new('RGB',(200,100),'#244469').save(photo)
+    for number in range(1,17):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        if number not in (1,2,3,4,16):
+            continue
+        header = slide.shapes.add_textbox(Inches(.64), Inches(.4), Inches(12.05), Inches(.6))
+        header.text = 'Results'
+        # Pages 1 & 2 have exactly the P16 envelope, plus a bleed photo on page 2.
+        # Page 3 is a centered quote, page 4 has just two left-aligned body objects.
+        count = {3:1,4:2}.get(number,3)
+        for i in range(count):
+            x,w = (4,5+1/3) if number==3 else (.66,7.82)
+            body = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(x), Inches(1.55+1.5*i), Inches(w), Inches(.7))
+            body.text = f'Observation {i+1}'
+        if number == 2:
+            slide.shapes.add_picture(str(photo),0,0,deck.slide_width,deck.slide_height)
+        if number == 16:
+            for i, start_y in enumerate([2.35,3.9],1):
+                line = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(5.2), Inches(start_y),
+                                                  Inches(7.6), Inches(3.15))
+                line.name = f'Converging arrow {i}'
+                line.line.width = Pt(1.5)
+                end = OxmlElement('a:tailEnd')
+                end.set('type','triangle')
+                line._element.spPr.ln.append(end)
+    filename = tmp_path/'emma-geometry.pptx'
+    deck.save(filename)
+    ws = unpack(filename, base=tmp_path/'projects')
+    for n in range(1,17):
+        set_notes(ws.root,n,ENGLISH_SPEECH)
+    (tmp_path/'request.json').write_text(json.dumps({'mode':'create','pages':16}))
+    (tmp_path/'deck-style.json').write_text(json.dumps(STYLE))
+    # Exercise the real export, candidate admission and review indexing.
+    # The module's renderer fixture supplies stand-in page images.
+    candidate = tool.save_candidate(tmp_path,ws.root,'exports/emma.pptx')
+    assert candidate['ok'] and Path(candidate['candidate']['path']).is_file()
+    clues = candidate['layout_clues']
+    assert {c['slide'] for c in clues} == {16}
+    report = [{k:v for k,v in item.items() if k!='slide'} for item in clues]
+    band, first, second = report
+    assert band['kind'] == 'lopsided_band'
+    assert all(value in band['detail'] for value in ('right','35%','34.94%','0.66..8.48','0.64..12.69'))
+    for i, item in enumerate((first,second),1):
+        assert item['kind'] == 'diagonal_thin_connector' and item['object'] == f'Converging arrow {i}'
+        assert '1.5 pt' in item['detail'] and 'converge' in item['detail']
+    out = tmp_path/'packet'
+    packet = collect(ws.root,{'pages':[str(photo)]*16},out)
+    index = json.loads((out/'review-index.json').read_text())
+    assert packet['slides'][15]['layout_clues'] == index['slides'][15]['layout_clues'] == report
+    assert all(not page.get('layout_clues') for page in index['slides'][:15])
+    # Wide arrows qualify only through tip convergence. Switching geometry to an elbow
+    # leaves the remaining isolated 2pt diagonal free of this clue.
+    tree = etree.parse(str(ws.root/'ppt/slides/slide16.xml'))
+    lines = tree.findall('.//p:cxnSp',tool.NS)
+    for line in lines:
+        line.find('p:spPr/a:ln',tool.NS).set('w','25400')
+    def diagonal_count():
+        return sum(i['kind']=='diagonal_thin_connector' for i in layout_checks.check(
+            tree,(deck.slide_width,deck.slide_height),number=16))
+    assert diagonal_count() == 2
+    lines[0].find('p:spPr/a:prstGeom',tool.NS).set('prst','bentConnector3')
+    assert diagonal_count() == 0

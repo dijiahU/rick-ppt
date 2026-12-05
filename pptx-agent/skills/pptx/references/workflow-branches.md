@@ -1,79 +1,53 @@
-# Delivery decisions (v4)
+# Delivery Decisions (v4) & Tool Groups
 
-assets/workflow-choices.json holds the technical routing values. Design is written
-in natural language and judged on the rendered pages.
+<!-- tool-groups/v1 -->
 
-## decision-plan.json
+`assets/workflow-choices.json` defines allowed technical routing values. Design is written in natural language and judged on rendered pixels.
 
+## 1. `decision-plan.json` (v4)
 ```json
 {
   "version": 4,
   "task": {"operation": "create", "viewing": "live", "research": "targeted_verification"},
-  "template_preservation": ["Keep supplied background and school logo; reserve logo area"],
-  "design_direction": "Short deck-wide direction: palette, type, image treatment, motif and why.",
+  "template_preservation": [],
+  "design_direction": "Concise deck-wide direction: mood, surface tone, medium, palette, type, and why.",
   "references": [],
   "pages": [
     {"id": "method", "behavior": "click_reveal", "assets": [{"route": "source_grounded_native"}]}
   ]
 }
 ```
+- `task.operation`: host's `create` / `edit` entry. `pages` uses exact `outline.json` IDs and order.
+- `viewing`: `live` | `self_reading` | `dual_use` | `unspecified`.
+- `research`: `supplied_only` | `targeted_verification` | `topic_research` (`supplied_only` when offline/no search).
+- `behavior`: `static` | `click_reveal` | `internal_navigation` | `embedded_playback`.
+- `assets`:
+  - `none` / `source_grounded_native`: only `{"route": "..."}`.
+  - `supplied` / `web_import` / `generate`: `{"route", "kind" ("documentary"|"illustrative"|"media"), "status" ("planned"|"ready"|"unavailable"), "file", "origin"}`. Before authored check, chosen files must be `ready`, task-scoped, and embedded.
 
-- `task.operation`: the host's create/edit entry. Pages use the exact outline IDs
-  and order.
-- `viewing`: live, self_reading, dual_use or unspecified.
-- `research`: supplied_only, targeted_verification or topic_research (supplied_only
-  when no search is available).
-- `template_preservation`: protected source elements and edit scope; [] without a
-  template.
-- `design_direction`: one compact provisional direction; update it when renders show
-  a better one.
-
-## Behavior and assets
-
-`behavior`: static, click_reveal, internal_navigation or embedded_playback. New decks
-need meaningful click reveals (entry state, click groups and final view noted in
-source notes); covers and single-message pages can be static.
-
-`assets` per page: `none` and `source_grounded_native` contain only `route`. File
-routes supplied, web_import and generate use kind (documentary, illustrative, media),
-status (planned, ready, unavailable), file and origin:
-
+## 2. Reference Register (Written Once)
 ```json
-{"route":"web_import","kind":"documentary","status":"planned","file":null,"origin":"Source URL or material to acquire"}
+{
+  "id": "R1", "kind": "design_work", "borrow_kind": "structure",
+  "title": "Exact work title", "creator": "Creator (or unknown)",
+  "source": "https://original.source/work", "inspection": "local_image",
+  "evidence": "references/work.png", "observed": "What is visible",
+  "borrowed": "Distinctive non-generic decision taken",
+  "principle": "EXACT verbatim principle from curate/migrate in design-study/migrate.json",
+  "distance": "middle",
+  "applications": [{"pages": ["method"], "action": "Concrete placement, scale, crop, or seam"}]
+}
 ```
+- `kind`: `artwork` | `design_work` | `teaching` | `supplied_system`.
+- `borrow_kind`: `structure` | `visual_grammar` | `treatment` | `motif` | `mood` | `idea`.
+- `inspection`: `local_image` | `hosted_visual` | `read_text` | `unavailable` (then `evidence`/`borrowed` null, `applications: []`).
+- Record only works whose pixels you actually inspected. Copy `principle` verbatim (paraphrases are rejected by `candidate_save.py`).
 
-Planned material can stay pending during planning. Before the authored check, chosen
-files must be ready, task-scoped and embedded on their page. Generated assets are
-illustrative.
+## 3. Validation Checks
+`planning_commit.py` (or `workflow_decisions.py --stage planning`), then `workflow_decisions.py --stage authored --artifact YOUR_EXPORT`. Historical v1–v3 records remain readable with `--allow-legacy`.
 
-## References (written once)
-
-```json
-{"id":"R1","kind":"artwork","borrow_kind":"treatment","title":"Exact work title","creator":"Verified creator",
- "source":"https://original.source/work","inspection":"local_image","evidence":"references/work.png",
- "observed":"What is visible","borrowed":"Named visual decision, e.g. mist the edges and keep one clear channel",
- "principle":"Exact verbatim principle returned by curate/migrate in design-study/migrate.json",
- "distance":"middle",
- "applications":[{"pages":["method"],"action":"Concrete adaptation on this page, with size, crop or spacing"}]}
-```
-
-`borrow_kind`: structure, visual_grammar, treatment, motif, mood or idea. A work can be
-useful when its structure does not match at all: a photograph may lend one treatment, a
-painting one organizing idea. Take at most two or three decisions from one work, and only
-ones a viewer can point to in the render. `borrowed` names the work's most distinctive
-decision, the one an average version would not make; a generic relation such as "text
-beside a photo" is not a borrowing.
-
-Kinds: artwork, design_work, teaching, supplied_system. Inspection: local_image,
-hosted_visual, read_text or unavailable (then evidence=null, borrowed=null,
-applications=[]). Artwork/design_work applications need actual visual inspection.
-`source` is an exact credential-free HTTPS URL or task-relative file. Record applied
-works and their page associations in the `decision-plan.json` `references` register.
-Record only works you actually looked at. Speaker notes carry the spoken script (discreet source/licence credits are allowed; keep internal draft tags out).
-
-## Checks
-
-planning_commit (or workflow_decisions.py --stage planning), then
-workflow_decisions.py --stage authored --artifact YOUR_EXPORT. They check page order,
-capability, provenance, embedded files, notes and native behavior, not design
-quality. Historical v1–v3 records stay readable with --allow-legacy.
+## 4. Tool-Group Discovery (`tool_prepare.py`)
+`tool-manifest.json`'s `discovery.groups` exposes read-only scenario views (`plan`, `recreate`, `compose`, `images`, `edit`, `animate`, `fonts`, `verify`). Open only what you need with `tool_prepare.py --task-root TASK --group NAME` (`--list-groups` to list). Always use the exact `tool-manifest.json.python` interpreter.
+- Without host preparation: `HOST_PYTHON PLUGIN/skills/pptx/scripts/tool_prepare.py --task-root . --python HOST_PYTHON`.
+- After unpacking blank/template, refresh once with `--workspace RETURNED_PATH` to populate `session_dir` and `parts_dir`.
+- On partial script failure, inspect saved objects or restore the snapshot before retrying; use returned handles instead of hard-coded IDs.

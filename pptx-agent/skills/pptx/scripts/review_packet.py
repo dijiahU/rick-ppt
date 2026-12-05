@@ -12,6 +12,7 @@ from pptx_core.relationships import slide_parts, relationships
 from pptx_core.renderer import render_package
 from native_structure import identity, bounds
 from inspect_formulas import inspect_slide
+from layout_checks import slide_size, layout_clues
 
 
 def collect_interactive(ws, _destination):
@@ -67,6 +68,7 @@ def collect(workspace, render, destination):
     destination=Path(destination).resolve(); destination.mkdir(parents=True,exist_ok=True)
     pages=slide_parts(root)
     if len(render['pages'])!=len(pages):raise ValueError('Render/page count mismatch')
+    size = slide_size(parse(root/'ppt/presentation.xml'))
     records=[];tiles=[];reveal_steps=[]
     for number,(part,png) in enumerate(zip(pages,render['pages']),1):
         tree=parse(root/part)
@@ -94,6 +96,9 @@ def collect(workspace, render, destination):
                 'formula_inventory':inspect_slide(tree),
                 'media':[r for r in rels if any(k in r.get('type','').lower() for k in ('image','audio','video','media'))],
                 'playback_verified':False}
+        clues = layout_clues(tree, size, number)
+        if clues:
+            record['layout_clues'] = clues
         record['editability']={'groups':sum(s['kind']=='grpSp' for s in shapes),
             'connectors':sum(s['kind']=='cxnSp' for s in shapes),
             'unanchored_connector_ids':[s['id'] for s in shapes if s['kind']=='cxnSp' and len(s['connections'])<2]}

@@ -1,88 +1,76 @@
-# Art direction
+# Art Direction, Borrowing & Page Design
 
 <!-- developed-composition/v1 --> <!-- style-context/v1 --> <!-- deck-surface/v3 --> <!-- background-exclusion/v1 -->
 <!-- concrete-reference-transfer/v1 --> <!-- visible-explanation/v1 --> <!-- visual-presence/v2 --> <!-- visual-coverage/v1 --> <!-- image-first/v1 -->
 <!-- audience-first-reference/v1 -->
 
-Read once before page 1. You own the whole visual sequence: direction, pages, render checks, and repairs. For a small scoped edit keep the existing visual language and touch only what the edit needs.
+Read once before page 1. You own the whole visual sequence. For scoped edits keep the existing visual language and touch only requested scope.
 
-## First principle: style fit and clarity come first
+## 1. First Principle: Style Fit & Room Reality
+Before picking colors, layouts, references, or images, decide what visual world genuinely **fits** this task, audience, viewing room, and emotional weight. **Appropriate fit always beats flashiness or slick template polish.**
 
-Before choosing colors, layouts, references, or images, decide what visual style, surface brightness, emotional temperature, and level of restraint genuinely **fit** this task, audience, and viewing room. **Appropriate fit always beats flashiness or slickness.**
+Contrast two common rooms (illustrative—judge every genre on its own terms):
+- **Bright-room reading / analytical decks** (academic paper orals, earnings briefings, technical audits, dense lessons): crisp, predominantly light grounds, clear readable high-contrast colors, authentic paper figures/tables/charts, self-contained takeaways, units and qualifiers. Rhythm comes from typography, scale, and visual structure—not arbitrary dark slides.
+- **Dim-room live talks & human storytelling** (TED talks, evening salon shares, personal essays, lifestyle reflections, cultural speeches): the speaker's voice carries nuance; the huge screen carries **atmosphere, human presence, a stark number, or one unforgettable line**.
+  - When the theme is **serious, weighty, reflective, lonely, or intimate** (e.g. modern exhaustion, growing apart, life regret, quarter-life urgency), **stay moody, grounded, low-key, or dark-toned with real documentary photography and stark typography throughout**—do **NOT** open with a moody cover and flip into bright pastel consulting matrices (`3-column 什么时候/怎样/什么`, flat colored text rectangles, textbook summaries)!
+  - When a live story is warm, lived-in, and grounded (e.g. slow life in a small town, good AND bad), use natural, unfiltered documentary photography—never cheesy inspirational posters or plastic studio gloss.
 
-- *Example*: An academic paper talk normally favors clean, bright, predominantly light-ground slides with clear readable colors and authentic source figures/charts—building rhythm through typography, spacing, and visual structure rather than dark slides or stylized low-saturation effects.
-- Judge every other scenario (live storytelling talks, classes, executive briefings, product launches, celebrations) from its own real audience and emotional tone. When rules conflict, choose what serves the audience best.
+## 2. One Cohesive Visual Medium & Cover-Swap Realignment
+- **Commit to ONE dominant visual medium** across the deck (e.g. documentary photography + crisp typography + sparse stark numbers, OR authentic paper figures + clean schematics, OR cohesive illustration). **Never mix incompatible worlds** inside one deck (e.g. a gritty B&W documentary cover + bright pastel vector boxes + warm-yellow AI storybook paintings!).
+- **Cover/hero swap realignment rule**: if you replace a curated cover/hero photograph after curation (e.g. switching from a warm dusk photo to a cool/B&W rainy street), **immediately re-align `deck-style.json` and body slides P02–P(N) (brightness, palette temperature, photo mood) to match the ACTUAL chosen photo**—never carry over the discarded candidate's palette!
 
-## Delivery mode & speaker voice
+## 3. Delivery Voice, Speaker Notes & Clean Canvases
+- **Live first-person talks**: preserve authentic human voice and vivid verbatim quotes. Never flatten a speech into third-person report bullets or stamp per-slide `"据演讲稿"` labels.
+- **Clean canvases (non-commercial use)**: do **not** clutter slides with CC-license credit footers or redundant `"AI 生成 / 生成示意 / 摄影式插画 / 概念插画"` small-text captions under editorial/mood images. Keep labels only when needed to prevent factual confusion (e.g. marking a simulated/example number `"示例"`).
+- **Speaker notes**: natural spoken script for each slide/click in the deck's language. No internal draft tags (`TODO:`, `[PPTX-`, `Click 1:`, `设计参考：`, `阅读顺序：`).
 
-- **Read-ahead report / lesson**: self-contained on screen—headline takeaway, concrete evidence, labelled points, units/qualifiers, and teaching captions.
-- **Live keynote / storytelling talk**: leaner on screen so the room listens and feels. Preserve the speaker's authentic voice and memorable verbatim lines instead of flattening them into third-person report bullets. Do not stamp per-slide `"据演讲稿"` attributions when the deck *is* the speaker's own talk—credit once on the cover/closing or in speaker notes.
-- **Speaker notes**: write the natural spoken script for each page/click in the deck's language. Discreet source, licence, or image-generation credits may sit in speaker notes or a closing/colophon slide rather than cluttering every slide canvas (keep an on-slide caption whenever an illustrative figure could otherwise be mistaken for real evidence). Never put internal draft tags (`TODO:`, `[PPTX-`, `Click 1:`, `设计参考：`, `阅读顺序：`) in notes.
-
-## Deck direction (before page 1)
-
-1. **Name the occasion, audience, and feeling**, then submit `deck_plan` via `pptx_page_design_context`. Explicit user choices and protected template elements come first.
-2. **Look at strong real examples** of this occasion and mood (see [content](content.md) and [research and assets](research-and-assets.md)). Register useful ones as references.
-3. **Pick the register** as a starting point (not a rigid box):
+## 4. Deck Direction (Before Page 1)
+1. **Name occasion, audience, feeling**, then submit `deck_plan` via `pptx_page_design_context`.
+2. **Pick `register` as a starting instinct**:
 
 | Register | Typical genres | Starting instinct |
-| --- | --- | --- |
-| `restrained` | academic talks, weekly/work reports, technical reviews | Clean light ground, crisp dark text, clear high-contrast accent(s), authentic figures/charts |
-| `standard` | lessons, proposals, project reviews, explainers, training, public talks | Light or warm-light ground suited to mood; optional coloured cover/openers; balanced imagery & diagrams |
-| `expressive` | product launches, pitches, brand decks, stage talks, exhibitions | Bold subject/brand colour, full-bleed photography, deliberate dark or atmospheric peaks where earned |
-| `celebratory` | weddings, birthdays, annual parties, recruitment, festivals, team events | People at the centre; warm joyful colour the occasion expects; lively layered composition |
+| :--- | :--- | :--- |
+| `restrained` | academic papers, earnings/work reports, technical reviews | Clean light ground, crisp dark ink, high-contrast semantic accents, real figures/charts |
+| `standard` | lessons, proposals, project reviews, explainers | Light or warm-light ground; balanced real imagery, tables, and diagrams |
+| `expressive` | TED/salon talks, personal stories, launches, brand/cultural decks | Full-bleed documentary photography, authentic dark/moody or bold tonal unity, cinematic breathing room |
+| `celebratory` | weddings, birthdays, annual parties, festivals, team events | People first, joyful fitting color, lively layered composition |
 
-4. **Write `deck-style.json`** (`scripts/deck_style.py`): `register`, palette tokens (`background`, `text`, `muted`, `primary`, `accent`, optional `positive`/`negative`), type scale (projected body usually ≥18 pt, labels ≥14 pt), margin, reusable `devices`, `quiet_system` (`ground`, `display`, `mark`), and page rhythm (`peak` / `working` / `rest`). Use `@tokens` in new designs.
-   - Choose ground temperature by fit—clean neutral/cool white for crisp analytical clarity, or clean warm-white/ivory/paper when the topic calls for warmth. Avoid muddy low-contrast default palettes or repeating one house palette across unrelated topics.
-   - Avoid both default extremes: unmotivated stock/AI styling (identical tinted card grids, unrelated dark themes, generic glass prisms, waxy AI faces) and bare uncomposed walls of flat text.
-5. **Typography** ([fonts](fonts.md)): font choice is open—pick readable faces that fit the script (Japanese in a Japanese face, never SimSun) and style, and install actual font files into the task.
-6. **Test the direction on the first body page.** If the tone or contrast feels off, adjust `deck-style.json` before it spreads.
+3. **Write `deck-style.json`** (`scripts/deck_style.py`): `register`, palette tokens (`background`, `text`, `muted`, `primary`, `accent`, optional `positive`/`negative`), type scale (projected body usually ≥18 pt, labels ≥14 pt), margin, reusable `devices`, `quiet_system` (`ground`, `display`, `mark`), and rhythm (`peak`/`working`/`rest`). Use `@tokens`.
+   - Test direction on page 1 + page 2 together: if page 2's brightness or emotional temperature jars against page 1, fix `deck-style.json` immediately before building page 3.
 
-## Page design sheet (`page_plan`)
+## 5. Page Design Sheet (`page_plan`) & `pptx-handoff`
+In `source-notes.md`, write fenced `pptx-handoff` blocks for key pages (`page_id`, `question`, `evidence`, `materials`, `preserve`, `uncertainties`, `poster_move`, `visual_opportunity`). While authoring, query context via `pptx_page_design_context` (or `page_design.py context`) — it returns task evidence, material images, object index, `layout_checks` clues (incl. `lopsided_band` and `diagonal_thin_connector`), and current render.
 
-Before building the cover, key pages, or closing page, submit `page_plan` via `pptx_page_design_context` with concise decisions:
-1. **Takeaway** (one clear sentence; assertion when analytical, memorable line when narrative).
-2. **Relationship** (object, magnitude, map, timeline, process, cause, comparison, story).
-3. **Steps** (what appears on entry vs. each click; keep one main focus per moment).
-4. **Hero** (the single dominant element and approximate share of the slide).
-5. **Reading order** (① ② ③ matching size, contrast, position, and click order).
-6. **Cut** (filler or decoration removed without cutting real substance).
-7. **Visual idea** (one content-specific visual move that would not fit an unrelated deck).
-8. **Rejected** (one weaker option and why it serves this audience worse).
+Submit `page_plan` before building:
+- **Cover, key, section, closing pages**: 1. `takeaway`, 2. `relationship`, 3. `steps` (click reveal), 4. `hero` (dominant element & share), 5. `reading_order` (①②③), 6. `cut`, 7. `visual_idea`, 8. `rejected`, plus `anchor` (concrete fact/quote/scene—never empty `"____"` blanks), `form`, `average` (the cliché you reject), and `poster_move` (one unmistakable viewer-visible visual move).
+- **Ordinary pages**: `takeaway`, `relationship`, `reading_order`, `quiet_system` device, `anchor`, `form`, `average`, and `reference` + `borrow_kind` if borrowing.
 
-For every page (key or ordinary), also specify:
-- **Anchor**: the concrete real thing on the page (real numbers or labelled example data, an actual quote, a named person, a real scene/specimen—avoid pure abstract label boxes or empty `"____"` fill-in blanks on presented decks).
-- **Form**: a real-world or editorial form whose traits naturally fit (receipt, handbook page, ticket, ledger, diagram—or `无：` + reason when none fits; never force skeuomorphism).
-- **Average**: the generic cliché layout you are deliberately avoiding (e.g. "title + 3 equal icon cards").
-- **`poster_move`** (cover, key, section, closing): the single deliberate visual decision a viewer can point to.
+## 6. Reference Borrowing (`pptx_study_reference`)
+A borrowing transfers a **specific structural relation** (not template colors or generic platitudes like `"big image beside text"`):
+1. **Batch `curate`** once on gathered candidate photos + references (`design-study/migrate.json` + `refined_palette`), or `migrate={"file": ..., "page_job": ..., "content": ...}` for an individual work.
+2. Pick distance (`near` = same object kind, `middle` = native object + same relation, `far` = pure principle) that maximizes clarity and honesty—**data fidelity always overrides visual metaphor** (never distort bar heights/ratios to imitate a graphic).
+3. Copy the advisor's `principle` **word for word** into `decision-plan.json` (`references[].principle`) and the page task (`candidate_save.py` rejects paraphrases). Every applied reference needs a `migrate` receipt (`self_work` fallback if advisor unavailable). Never register a reference you didn't actually use.
 
-Ordinary pages need items 1, 2, 5, the `quiet_system` device used, `anchor`, `form`, `average`, and `reference` (when borrowing from the library or outside work) with `borrow_kind`.
+## 7. Building, Composing & The Design Loop
+- **Never downgrade design to fit a helper**: use `native_batch` composable primitives for standard objects, and immediately drop to `op: "xml"` or direct `lxml` editing (`ooxml.md`) whenever the design calls for richer layout/effects/math/masks/charts.
+- **Connectors & frame balance**: never draw thin (`< 2pt`) slanted straight arrows pinching into one point; use orthogonal `elbow` bends or bold (`≥ 2pt`) lines with proportional arrowheads. Distinguish **intentional breathing room** (photo negative space, centered quote) from an **unfinished half-width diagram** leaving a dead empty right third beside a full-width rule (`lopsided_band`).
+- **One picture, one job**: do not repeat the same photo or tight crop across slides (including cover→closing). Verify prominent photo-style generations at placement scale with `asset_check(realism=true)`.
+- **Loop**: render → inspect at reading scale (3-second glance: ①②③ clear? tone matches cover and room? any `lopsided_band` / arrow / framing flaw? any pasted AI vibe?) → fix genuine issues in batched `edit_objects` calls → keep passing pages intact. Close earlier critique `FIX_NOW` items before saving.
 
-## Every page
+## 8. Layout & Calibration Reference (Reasoning, Not Templates)
 
-For a template base page, fill existing slots in place and inspect the render. For a newly composed page:
+| Situation / Relationship | Weak Default to Reject | Content-Led Upgrade |
+| :--- | :--- | :--- |
+| **Emotional / narrative stage beat** | Bright white 3-column summary (`时间/态度/目标`) or 2 flat pastel boxes | Full-bleed/large documentary photo matching cover mood + gradient veil + 1 stark verbatim quote or single bold takeaway |
+| **Single standout metric** | 3 equal KPI cards hiding the spike | Oversized hero figure + baseline unit + minimal quiet context line |
+| **Multi-part change / exception** | Dense paragraph table or equal boxes | Side-by-side before/after strip (4 steps → 2) or proportional filled bar |
+| **Scientific / process flow** | Offset boxes joined by thin slanted converging arrows | Separate main path from inputs; route with orthogonal `elbow` bends or bold `≥ 2pt` connectors |
+| **Academic paper figure / table** | Heavy dark glow or stripped numbers | Crisp light ground, full original figure crop or quiet comparable table highlighting only the focal delta |
+| **Multi-part concept** | Everything dumped flat at equal weight | Stage into 2–4 clean `click_reveal` groups keeping labels/connectors bound to their objects; clean 0-click state |
+| **Abstract formula** | Empty `"____"` fill-in blanks | Concrete labelled worked example with units/qualifiers |
+| **Closing slide** | Generic `"Thank you"` or half-width leftover diagram | Full-composition visual bookend, emotional closing image, or direct next-action convergence balanced across the full frame |
 
-1. **Choose the right visual medium** ([research and assets](research-and-assets.md)):
-   - **Real places, artefacts, artworks, maps, documents, interfaces, and everyday documentary scenes/people**: prefer authentic supplied or sourced photographs (`pptx_open_images`, `image_query`) over AI generation.
-   - **Original conceptual illustrations, artwork, or bespoke mood plates**: use built-in generation when it genuinely fits better than available photos, tailoring light, warmth, and cultural setting to this topic (never copy-paste one rigid style prefix across every page). Disclose honestly in speaker notes/colophon (or on-slide caption if evidence-adjacent).
-   - **Processes, comparisons, data**: native editable diagrams (aligned horizontal/vertical connectors, clean non-crossing leader lines) and native charts with honest scales (never distort bar heights/ratios to imitate a reference motif).
-   - **Words as subject** (quote, pivot, decision): purposeful typographic scale contrast and negative space.
-   - **Small signposts**: one consistent icon set from `pptx_icons` (never assemble pictograms from raw primitive shapes).
-   - **One picture, one job**: avoid reusing the exact same photograph or tight crop across slides (including adjacent slides and cover→closing repeats).
-2. **Borrow structural relations, not templates**: see [borrowing](borrowing.md) (`pptx_study_reference` `curate` / `migrate` / `compare` / `asset_check`). Inspect the actual pixels, look beyond commercial PPT templates when craft matters, and choose the migration distance (`near` / `middle` / `far`) that stays most readable and authentic for this audience.
-3. **Build with fitting craft**:
-   - Native tools support `gradient` (smooth photo fades), `shadow` (subtle elevation), `corner_radius`, `fill_opacity`/`stroke_opacity`, `dash`, crops, and masks—**use only what suits the deck's chosen style**.
-   - Choose image integration by fit: full-bleed or gradient melt shines for atmospheric hero photography; clean intentional framing (e.g. subtle rounded white frames on tinted surfaces) suits paper figures, archival photos, and screenshots.
-   - Secondary text is typeset with clear hierarchy, shared alignment edges, and proximity (labels touch what they name; units sit on the number's baseline). Keep recurring small details (marks, folios, rules, captions) subtle and consistent where used—do not add heavy header/footer bars mechanically if the deck reads cleaner without them.
-   - **Quiet / text-only pages** stay intentional through strong grid alignment, deliberate typographic scale contrast, a subtle second surface/tint if fitting, a small recurring mark, and exact spacing (`action=craft` shows before/after examples).
-   - Before placing key photos or generated realistic images, verify resolution, crop, and realism at placement scale (`asset_check` with `realism=true` for generated photo-style images).
-4. **Render and look**: inspect the rendered image at reading size (3-second glance: is the takeaway obvious and did the eye follow ① ② ③?). A passing first render can stand—fix real weaknesses with batched `edit_objects` edits rather than making cosmetic churn. Check consecutive pages at section milestones for natural pacing and coherence.
+*(Optional pattern lookup: `pptx_reference_library` `action=search` / `inspire` / `craft`.)*
 
-### Side-by-side judgment reminders
-- Prefer a **direct shared scale** over a clever layout when fast quantitative comparison is the job.
-- When explaining a physical operation or mechanism, pick a viewpoint showing the action's path and contact point clearly.
-- Keep text, diagrams, charts, and formulas **native and editable**; never fake real screenshots, photos, quotes, or data.
-
-## Repairs
-
-Fix the identified region while keeping working neighbours, facts, and click groups intact. A content fix updates wording without breaking the page's hero, picture, or hierarchy (put longer qualifiers in subtitles/notes, not giant cover titles). Render, verify before vs. after, and record applied/retained choices honestly in `review.md`.
+## 9. Repairs
+Fix the identified defect while preserving working neighbours, facts, and click groups. Update content wording without ruining hierarchy (put long qualifiers in subtitles/notes, not giant titles). Verify before vs. after renders.

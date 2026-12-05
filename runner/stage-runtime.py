@@ -21,16 +21,22 @@ cfg=json.loads((root/'settings.local.json').read_text())
 if not target.exists():
     target.parent.mkdir(parents=True,exist_ok=True)
     shutil.copytree(source,target,ignore=shutil.ignore_patterns('.venv','node_modules','__pycache__','.pytest_cache','test-results'))
-required=('skills/pptx/SKILL.md','skills/pptx/references/content.md','skills/pptx/references/research-and-assets.md','skills/pptx/references/content-review.md','skills/pptx/references/visual-review.md','skills/pptx/scripts/native_builds.py','skills/pptx/scripts/review_packet.py','skills/pptx/assets/blank.pptx')
+required=('skills/pptx/SKILL.md','skills/pptx/references/content.md','skills/pptx/references/content-review.md','skills/pptx/references/visual-review.md','skills/pptx/scripts/native_builds.py','skills/pptx/scripts/review_packet.py','skills/pptx/assets/blank.pptx')
+if (source/'skills/pptx/references/research-and-assets.md').is_file():
+    required+=('skills/pptx/references/research-and-assets.md',)
 if (source/'skills/pptx/scripts/pptx_core/renderer.py').is_file():
     required+=('skills/pptx/scripts/pptx_core/renderer.py',)
 if (source/'skills/pptx/references/art-direction.md').is_file():
-    required+=('skills/pptx/references/art-direction.md','skills/pptx/references/art-direction-examples.md')
+    required+=('skills/pptx/references/art-direction.md',)
+    if (source/'skills/pptx/references/art-direction-examples.md').is_file():
+        required+=('skills/pptx/references/art-direction-examples.md',)
 if (source/'skills/pptx/references/execution-continuity.md').is_file():
     required+=('skills/pptx/references/execution-continuity.md',)
 if (source/'skills/pptx/scripts/compatibility.py').is_file():
     required+=('skills/pptx/scripts/compatibility.py','skills/pptx/scripts/native_structure.py',
-               'skills/pptx/scripts/pptx_core/package.py','skills/pptx/references/windows-wps.md')
+               'skills/pptx/scripts/pptx_core/package.py')
+    if (source/'skills/pptx/references/windows-wps.md').is_file():
+        required+=('skills/pptx/references/windows-wps.md',)
 if (source/'skills/pptx/scripts/native_timing.py').is_file():
     required+=('skills/pptx/scripts/native_timing.py',)
 if (source/'skills/pptx/assets/workflow-choices.json').is_file():
@@ -38,14 +44,21 @@ if (source/'skills/pptx/assets/workflow-choices.json').is_file():
     if json.loads((source/'skills/pptx/assets/workflow-choices.json').read_text())['version']>=4:
         required+=('skills/pptx/assets/workflow-choices-v3.json',)
     if json.loads((source/'skills/pptx/assets/workflow-choices.json').read_text())['version']>=3:
-        required+=('skills/pptx/references/native-canvas.md','skills/pptx/references/content-led-composition.md','skills/pptx/references/animations.md','skills/pptx/scripts/native_canvas.py','skills/pptx/scripts/design_references.py')
+        required+=('skills/pptx/scripts/native_canvas.py','skills/pptx/scripts/design_references.py')
+        native_guide='skills/pptx/references/native-batch.md' if (source/'skills/pptx/references/native-batch.md').is_file() else 'skills/pptx/references/native-canvas.md'
+        required+=(native_guide,)
+        for legacy_ref in ('skills/pptx/references/native-canvas.md','skills/pptx/references/content-led-composition.md','skills/pptx/references/animations.md'):
+            if (source/legacy_ref).is_file():
+                required+=(legacy_ref,)
 if not (source/'skills/pptx/assets/single-file-policy.json').is_file():
     required+=('skills/pptx/references/interactive-authoring.md','runtime/dist/preview.html','runtime/dist/content.html','runtime/config.json','runtime/manifests/manifest.addin.xml')
 for relative in required:
     if (source/relative).read_bytes()!=(target/relative).read_bytes():raise RuntimeError('Runtime mismatch: '+relative)
 for relative in ('skills/pptx/scripts/font_assets.py','skills/pptx/assets/font-catalog.json','skills/pptx/references/fonts.md'):
     if (source/relative).is_file() and (source/relative).read_bytes()!=(target/relative).read_bytes():raise RuntimeError('Runtime font mismatch: '+relative)
-for relative in ('skills/pptx/references/pinterest.md',
+for relative in ('skills/pptx/references/pinterest.md','skills/pptx/references/ooxml.md',
+                 'skills/pptx/scripts/native_ooxml.py','skills/pptx/scripts/native_text.py',
+                 'skills/pptx/scripts/native_xml.py','skills/pptx/scripts/native_tables.py','skills/pptx/scripts/native_charts.py',
                  'skills/pptx/scripts/inspect_formulas.py','skills/pptx/references/technical/formula-fidelity.md',
                  'skills/pptx/references/design-completion.md',
                  'skills/pptx/scripts/tool_prepare.py','skills/pptx/scripts/tool_groups.py','skills/pptx/scripts/review_index.py',

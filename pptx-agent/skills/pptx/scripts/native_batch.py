@@ -27,7 +27,7 @@ OPERATIONS = {'text': canvas.add_text, 'shape': canvas.add_shape,
               'path': canvas.add_path, 'icon': canvas.add_icon,
               'image': canvas.add_image, 'connector': canvas.add_connector,
               'group': canvas.semantic_group, 'reveal': canvas.reveal,
-              'bars': canvas.add_bar_chart}
+              'bars': canvas.add_bar_chart, 'table': canvas.add_table, 'chart': canvas.add_chart, 'xml': canvas.add_xml}
 # Author-selected style only. Geometry, content, identity, asset routes and
 # animation targets stay explicit on each operation; no implicit page template.
 STYLE_FIELDS = canvas.BATCH_STYLE_FIELDS
@@ -165,7 +165,7 @@ def _pixel_geometry(operation, frame):
         operation['width'] = value(operation['width'])
         if operation['max_height'] != 'auto': operation['max_height'] = value(operation['max_height'])
         if 'padding' in operation: operation['padding'] = value(operation['padding'])
-    elif op in ('shape', 'path', 'image', 'bars', 'icon'):
+    elif 'box' in operation and op in ('shape', 'path', 'image', 'bars', 'icon', 'table', 'chart', 'xml'):
         x, y, w, h = operation['box']
         operation['box'] = [left + value(x), top + value(y), value(w), value(h)]
     elif op == 'connector':
@@ -213,7 +213,22 @@ def _prepare(root, parts, document):
             operation = {**copy.deepcopy(defaults.get(op, {})), **operation}
             if op == 'shape' and operation.get('gradient') is not None:
                 operation.setdefault('fill', None)
-            for key in ('ink', 'fill', 'stroke', 'colors', 'gradient', 'shadow'):
+            if op == 'connector':
+                operation.setdefault('line_width', 2.0)
+            if op == 'text':
+                if ('text' in operation) == ('runs' in operation):
+                    raise ValueError('Supply exactly one of text or runs')
+                operation.setdefault('text', None)
+            for array, keys in [('runs', ('ink',)), ('series', ('color',)), ('cell_styles', ('ink', 'fill'))]:
+                if array in operation and operation[array] is not None:
+                    if not isinstance(operation[array], list) or any(not isinstance(item, dict) for item in operation[array]):
+                        raise ValueError(f'{array} must be a list of objects')
+                    for item in operation[array]:
+                        for key in keys:
+                            if key in item:
+                                item[key] = deck_style.resolve(item[key], style)
+            for key in ('ink', 'fill', 'stroke', 'colors', 'gradient', 'shadow', 'text_ink', 'header_ink',
+                        'header_fill', 'row_fills', 'border_ink', 'grid_ink', 'axis_ink'):
                 if key in operation:
                     operation[key] = deck_style.resolve(operation[key], style)
             operation = _pixel_geometry(operation, frame)
@@ -266,15 +281,18 @@ def _prepare(root, parts, document):
                 params['task_root'] = str(root)
                 if str(source) not in dependencies:
                     dependencies[str(source)] = _hash_file(source)
+            if op in ('text', 'table'):
+                for item in [params, *(params.get('runs') or [])]:
+                    for key in ('font_file', 'latin_font'):
+                        if item.get(key) is not None:
+                            file = str(_font(root, item[key]))
+                            item[key] = file
+                            if file not in dependencies:
+                                dependencies[file] = _hash_file(Path(file))
             if op == 'text':
-                for key in ('font_file', 'latin_font'):
-                    if params.get(key) is not None:
-                        file = _font(root, params[key])
-                        params[key] = str(file)
-                        if str(file) not in dependencies:
-                            dependencies[str(file)] = _hash_file(file)
-                measured = canvas.text_measure(params['text'], params['font_file'], params['size'], params['width'],
-                                               **{key: params[key] for key in ('index', 'padding', 'latin_font', 'latin_index') if key in params})
+                measured = canvas.measure_text_options(**{key: params[key] for key in (
+                    'text', 'font_file', 'size', 'ink', 'width', 'index', 'padding', 'latin_font', 'latin_index',
+                    'runs', 'line_spacing', 'tracking', 'space_after') if key in params})
                 limit = params['max_height']
                 measurements.append({'id': ident, 'slide': slide, **measured, 'requested_height': limit})
                 if limit == 'auto':

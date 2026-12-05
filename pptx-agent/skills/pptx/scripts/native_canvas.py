@@ -19,49 +19,31 @@ import zipfile
 from lxml import etree as E
 from PIL import Image,ImageFont
 
-P='http://schemas.openxmlformats.org/presentationml/2006/main'
-A='http://schemas.openxmlformats.org/drawingml/2006/main'
-R='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-C='http://schemas.openxmlformats.org/drawingml/2006/chart'
-PKG='http://schemas.openxmlformats.org/package/2006/relationships'
-CT='http://schemas.openxmlformats.org/package/2006/content-types'
+if __package__:
+    from .native_ooxml import (P, A, R, C, PKG, CT, EMU, node, write, parse, color, solid, _bounded,
+                              scoped, page, transform, next_id, handle, target, relations)
+else:
+    from native_ooxml import (P, A, R, C, PKG, CT, EMU, node, write, parse, color, solid, _bounded,
+                              scoped, page, transform, next_id, handle, target, relations)
 SHAPE_GEOMETRIES = ('rect', 'roundRect', 'ellipse', 'triangle', 'diamond')
 LINE_DASHES = ('solid', 'dash', 'dot', 'dashDot', 'lgDash', 'lgDashDot')
 # Shared batch-interface metadata; these are allowed fields, not chosen values.
 BATCH_STYLE_FIELDS = {
-    'text': {'font_file', 'index', 'latin_font', 'latin_index', 'size', 'ink', 'padding'},
+    'text': {'font_file', 'index', 'latin_font', 'latin_index', 'size', 'ink', 'padding', 'align', 'valign',
+             'line_spacing', 'tracking', 'space_after', 'rotate'},
     'shape': {'fill', 'stroke', 'line_width', 'gradient', 'corner_radius', 'fill_opacity',
               'stroke_opacity', 'dash', 'shadow'},
-    'connector': {'ink', 'line_width'},
-    'path': {'fill', 'stroke', 'line_width', 'dash', 'fill_opacity', 'stroke_opacity'},
+    'connector': {'ink', 'line_width', 'style', 'bend', 'arrow_size', 'start_arrow', 'dash'},
+    'path': {'fill', 'stroke', 'line_width', 'arrow_size', 'dash', 'fill_opacity', 'stroke_opacity'},
     'icon': {'ink', 'line_scale'},
+    'image': {'fit', 'shape', 'corner_radius', 'opacity', 'soft_edge', 'rotate', 'compress'},
+    'table': {'font_file', 'index', 'latin_font', 'latin_index', 'font_size', 'header_size', 'text_ink',
+              'header_ink', 'header_fill', 'row_fills', 'border_ink', 'border_width', 'border_style',
+              'align', 'cell_padding'},
+    'chart': {'font_family', 'east_asian_font_family', 'font_size', 'grid_ink', 'axis_ink', 'text_ink',
+              'show_values', 'show_legend', 'horizontal', 'smooth', 'marker'},
     'bars': {'font_family', 'east_asian_font_family', 'font_size'},
 }
-EMU=914400
-
-
-def node(parent,ns,tag,**attrs):return E.SubElement(parent,'{'+ns+'}'+tag,**{k:str(v) for k,v in attrs.items()})
-def write(path,tree):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    pending=path.with_name('.'+path.name+'.'+uuid.uuid4().hex+'.pending')
-    try:
-        pending.write_bytes(E.tostring(tree,encoding='UTF-8',xml_declaration=True,standalone=True))
-        os.replace(pending,path)
-    finally:pending.unlink(missing_ok=True)
-def parse(path):return E.parse(str(path),E.XMLParser(resolve_entities=False,no_network=True))
-def color(value):
-    if not isinstance(value,str) or not re.fullmatch(r'[0-9A-Fa-f]{6}',value):raise ValueError('Specify a six-digit RGB color')
-    return value.upper()
-def solid(parent, value, opacity=1.0):
-    rgb = node(node(parent, A, 'solidFill'), A, 'srgbClr', val=color(value))
-    if opacity < 1:
-        node(rgb, A, 'alpha', val=round(opacity * 100000))
-
-def _bounded(value, field, low, high):
-    if type(value) not in (float, int) or not low <= value <= high:
-        raise ValueError(f'{field} must be a number between {low} and {high}')
-    return value
-
 def _validate_opacities(fill, stroke, fill_opacity, stroke_opacity):
     _bounded(fill_opacity, 'fill_opacity', 0, 1)
     _bounded(stroke_opacity, 'stroke_opacity', 0, 1)
@@ -81,44 +63,6 @@ def _outer_shadow(parent, shadow):
     outer = node(node(parent, A, 'effectLst'), A, 'outerShdw', blurRad=round(blur * 12700),
                  dist=round(dist * 12700), dir=round((angle % 360) * 60000) % 21600000, algn='ctr', rotWithShape='0')
     node(node(outer, A, 'srgbClr', val=rgb), A, 'alpha', val=round(opacity * 100000))
-
-def scoped(root,relative):
-    root=Path(root).resolve(strict=True);path=root/relative
-    if not path.resolve().is_relative_to(root):raise ValueError('Path escaped native workspace')
-    current=root
-    for part in Path(relative).parts:
-        current=current/part
-        if current.is_symlink():raise ValueError('Native workspace symlink is forbidden')
-    return path
-
-def page(workspace,number):
-    root=Path(workspace).resolve(strict=True);pres=parse(scoped(root,'ppt/presentation.xml'))
-    slides=pres.findall('{'+P+'}sldIdLst/{'+P+'}sldId')
-    if not 1<=number<=len(slides):raise ValueError('Slide number out of range')
-    rid=slides[number-1].get('{'+R+'}id');rels=parse(scoped(root,'ppt/_rels/presentation.xml.rels'))
-    rel=next(r for r in rels.getroot() if r.get('Id')==rid)
-    if rel.get('TargetMode')=='External':raise ValueError('External slide forbidden')
-    target=rel.get('Target');part=posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join('ppt',target))
-    path=scoped(root,part);tree=parse(path);shapes=tree.find('{'+P+'}cSld/{'+P+'}spTree')
-    if shapes is None:raise ValueError('Slide has no object tree')
-    return root,path,tree,shapes
-
-def transform(parent,box,ns=A):
-    if len(box)!=4 or not all(math.isfinite(x) for x in box) or min(box[2:])<=0:raise ValueError('Invalid native object box')
-    x,y,w,h=box;xf=node(parent,ns,'xfrm');node(xf,A,'off',x=round(x*EMU),y=round(y*EMU));node(xf,A,'ext',cx=round(w*EMU),cy=round(h*EMU));return xf
-
-def next_id(tree):return max((int(n.get('id')) for n in tree.iter('{'+P+'}cNvPr')),default=1)+1
-
-def handle(workspace,number,ident):
-    return {'workspace':str(Path(workspace).resolve()),'slide':number,'shape_id':int(ident)}
-
-def target(workspace,number,value):
-    if isinstance(value,dict):
-        if value.get('workspace')!=str(Path(workspace).resolve()) or value.get('slide')!=number:
-            raise ValueError('Native handle belongs to a different workspace or slide')
-        value=value.get('shape_id')
-    if type(value) is not int or value<=0:raise ValueError('Use a returned native handle or positive object ID')
-    return value
 
 def _linear_gradient(parent, gradient):
     if not isinstance(gradient, dict):
@@ -192,7 +136,7 @@ def add_shape(workspace,number,box,*,geometry,fill,stroke,line_width,name,gradie
     write(path,tree);return handle(workspace,number,ident)
 
 def add_path(workspace,number,box,commands,*,path_size,fill,stroke,line_width,name,
-             dash='solid',start_arrow='none',end_arrow='none',fill_opacity=1.0,stroke_opacity=1.0):
+             dash='solid',start_arrow='none',end_arrow='none',fill_opacity=1.0,stroke_opacity=1.0,arrow_size='med'):
     """Native editable freeform in explicit local coordinates, not an image trace.
 
     M/L/Q/C/Z mean move, line, quadratic/cubic Bezier and close. Open arrows are
@@ -246,7 +190,7 @@ def add_path(workspace,number,box,commands,*,path_size,fill,stroke,line_width,na
     ln=node(pr,A,'ln',w=round(line_width*12700),cap='rnd')
     solid(ln,stroke,stroke_opacity) if stroke is not None else node(ln,A,'noFill')
     node(ln,A,'prstDash',val='sysDot' if dash=='dot' else dash);node(ln,A,'round')
-    node(ln,A,'headEnd',type=start_arrow);node(ln,A,'tailEnd',type=end_arrow)
+    _line_ends(ln, start_arrow, end_arrow, arrow_size)
     write(path,tree);return handle(workspace,number,ident)
 
 def add_icon(workspace,number,icon,box,*,ink,name,task_root=None,line_scale=1.0):
@@ -277,11 +221,34 @@ def add_icon(workspace,number,icon,box,*,ink,name,task_root=None,line_scale=1.0)
     if len(handles)==1:return handles[0]
     return semantic_group(workspace,number,handles,name=name)
 
-def add_connector(workspace,number,start,end,*,points,start_site,end_site,ink,line_width,arrow,name):
-    from native_structure import anchor
+def _line_ends(line, start, end, size):
+    if size not in ('sm', 'med', 'lg'):
+        raise ValueError('arrow_size must be sm, med or lg')
+    for tag, arrow in [('headEnd', start), ('tailEnd', end)]:
+        node(line, A, tag, type=arrow, **({'w': size, 'len': size} if arrow != 'none' else {}))
+
+
+def add_connector(workspace,number,start,end,*,points,start_site,end_site,ink,line_width,arrow,name,
+                  style='auto',bend=None,arrow_size='med',start_arrow='none',dash='solid'):
+    if __package__:
+        from .native_structure import anchor
+    else:
+        from native_structure import anchor
     if len(points)!=4 or not all(math.isfinite(v) for v in points):raise ValueError('Specify exact start/end coordinates')
     if not math.isfinite(line_width) or line_width<=0:raise ValueError('Positive line width required')
-    if arrow not in ('none','triangle'):raise ValueError('Choose arrow none/triangle')
+    arrows = ('none', 'triangle', 'stealth', 'diamond', 'oval')
+    if start_arrow not in arrows or arrow not in arrows or dash not in LINE_DASHES:
+        raise ValueError('Unsupported connector arrow or dash')
+    if style not in ('auto', 'straight', 'elbow'):
+        raise ValueError('style must be auto, straight or elbow')
+    diagonal = abs(points[2]-points[0]) > .05 and abs(points[3]-points[1]) > .05
+    elbow = style == 'elbow' or (style == 'auto' and diagonal)
+    if style == 'straight' and diagonal and (start_arrow != 'none' or arrow != 'none') and line_width < 2:
+        raise ValueError("Diagonal arrows require style='elbow' or line_width >= 2.0")
+    if bend is not None:
+        _bounded(bend, 'bend', .05, .95)
+        if not elbow:
+            raise ValueError('bend requires elbow geometry')
     color(ink);start=target(workspace,number,start);end=target(workspace,number,end)
     _,path,tree,shapes=page(workspace,number);ident=next_id(tree)
     cx=node(shapes,P,'cxnSp');nv=node(cx,P,'nvCxnSpPr');node(nv,P,'cNvPr',id=ident,name=name);node(nv,P,'cNvCxnSpPr');node(nv,P,'nvPr')
@@ -290,144 +257,130 @@ def add_connector(workspace,number,start,end,*,points,start_site,end_site,ink,li
     xf=transform(pr,(min(x1,x2),min(y1,y2),max(abs(x2-x1),1/EMU),max(abs(y2-y1),1/EMU)))
     if x2<x1:xf.set('flipH','1')
     if y2<y1:xf.set('flipV','1')
-    node(node(pr,A,'prstGeom',prst='line'),A,'avLst');ln=node(pr,A,'ln',w=round(line_width*12700));solid(ln,ink);node(ln,A,'tailEnd',type=arrow)
+    adjustments = node(node(pr,A,'prstGeom',prst='bentConnector3' if elbow else 'line'),A,'avLst')
+    if bend is not None:
+        node(adjustments, A, 'gd', name='adj1', fmla=f'val {round(bend*100000)}')
+    ln=node(pr,A,'ln',w=round(line_width*12700));solid(ln,ink)
+    if dash != 'solid':
+        node(ln, A, 'prstDash', val='sysDot' if dash == 'dot' else dash)
+    _line_ends(ln, start_arrow, arrow, arrow_size)
     anchor(tree,ident,start,end,start_site,end_site)
     write(path,tree);return handle(workspace,number,ident)
 
 def semantic_group(workspace,number,members,*,name):
-    from native_structure import group
+    if __package__:
+        from .native_structure import group
+    else:
+        from native_structure import group
     _,path,tree,_=page(workspace,number)
     ident=group(tree,[target(workspace,number,m) for m in members],name)
     write(path,tree);return handle(workspace,number,int(ident))
 
 def reveal(workspace,number,steps,*,replace=False):
-    from native_builds import set_builds
+    if __package__:
+        from .native_builds import set_builds
+    else:
+        from native_builds import set_builds
     _,path,tree,_=page(workspace,number)
     ids=[[target(workspace,number,m) for m in step] for step in steps]
     set_builds(tree.getroot(),ids,replace=replace);write(path,tree)
     return {'slide':number,'steps':ids,'playback_verified':False}
 
-def script_runs(text):
-    runs=[]
-    for char in text:
-        role='ea' if unicodedata.east_asian_width(char) in ('W','F') else 'latin'
-        if unicodedata.combining(char) and runs:role=runs[-1][0]
-        if runs and runs[-1][0]==role:runs[-1]=(role,runs[-1][1]+char)
-        else:runs.append((role,char))
-    return runs
+if __package__:
+    from .native_text import (script_runs, font_info, _font_info, native_font_name, check_glyphs,
+                             text_measure, measure_text_options, add_text)
+else:
+    from native_text import (script_runs, font_info, _font_info, native_font_name, check_glyphs,
+                             text_measure, measure_text_options, add_text)
 
-@lru_cache(maxsize=64)
-def _font_info(path,index,mtime,size):
-    # PowerPoint uses legacy family/subfamily style linking. Pillow may return
-    # the typographic family instead: then a Medium/SemiBold file can render as
-    # regular/bold under the same family, despite different measured metrics.
-    from fontTools.ttLib import TTFont
-    with TTFont(str(path),fontNumber=index,lazy=True) as font:
-        family,style=font['name'].getDebugName(1),font['name'].getDebugName(2)
-        if not family or not style:raise ValueError('Selected font lacks a native family/style name')
-        return family,style,frozenset((font.getBestCmap() or {}).keys())
-
-
-def font_info(path,index=0):
-    path=Path(path).resolve(strict=True);stat=path.stat()
-    return _font_info(str(path),index,stat.st_mtime_ns,stat.st_size)
+def _compressed_png(image, byte_size):
+    if (image.format != 'PNG' or byte_size <= 600*1024 or image.width*image.height < 400_000
+            or getattr(image, 'n_frames', 1) != 1):
+        return None
+    if 'A' in image.getbands() or 'transparency' in image.info:
+        if image.convert('RGBA').getchannel('A').getextrema()[0] != 255:
+            return None
+    with image.convert('RGB') as rgb:
+        rgb.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        rgb.save(buffer, format='JPEG', quality=88, subsampling=0, optimize=True)
+        return buffer.getvalue() if buffer.tell()*100 <= byte_size*65 else None
 
 
-def native_font_name(path,index):
-    return font_info(path,index)[:2]
-
-
-def check_glyphs(text,font_file,index=0,latin_font=None,latin_index=0):
-    """Do not measure tofu and silently rely on a different viewer's fallback."""
-    east=font_info(font_file,index)
-    latin=font_info(latin_font,latin_index) if latin_font else east
-    missing={}
-    for role,chunk in script_runs(text):
-        selected=east if role=='ea' else latin
-        for char in chunk:
-            if char.isspace() or unicodedata.category(char)=='Cf' or char in ('\ufe0e','\ufe0f'):continue
-            if ord(char) not in selected[2]:missing.setdefault(selected[0],set()).add(char)
-    if missing:
-        details='; '.join(f'{family}: '+', '.join(f'{ch} (U+{ord(ch):04X})' for ch in sorted(chars)) for family,chars in missing.items())
-        raise ValueError('Selected font is missing glyphs: '+details+'. Choose an actual covering face or use native geometry for graphical arrows/icons; do not rely on fallback.')
-
-def text_measure(text,font_file,size,width,*,index=0,padding=.04,line_spacing=1.12,latin_font=None,latin_index=0):
-    if not isinstance(text,str) or not text.strip() or not all(math.isfinite(x) for x in (size,width,padding,line_spacing)) or size<=0 or width<=2*padding or padding<0 or line_spacing<1:
-        raise ValueError('Invalid text measurement input')
-    check_glyphs(text,font_file,index,latin_font,latin_index)
-    font=ImageFont.truetype(str(font_file),round(size*4),index=index)
-    latin=ImageFont.truetype(str(latin_font),round(size*4),index=latin_index) if latin_font else font
-    def length(value):
-        return sum((font if role=='ea' else latin).getlength(chunk) for role,chunk in script_runs(value)) if latin_font else font.getlength(value)
-    available=(width-2*padding)*72*4;lines=[]
-    for paragraph in text.split('\n'):
-        chunks=[]
-        for token in re.findall(r'[^ \t]+|[ \t]+',paragraph):
-            if any('\u3400'<=ch<='\u9fff' or '\u3040'<=ch<='\u30ff' for ch in token):
-                # CJK breaks between characters, but numbers and Latin words inside it stay whole ("2024年").
-                for piece in re.findall(r'[A-Za-z0-9.,%+\-/:]+|.',token):
-                    if piece in '，。！？；：、）】》」』' and chunks:chunks[-1]+=piece
-                    else:chunks.append(piece)
-            else:chunks.append(token)
-        current=''
-        for chunk in chunks:
-            candidate=current+chunk
-            if length(candidate)<=available:current=candidate;continue
-            if not chunk.strip():continue
-            if current.strip():lines.append(current.rstrip());current=chunk.lstrip()
-            else:current=chunk
-            if length(current)>available:raise ValueError('Unbreakable text exceeds the chosen width; widen, shorten or add a meaningful break')
-        lines.append(current.rstrip())
-    ascent,descent=font.getmetrics();la,ld=latin.getmetrics();line_points=max(size,(ascent+descent)/4,(la+ld)/4)*line_spacing
-    family,style=native_font_name(font_file,index)
-    latin_family,latin_style=native_font_name(latin_font,latin_index) if latin_font else (family,style)
-    return {'lines':lines,'height':len(lines)*line_points/72+2*padding,
-            'line_points':line_points,'font_family':family,'bold':'bold' in style.lower() or 'demi' in style.lower(),'italic':'italic' in style.lower() or 'oblique' in style.lower(),
-            'latin_family':latin_family,'latin_bold':'bold' in latin_style.lower() or 'demi' in latin_style.lower(),
-            'latin_italic':'italic' in latin_style.lower() or 'oblique' in latin_style.lower(),
-            'size':size,'width':width,'padding':padding,'measurement':'Actual selected-font estimate; actual native render still required'}
-
-def add_text(workspace,number,text,font_file,size,ink,*,x,y,width,max_height,index=0,padding=.04,name='Editable text',latin_font=None,latin_index=0):
-    color(ink);measure=text_measure(text,font_file,size,width,index=index,padding=padding,latin_font=latin_font,latin_index=latin_index)
-    if not math.isfinite(max_height) or max_height<=0 or measure['height']>max_height:raise ValueError(f"Text exceeds its allocated height: needs {measure['height']:.3f} inches for {len(measure['lines'])} lines in {measure['font_family']}; available {max_height:.3f}. Shorten, enlarge or recompose instead of clipping/shrinking")
-    _,path,tree,shapes=page(workspace,number);ident=next_id(tree)
-    sp=node(shapes,P,'sp');nv=node(sp,P,'nvSpPr');node(nv,P,'cNvPr',id=ident,name=name);node(nv,P,'cNvSpPr',txBox=1);node(nv,P,'nvPr')
-    pr=node(sp,P,'spPr');transform(pr,(x,y,width,measure['height']));node(node(pr,A,'prstGeom',prst='rect'),A,'avLst');node(pr,A,'noFill');node(node(pr,A,'ln'),A,'noFill')
-    body=node(sp,P,'txBody');body_pr=node(body,A,'bodyPr',wrap='none',anchor='t',lIns=round(padding*EMU),rIns=round(padding*EMU),tIns=round(padding*EMU),bIns=round(padding*EMU));node(body_pr,A,'noAutofit');node(body,A,'lstStyle')
-    for line in measure['lines']:
-        p=node(body,A,'p');pp=node(p,A,'pPr');node(node(pp,A,'lnSpc'),A,'spcPts',val=round(measure['line_points']*100));node(node(pp,A,'spcAft'),A,'spcPts',val=0)
-        for role,chunk in (script_runs(line) if latin_font else [('ea',line)]):
-            run=node(p,A,'r');rp=node(run,A,'rPr',sz=round(size*100),b=int(measure['latin_bold'] if role=='latin' else measure['bold']),i=int(measure['latin_italic'] if role=='latin' else measure['italic']));solid(rp,ink)
-            node(rp,A,'latin',typeface=measure['latin_family']);node(rp,A,'ea',typeface=measure['font_family']);node(rp,A,'cs',typeface=measure['latin_family'])
-            # DrawingML keeps a:t whitespace as written; xml:space is not allowed on a:t by the schema.
-            t=node(run,A,'t');t.text=chunk
-        ending=node(p,A,'endParaRPr',sz=round(size*100))
-        node(ending,A,'latin',typeface=measure['latin_family']);node(ending,A,'ea',typeface=measure['font_family']);node(ending,A,'cs',typeface=measure['latin_family'])
-    write(path,tree);return {**handle(workspace,number,ident),**measure}
-
-def relations(root,path):
-    relpath=path.parent/'_rels'/(path.name+'.rels')
-    return relpath,parse(relpath) if relpath.exists() else E.ElementTree(E.Element('{'+PKG+'}Relationships',nsmap={None:PKG}))
-
-def add_image(workspace,number,source,box,*,fit,layer,task_root=None):
+def add_image(workspace,number,source,box,*,fit,layer,task_root=None,crop=None,focus=None,shape='rect',
+              corner_radius=None,opacity=1.0,soft_edge=None,rotate=None,name='Selected image',compress=True):
+    if __package__:
+        from .native_ooxml import PICTURE_SHAPES, cover_crop
+    else:
+        from native_ooxml import PICTURE_SHAPES, cover_crop
     if fit not in ('contain','cover') or layer not in ('back','front'):raise ValueError('Choose fit contain/cover and layer back/front')
+    if shape not in PICTURE_SHAPES or not isinstance(name, str) or not name.strip():
+        raise ValueError('Invalid picture shape or name')
+    if type(compress) is not bool:
+        raise ValueError('compress must be boolean')
+    if corner_radius is not None:
+        if shape != 'roundRect':
+            raise ValueError('corner_radius requires roundRect')
+        _bounded(corner_radius, 'corner_radius', 0, .5)
+    _bounded(opacity, 'opacity', 0, 1)
+    if soft_edge is not None:
+        _bounded(soft_edge, 'soft_edge', 0, 72)
+        if soft_edge == 0:
+            raise ValueError('soft_edge must be positive')
+    if rotate is not None and (type(rotate) not in (int, float) or not math.isfinite(rotate)):
+        raise ValueError('rotate must be finite')
+    if len(box)!=4 or not all(math.isfinite(v) for v in box) or min(box[2:])<=0:raise ValueError('Invalid image box')
+    if focus is not None:
+        if crop is not None or fit != 'cover' or not isinstance(focus, (list, tuple)) or len(focus) != 2:
+            raise ValueError('focus needs two coordinates, fit=cover and no crop')
+        for coordinate in focus:
+            _bounded(coordinate, 'focus', 0, 1)
+    if crop is not None and (not isinstance(crop, (list, tuple)) or len(crop) != 4 or
+            any(type(v) not in (int, float) or not 0 <= v < .9 for v in crop) or
+            crop[0]+crop[2] >= .95 or crop[1]+crop[3] >= .95):
+        raise ValueError('Invalid crop fractions')
     source=Path(source).resolve(strict=True);task_root=Path(task_root or Path.cwd()).resolve()
     if not source.is_relative_to(task_root):raise ValueError('Image must be task-scoped')
-    with Image.open(source) as image:iw,ih=image.size;fmt=image.format
-    suffix,mime={'PNG':('.png','image/png'),'JPEG':('.jpg','image/jpeg'),'GIF':('.gif','image/gif')}[fmt]
-    if len(box)!=4 or not all(math.isfinite(v) for v in box) or min(box[2:])<=0:raise ValueError('Invalid image box')
-    x,y,w,h=box;crop=None
+    with Image.open(source) as image:
+        iw, ih = image.size
+        fmt = image.format
+        data = _compressed_png(image, source.stat().st_size) if compress else None
+    suffix,mime={'PNG':('.png','image/png'),'JPEG':('.jpg','image/jpeg'),'GIF':('.gif','image/gif')}['JPEG' if data is not None else fmt]
+    x,y,w,h=box
+    if crop is not None:
+        iw *= 1-crop[0]-crop[2]
+        ih *= 1-crop[1]-crop[3]
+        crop = {k: round(v*100000) for k,v in zip(('l','t','r','b'), crop)}
     if fit=='contain':
         scale=min(w/iw,h/ih);nw,nh=iw*scale,ih*scale;box=(x+(w-nw)/2,y+(h-nh)/2,nw,nh)
-    elif iw/ih>w/h:trim=round((1-(w/h)/(iw/ih))*50000);crop={'l':trim,'r':trim}
-    else:trim=round((1-(iw/ih)/(w/h))*50000);crop={'t':trim,'b':trim}
+    elif crop is None:
+        crop = cover_crop(iw/ih, w/h, focus or (.5, .5))
     root,path,tree,shapes=page(workspace,number);ident=next_id(tree);relpath,rels=relations(root,path)
-    name='canvas-'+uuid.uuid4().hex+suffix;dest=scoped(root,'ppt/media')/name;dest.parent.mkdir(exist_ok=True);shutil.copyfile(source,dest)
-    rid='rIdCanvas'+uuid.uuid4().hex;node(rels.getroot(),PKG,'Relationship',Id=rid,Type=R+'/image',Target='../media/'+name)
-    pic=node(shapes,P,'pic');nv=node(pic,P,'nvPicPr');node(nv,P,'cNvPr',id=ident,name='Selected image');node(node(nv,P,'cNvPicPr'),A,'picLocks',noChangeAspect=1);node(nv,P,'nvPr')
-    fill=node(pic,P,'blipFill');node(fill,A,'blip').set('{'+R+'}embed',rid)
+    filename = 'canvas-'+uuid.uuid4().hex+suffix
+    dest = scoped(root, 'ppt/media/'+filename)
+    dest.parent.mkdir(exist_ok=True)
+    if data is None:
+        shutil.copyfile(source, dest)
+    else:
+        dest.write_bytes(data)
+    rid='rIdCanvas'+uuid.uuid4().hex;node(rels.getroot(),PKG,'Relationship',Id=rid,Type=R+'/image',Target='../media/'+filename)
+    pic=node(shapes,P,'pic');nv=node(pic,P,'nvPicPr');node(nv,P,'cNvPr',id=ident,name=name);node(node(nv,P,'cNvPicPr'),A,'picLocks',noChangeAspect=1);node(nv,P,'nvPr')
+    fill=node(pic,P,'blipFill')
+    blip=node(fill,A,'blip')
+    blip.set('{'+R+'}embed',rid)
+    if opacity != 1:
+        node(blip, A, 'alphaModFix', amt=round(opacity*100000))
     if crop:node(fill,A,'srcRect',**crop)
-    node(node(fill,A,'stretch'),A,'fillRect');pr=node(pic,P,'spPr');transform(pr,box);node(node(pr,A,'prstGeom',prst='rect'),A,'avLst')
+    node(node(fill,A,'stretch'),A,'fillRect')
+    pr=node(pic,P,'spPr')
+    xf=transform(pr,box)
+    if rotate is not None:
+        xf.set('rot', str(round(rotate*60000) % 21600000))
+    adjustments=node(node(pr,A,'prstGeom',prst=shape),A,'avLst')
+    if corner_radius is not None:
+        node(adjustments, A, 'gd', name='adj', fmla=f'val {round(corner_radius*100000)}')
+    if soft_edge is not None:
+        node(node(pr, A, 'effectLst'), A, 'softEdge', rad=round(soft_edge*12700))
     if layer=='back':shapes.remove(pic);shapes.insert(2,pic)
     types=parse(scoped(root,'[Content_Types].xml'))
     # OPC extensions are case-insensitive; legacy decks may declare JPG (and
@@ -438,68 +391,20 @@ def add_image(workspace,number,source,box,*,fit,layer,task_root=None):
         for duplicate in matches[1:]:types.getroot().remove(duplicate)
     else:node(types.getroot(),CT,'Default',Extension=suffix[1:],ContentType=mime)
     write(path,tree);write(relpath,rels);write(scoped(root,'[Content_Types].xml'),types)
-    return {**handle(workspace,number,ident),'fit':fit,'layer':layer,'media':'ppt/media/'+name}
+    return {**handle(workspace,number,ident),'fit':fit,'layer':layer,'media':'ppt/media/'+filename}
 
-def workbook(labels,values,unit):
-    ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main';sheet=E.Element('{'+ns+'}worksheet',nsmap={None:ns});data=node(sheet,ns,'sheetData')
-    for i,row in enumerate([['Category',unit],*zip(labels,values)],1):
-        record=node(data,ns,'row',r=i)
-        for col,value in zip(('A','B'),row):
-            cell=node(record,ns,'c',r=col+str(i),t='n' if isinstance(value,(int,float)) else 'inlineStr')
-            if isinstance(value,(int,float)):node(cell,ns,'v').text=str(value)
-            else:node(node(cell,ns,'is'),ns,'t').text=value
-    content=E.Element('{'+CT+'}Types',nsmap={None:CT});node(content,CT,'Default',Extension='rels',ContentType='application/vnd.openxmlformats-package.relationships+xml');node(content,CT,'Default',Extension='xml',ContentType='application/xml')
-    for part,kind in [('/xl/workbook.xml','sheet.main'),('/xl/worksheets/sheet1.xml','worksheet')]:node(content,CT,'Override',PartName=part,ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.'+kind+'+xml')
-    book=E.Element('{'+ns+'}workbook',nsmap={None:ns,'r':R});s=node(node(book,ns,'sheets'),ns,'sheet',name='Data',sheetId=1);s.set('{'+R+'}id','rId1')
-    package=E.Element('{'+PKG+'}Relationships',nsmap={None:PKG});node(package,PKG,'Relationship',Id='rId1',Type=R+'/officeDocument',Target='xl/workbook.xml')
-    links=E.Element('{'+PKG+'}Relationships',nsmap={None:PKG});node(links,PKG,'Relationship',Id='rId1',Type=R+'/worksheet',Target='worksheets/sheet1.xml')
-    stream=io.BytesIO()
-    with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as z:
-        for name,xml in [('[Content_Types].xml',content),('_rels/.rels',package),('xl/workbook.xml',book),('xl/_rels/workbook.xml.rels',links),('xl/worksheets/sheet1.xml',sheet)]:z.writestr(name,E.tostring(xml,encoding='UTF-8',xml_declaration=True))
-    return stream.getvalue()
-
-def add_bar_chart(workspace,number,labels,values,unit,colors,box,*,font_family,font_size,east_asian_font_family=None):
-    if not labels or len(labels)!=len(values) or len(labels)!=len(colors) or any(not isinstance(x,str) or not x.strip() for x in labels) or not isinstance(unit,str) or not unit.strip():raise ValueError('Specify categories, one unit and matching series values/colors')
-    if any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in values) or max(values)<=0:raise ValueError('Use finite nonnegative values; negative/stacked charts require a different explicit implementation')
-    if not font_family or not math.isfinite(font_size) or font_size<=0:raise ValueError('Specify chart typography')
-    if east_asian_font_family is not None and (not isinstance(east_asian_font_family,str) or not east_asian_font_family.strip()):raise ValueError('Specify an actual East Asian chart font family')
-    east_asian_font_family=east_asian_font_family or font_family
-    def chart_text(parent):
-        tx=node(parent,C,'txPr');node(tx,A,'bodyPr');node(tx,A,'lstStyle');p=node(tx,A,'p');pr=node(node(p,A,'pPr'),A,'defRPr',sz=round(font_size*100));node(pr,A,'latin',typeface=font_family);node(pr,A,'ea',typeface=east_asian_font_family);node(pr,A,'cs',typeface=font_family);node(p,A,'endParaRPr',sz=round(font_size*100))
-    colors=[color(c) for c in colors]
-    root,path,tree,shapes=page(workspace,number);chart=E.Element('{'+C+'}chartSpace',nsmap={'c':C,'a':A,'r':R});node(chart,C,'lang',val='en-US')
-    actual=node(chart,C,'chart');plot=node(actual,C,'plotArea');node(plot,C,'layout');bars=node(plot,C,'barChart');node(bars,C,'barDir',val='bar');node(bars,C,'grouping',val='clustered');series=node(bars,C,'ser');node(series,C,'idx',val=0);node(series,C,'order',val=0);node(node(series,C,'tx'),C,'v').text=unit
-    for i,c in enumerate(colors):point=node(series,C,'dPt');node(point,C,'idx',val=i);solid(node(point,C,'spPr'),c)
-    for kind,tag,formula,data in [('cat','strRef',f'Data!$A$2:$A${len(labels)+1}',labels),('val','numRef',f'Data!$B$2:$B${len(values)+1}',values)]:
-        ref=node(node(series,C,kind),C,tag);node(ref,C,'f').text=formula;cache=node(ref,C,'strCache' if kind=='cat' else 'numCache')
-        if kind=='val':node(cache,C,'formatCode').text='0.##'
-        node(cache,C,'ptCount',val=len(data))
-        for i,v in enumerate(data):node(node(cache,C,'pt',idx=i),C,'v').text=str(v)
-    dl=node(bars,C,'dLbls');chart_text(dl);node(dl,C,'dLblPos',val='outEnd');node(dl,C,'showLegendKey',val=0);node(dl,C,'showVal',val=1);node(dl,C,'showCatName',val=0);node(dl,C,'showSerName',val=0)
-    node(bars,C,'gapWidth',val=70);node(bars,C,'axId',val=101);node(bars,C,'axId',val=102)
-    for typ,ident,cross,pos in [('catAx',101,102,'l'),('valAx',102,101,'b')]:
-        axis=node(plot,C,typ);node(axis,C,'axId',val=ident);scale=node(axis,C,'scaling');node(scale,C,'orientation',val='maxMin' if typ=='catAx' else 'minMax')
-        if typ=='valAx':node(scale,C,'min',val=0);node(scale,C,'max',val=max(values)*1.15)
-        node(axis,C,'delete',val=0);node(axis,C,'axPos',val=pos);node(axis,C,'majorTickMark',val='none');node(axis,C,'minorTickMark',val='none');node(axis,C,'tickLblPos',val='nextTo')
-        chart_text(axis)
-        node(axis,C,'crossAx',val=cross);node(axis,C,'crosses',val='autoZero')
-        if typ=='valAx':node(axis,C,'crossBetween',val='between')
-    node(actual,C,'plotVisOnly',val=1)
-    chart_text(chart)
-    folder=scoped(root,'ppt/charts');folder.mkdir(exist_ok=True);n=1
-    while (folder/f'chart{n}.xml').exists():n+=1
-    stem=f'chart{n}';rid='rIdChart'+uuid.uuid4().hex
-    ed=node(chart,C,'externalData');ed.set('{'+R+'}id','rIdWorkbook');node(ed,C,'autoUpdate',val=0)
-    write(folder/(stem+'.xml'),chart)
-    embeddings=scoped(root,'ppt/embeddings');embeddings.mkdir(exist_ok=True);(embeddings/(stem+'.xlsx')).write_bytes(workbook(labels,values,unit))
-    links=E.Element('{'+PKG+'}Relationships',nsmap={None:PKG});node(links,PKG,'Relationship',Id='rIdWorkbook',Type=R+'/package',Target='../embeddings/'+stem+'.xlsx');write(folder/'_rels'/(stem+'.xml.rels'),links)
-    relpath,rels=relations(root,path);node(rels.getroot(),PKG,'Relationship',Id=rid,Type=R+'/chart',Target='../charts/'+stem+'.xml')
-    ident=next_id(tree);frame=node(shapes,P,'graphicFrame');nv=node(frame,P,'nvGraphicFramePr');node(nv,P,'cNvPr',id=ident,name='Editable '+unit+' chart');node(nv,P,'cNvGraphicFramePr');node(nv,P,'nvPr');transform(frame,box,P);data=node(node(frame,A,'graphic'),A,'graphicData',uri=C);node(data,C,'chart').set('{'+R+'}id',rid)
-    types=parse(scoped(root,'[Content_Types].xml'));node(types.getroot(),CT,'Override',PartName='/ppt/charts/'+stem+'.xml',ContentType='application/vnd.openxmlformats-officedocument.drawingml.chart+xml')
-    if not any(x.get('Extension')=='xlsx' for x in types.getroot()):node(types.getroot(),CT,'Default',Extension='xlsx',ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    write(path,tree);write(relpath,rels);write(scoped(root,'[Content_Types].xml'),types)
-    return {**handle(workspace,number,ident),'chart':'ppt/charts/'+stem+'.xml','workbook':'ppt/embeddings/'+stem+'.xlsx','unit':unit,'baseline':0}
-
+if __package__:
+    from .native_charts import workbook, add_bar_chart, add_chart
+else:
+    from native_charts import workbook, add_bar_chart, add_chart
+if __package__:
+    from .native_tables import add_table
+else:
+    from native_tables import add_table
+if __package__:
+    from .native_xml import add_xml
+else:
+    from native_xml import add_xml
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);commands=p.add_subparsers(dest='command',required=True)

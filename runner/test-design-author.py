@@ -260,7 +260,7 @@ class FeedbackTests(unittest.TestCase):
     name,prompt=self.run.phase.call_args.args
     self.assertEqual(name,'author')
     self.assertEqual('natural spoken script' in prompt,mode=='create')
-    self.assertEqual('licence or image-generation credits may sit in speaker notes' in prompt,mode=='create')
+    self.assertEqual('free of redundant' in prompt and 'forced CC-license footers' in prompt,mode=='create')
     if mode=='create':
      self.assertIn('Keep design references in decision-plan.json and reading order in page-plans.json',prompt)
     self.assertEqual('write delivery.json with scripts/candidate_save.py' in prompt,mode=='create')

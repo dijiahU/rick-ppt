@@ -1,5 +1,6 @@
 """Mechanical layout clues for one native slide: off-slide objects, overlapping text
 boxes, very small text and text crammed into its box. Clues, not design verdicts."""
+import math
 import posixpath
 import re
 from urllib.parse import unquote
@@ -59,7 +60,7 @@ def _box(node):
 
 def _name(node):
     for el in node.iter():
-        if el.tag.endswith('}cNvPr'):
+        if isinstance(el.tag, str) and el.tag.endswith('}cNvPr'):
             return el.get('name') or el.get('id')
     return '?'
 
@@ -237,7 +238,88 @@ def off_palette(slide_tree, palette):
              + '; use @tokens or add a deliberate colour to the palette'}] if stray else []
 
 
-def check(slide_tree, size, *, min_pt=10, palette=None):
+EMU = 914400
+
+
+def _lopsided(slide, tree, size, number):
+    width, height = size
+    if number in (None, 1) or slide.find('.//'+P+'bgPr/'+A+'blipFill') is not None:
+        return []
+    frame = (0, 0, width, height)
+    for obj, box in _leaves(tree):
+        if (obj.tag == P+'pic' or obj.find(P+'spPr/'+A+'blipFill') is not None) and (
+                _overlap(box, frame) >= width*height*.9):
+            return []
+    guides, bodies = [], []
+    for obj in tree:
+        if obj.tag not in TOP:
+            continue
+        box = _box(obj)
+        if not box or _overlap(box, frame) >= width*height*.9:
+            continue
+        x, y, w, h = box
+        header = y+h <= 1.25*EMU
+        thin = min(w,h) <= .06*EMU
+        if y >= height-.85*EMU:
+            continue
+        if w >= .78*width and (header or thin or (y <= 1.25*EMU and _text(obj))):
+            guides.append((max(0,x), min(width,x+w)))
+            continue
+        if not thin and not header:
+            bodies.append((x,x+w))
+    if not guides or len(bodies) <= 2:
+        return []
+    left, right = max(guides, key=lambda pair: pair[1]-pair[0])
+    usable = right-left
+    lo, hi = min(x for x,_ in bodies), max(x for _,x in bodies)
+    if usable <= 0 or abs((lo+hi-width)/2) <= .1*width:
+        return []
+    gaps = (lo-left, right-hi)
+    side = 'right' if gaps[1] > gaps[0] else 'left'
+    if max(gaps) < .28*usable or min(gaps) > .12*usable:
+        return []
+    return [{'kind':'lopsided_band', 'object':'page', 'detail': (
+        f'{side} empty band {max(gaps)/usable:.0%} ({max(gaps)/usable:.2%}) of usable width; '
+        f'body {lo/EMU:.2f}..{hi/EMU:.2f} in, usable {left/EMU:.2f}..{right/EMU:.2f} in')}]
+
+
+def layout_clues(slide, size, number=None):
+    tree = slide.find('.//'+P+'spTree')
+    if tree is None:
+        return []
+    clues = _lopsided(slide, tree, size, number)
+    diagonals = []
+    for obj, box in _leaves(tree):
+        if obj.tag != P+'cxnSp':
+            continue
+        geom = obj.find(P+'spPr/'+A+'prstGeom')
+        if geom is None or geom.get('prst') != 'line':
+            continue
+        first, last = _segment(obj, box)
+        if min(abs(first[i]-last[i]) for i in (0,1)) <= .15*EMU:
+            continue
+        line = obj.find(P+'spPr/'+A+'ln')
+        if line is None or line.find(A+'noFill') is not None:
+            continue
+        weight = float(line.get('w'))/EMU_PT if line.get('w') else None
+        tips = []
+        for tag, pt in [('headEnd', first), ('tailEnd', last)]:
+            end = line.find(A+tag)
+            if end is not None and end.get('type','none') != 'none':
+                tips.append(pt)
+        diagonals.append((_name(obj), weight, tips))
+    for idx, (name, weight, tips) in enumerate(diagonals):
+        shared = any(math.dist(a,b) <= .12*EMU for a in tips for j, (_,_,ends) in enumerate(diagonals)
+                     if j != idx for b in ends)
+        if (weight is not None and weight < 2) or shared:
+            detail = f'{weight:g} pt straight diagonal' if weight is not None else 'Straight diagonal'
+            if shared:
+                detail += ', arrow tips converge within 0.12 in'
+            clues.append({'kind':'diagonal_thin_connector', 'object': name, 'detail': detail})
+    return clues
+
+
+def check(slide_tree, size, *, min_pt=10, palette=None, number=None):
     width, height = size
     tree = slide_tree.find('.//'+P+'spTree')
     if tree is None:
@@ -267,7 +349,7 @@ def check(slide_tree, size, *, min_pt=10, palette=None):
         if node.tag == P+'sp' and rect and sppr.find(A+'solidFill') is not None and not _text(node):
             fills.append((name, box))
         geometry = node.find('.//'+A+'prstGeom')
-        if node.tag == P+'cxnSp' or (geometry is not None and geometry.get('prst') in ('line', 'straightConnector1')):
+        if geometry is not None and geometry.get('prst') in ('line', 'straightConnector1'):
             rules.append((name, _segment(node, box)))
     for name, box, node in texts:
         sizes = [s for s in _sizes(node) if s > 0]
@@ -328,7 +410,7 @@ def check(slide_tree, size, *, min_pt=10, palette=None):
                            'detail': f'left edges differ by {(b - a)/emu_in:.2f} in; align them exactly or offset clearly'})
             break
     issues += off_palette(slide_tree, palette)
-    return issues[:20]
+    return issues[:20] + layout_clues(slide_tree, size, number)
 
 
 def _hue_chroma(hex_color):

@@ -460,7 +460,10 @@ class Tests(unittest.TestCase):
         facts=ctx['native']['formula_inventory']
         self.assertEqual(facts['warnings'][0]['object_id'],'2')
         self.assertEqual(facts['warnings'][0]['object_name'],'Routing equation')
-        guide=(ROOT/'pptx-agent/skills/pptx/references/technical/formula-fidelity.md').read_text()
+        guide_path=ROOT/'pptx-agent/skills/pptx/references/ooxml.md'
+        if not guide_path.is_file():
+            guide_path=ROOT/'pptx-agent/skills/pptx/references/technical/formula-fidelity.md'
+        guide=guide_path.read_text()
         self.assertIn(guide,result['contentItems'][-1]['text'])
         raw=base64.b64decode(result['contentItems'][1]['imageUrl'].split(',',1)[1])
         self.assertEqual(raw,Path(rendered['pages'][0]).read_bytes())
@@ -479,7 +482,7 @@ class Tests(unittest.TestCase):
 
     def test_formula_guide_stays_conditional_and_missing_guide_preserves_images(self):
         result=self.wire(self.params())
-        self.assertNotIn('# Formula fidelity',result['contentItems'][-1]['text'])
+        self.assertNotIn('Mathematical Formula Fidelity',result['contentItems'][-1]['text'])
         context=self.inputs.context('first')
         context['native']={'formula_inventory':{'warnings':[{'kind':'possible-plain-math-script'}]}}
         with patch.object(self.inputs,'context',return_value=context):
@@ -487,13 +490,13 @@ class Tests(unittest.TestCase):
             # actual material bytes. Read failures never authorize other paths.
             real_read=__import__('design_inputs').read_scoped
             def missing(root,path,limit):
-                if str(path).endswith('formula-fidelity.md'):raise FileNotFoundError(path)
+                if str(path).endswith(('formula-fidelity.md','ooxml.md')):raise FileNotFoundError(path)
                 return real_read(root,path,limit)
             with patch('design_inputs.read_scoped',side_effect=missing):
                 result=self.inputs.handle({**self.params(),'arguments':{'page_id':'first','repeat_images':True}})
         self.assertTrue(result['success'])
         self.assertTrue(any(x['type']=='inputImage' for x in result['contentItems']))
-        self.assertNotIn('# Formula fidelity',result['contentItems'][-1]['text'])
+        self.assertNotIn('Mathematical Formula Fidelity',result['contentItems'][-1]['text'])
 
     def test_page_preview_crosses_wire_before_and_after_native_edit_with_real_version_receipts(self):
         ws=self.native(); first=self.rendered(ws,'white')

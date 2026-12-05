@@ -17,20 +17,17 @@ OVERLAY_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/environment.md',
                  'scripts/requirements-dsh.txt','scripts/dsh_adapter.py',
                  'scripts/portable_transport.py','scripts/portable_workflow.py','scripts/portable_auxiliary.py','references/full-workflow.md',
                  'references/claude-code.md', 'references/any-host.md')
-SCRIPTS = ('pptx.py', 'candidate_save.py', 'native_canvas.py', 'native_builds.py', 'native_timing.py', 'native_structure.py', 'compatibility.py',
+SCRIPTS = ('pptx.py', 'candidate_save.py', 'native_canvas.py', 'native_ooxml.py', 'native_text.py',
+           'native_tables.py', 'native_charts.py', 'native_xml.py', 'native_edit.py', 'template_fill.py',
+           'native_builds.py', 'native_timing.py', 'native_structure.py', 'compatibility.py',
            'workflow_decisions.py', 'design_references.py', 'review_packet.py', 'review_index.py', 'inspect_formulas.py', 'font_assets.py',
            'native_batch.py','native_pages.py','planning_commit.py','tool_prepare.py','tool_groups.py','page_design.py','recreation_tools.py',
            'deck_style.py','layout_checks.py','speaker_notes.py','read_workbook.py')
 CORE = ('__init__.py', 'common.py', 'cli.py', 'package.py', 'renderer.py',
         'manifest.py', 'validator.py', 'relationships.py', 'snapshots.py', 'diff.py', 'portable_lock.py')
-REFERENCES = ('content.md', 'content-review.md', 'visual-review.md', 'research-and-assets.md', 'pinterest.md',
-              'workflow-branches.md', 'content-led-composition.md', 'art-direction.md', 'art-direction-examples.md', 'borrowing.md', 'design-completion.md', 'execution-continuity.md', 'native-canvas.md',
-              'animations.md', 'ooxml-overview.md', 'slides-and-shapes.md', 'text.md',
-              'images.md', 'charts.md', 'groups.md', 'masters-and-layouts.md',
-              'relationships.md', 'safe-mutation-rules.md', 'review-examples.md',
-              'technical/native-capabilities.md', 'technical/formula-fidelity.md', 'fonts.md', 'windows-wps.md',
-              'native-batch.md','native-pages.md','planning-commit.md','tool-preparation.md','review-packet.md','page-design.md','image-recreation.md',
-              'design-dialogue.md')
+REFERENCES = ('content.md', 'content-review.md', 'visual-review.md',
+              'workflow-branches.md', 'art-direction.md', 'design-completion.md',
+              'fonts.md', 'native-batch.md', 'ooxml.md')
 
 
 def copy(source, target):

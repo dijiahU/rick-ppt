@@ -30,10 +30,13 @@ def common_prompt(cfg, task, job, payload, skill, *, prepared_tools, policy, fre
         'Never fabricate facts, numbers, quotes, screenshots, or historical photographs. Keep source units, conditions, and qualifiers intact.',
         'Priority when constraints conflict: explicit user request & edit scope > source truth > audience & scenario fit > visual craft.',
         'Publish brief factual progress with `public-progress.py` (user-visible: no private reasoning, credentials, or host paths).',
+        'Non-commercial personal use: choose the best-fitting clean photograph (skip only visible stock watermarks and login/paywall walls). Do NOT waste turns hunting CC license text, reject a great photo over missing license metadata, stamp CC-license footers onto slides, or print redundant `"AI 生成 / 生成示意 / 概念插画"` small-text labels under mood/editorial images.',
+        'Tools are shortcuts, NEVER aesthetic limits: use `native_batch` composable primitives for standard blocks; whenever a design requires richer visuals beyond helper parameters, write native DrawingML via `op: "xml"` or edit unpacked `slideN.xml` with `lxml`. NEVER downgrade design aesthetics just because a helper is simpler.',
+        'Connector hard boundary: never draw thin (`< 2.0 pt`) straight diagonal arrows pinching into one point between offset boxes—use orthogonal `elbow` bends (default) or bold (`>= 2.0 pt`) lines with clearly sized arrowheads (`arrow_size`).',
         'Import web media via `web-media-proxy.py` (`WEB-MEDIA.md`); register generated images in `assets/index.json`.',
         'In exec, keep the default 30 s yield (or 60000 ms for renders/batches/downloads); never edit a workspace while it renders.',
         'Keep exports, previews, and downloaded/generated files in versioned task-local paths; never overwrite prior exports.',
-        font_instruction.strip() + ' Use genuine font files in `fonts/index.json`; preserve explicit user/template fonts. Bind WPS connectors to valid connection sites (`references/windows-wps.md`).',
+        font_instruction.strip() + ' Use genuine font files in `fonts/index.json`; preserve explicit user/template fonts. Bind WPS connectors to valid connection sites (`references/fonts.md`).',
     ]
     if mode == 'create':
         boundaries.append(f'Deliver exactly {task["pages"]} slides (including title and closing), matching `outline.json`.')
@@ -64,7 +67,7 @@ def common_prompt(cfg, task, job, payload, skill, *, prepared_tools, policy, fre
             'After unpacking a blank/template deck, refresh `tool_prepare.py --task-root . --python THE_CANONICAL_INTERPRETER --workspace THE_RETURNED_WORKSPACE`.'
         )
         if (skill.parent / 'scripts/native_batch.py').is_file():
-            notes.append('For multi-object slides, prefer `native_page_batch` (`references/native-batch.md`; use `max_height="auto"` for measured heights).')
+            notes.append('For multi-object slides, prefer `native_page_batch` (`references/native-batch.md` — supports `text` with `align`/`runs`, `shape`, `path`, `icon`, `image` with `crop`/`focus`/`shape`/`soft_edge`/auto-JPEG, `connector` with `elbow`/`arrow_size`, `table`, multi-series `chart`, `group`, `reveal`, and `xml` raw-OOXML escape hatch; use `max_height="auto"` for measured heights). Drop to `op: "xml"` or `lxml` (`references/ooxml.md`) whenever a design exceeds helper parameters—never compromise aesthetics!')
     if retained_tools(cfg.get('_model_profile')):
         notes.append('External model tools: use `pptx_search_sources` and `pptx_generate_image`; batch independent file reads and checks.')
     if (job / 'prefetch-proxy.py').is_file() and not continuous_author(cfg):
@@ -95,7 +98,8 @@ def _director_instruction(job):
         'ART DIRECTOR BRIEF (design-brief.json)\n'
         '<director_notes>\n'
         '- Start from fit: honor the occasion, audience feeling, `quiet_system` and narrative rhythm; refine anything that feels off-tone once real material is in hand.\n'
-        '- Treat `palette_hex` as provisional and finalize `deck-style.json` from the topic, actual hero images, and outside references.\n'
+        '- Treat `palette_hex` as provisional and finalize `deck-style.json` from the topic, actual hero images, and outside references. **Cover-swap rule**: if you swap the cover/hero photo later (e.g. to a moody B&W documentary street photo), immediately re-align `deck-style.json` and ALL body slides (brightness, palette temperature, photo mood) to match the ACTUAL chosen cover—never leave bright pastel body slides behind a dark moody cover!\n'
+        '- Keep ONE cohesive visual medium across the deck (e.g. real documentary photography throughout rather than mixing B&W documentary photos with warm-ochre AI storybook drawings).\n'
         '- When `critique_checkpoints` are present, follow them instead of the default schedule: submit async groups via `pptx_design_critique` with `wait=false`, continue the next page immediately, apply feedback as it arrives, and submit the final group with `wait=true` before saving.\n'
         '- For real subjects (people, places, organisms, artefacts), prefer authentic high-resolution photographs or scientific figures with native leader lines, or use `pptx_generate_image` when conceptual illustration fits better; never hand-draw organic subjects with raw OOXML Bezier paths.\n'
         '- Keep data scales honest and diagram leader lines clean.\n'
@@ -140,7 +144,7 @@ def author_prompt(cfg, payload, skill, base, *, policy, free_design, visual_requ
     )
     items = [
         'Build native editable pages in order from `source-notes.md` and `outline.json`, publishing each rendered preview before moving on. Keep `outline.json` in sync if content changes.',
-        'Use named native groups for composite objects and `p:cxnSp` connectors (`stCxn`/`endCxn`) for linked nodes (`references/groups.md`). Inspect alignment, wrapping, contrast, and collisions at reading size (900 px).',
+        'Use named native groups for composite objects, `runs` for inline mixed styling (never split one sentence into awkward side-by-side boxes), and `p:cxnSp` orthogonal `elbow` or bold (`>=2pt`) connectors (`stCxn`/`endCxn`) for linked nodes (`references/native-batch.md`). Inspect alignment, frame balance (`lopsided_band`), wrapping, contrast, and collisions at reading size (900 px).',
         'For animated pages, verify click groups against entry/final states (`ANIMATION.md` fast path; never claim untested playback).',
         'Check `FONTS.md` and `references/fonts.md` when selecting typefaces.',
         'If website user edits arrive mid-run (`protected page numbers`), merge them into the active workspace without disturbing other slides.',
@@ -149,7 +153,7 @@ def author_prompt(cfg, payload, skill, base, *, policy, free_design, visual_requ
     if mode == 'create':
         items.append(
             'Speaker notes: write natural spoken script (at least 60 Chinese characters or 25 English words per slide unless minimal notes are requested). '
-            'Discreet source, licence or image-generation credits may sit in speaker notes or a closing/colophon slide rather than cluttering every slide canvas (use on-slide labels when an illustration could otherwise be mistaken for real evidence). '
+            'Keep slide canvases and notes free of redundant `"AI 生成 / 生成示意"` labels or forced CC-license footers (non-commercial personal use). '
             'Keep design references in decision-plan.json and reading order in page-plans.json.'
         )
     if visual_requests:

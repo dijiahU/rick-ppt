@@ -393,7 +393,7 @@ class DesignStudy:
                         'content': {'type': 'string', 'description': "The page's actual facts, numbers or lines."},
                     },
                     'description': 'Required before applying a reference to a page: the decision, the principle, '
-                                   'and near / middle / far versions of this page (references/borrowing.md).'},
+                                   'and near / middle / far versions of this page (references/art-direction.md).'},
                 'asset_check': {
                     'type': 'object', 'additionalProperties': False, 'required': ['file', 'detail'],
                     'properties': {
@@ -696,7 +696,7 @@ class DesignStudy:
             return self._reply(False, {'status': 'invalid', 'hint': 'Say what the page must let the audience see.'})
         protocol = ('Name the decision (what an ordinary version would not do), strip it to a principle with no '
                     'subject, map its parts onto this page, then try it at near, middle and far distance '
-                    '(references/borrowing.md).')
+                    '(references/art-direction.md).')
         if not self._has_advisor_session() and not claude_vision.available(self.cfg, 'advisor'):
             self._record(path, {'status': 'self_work', 'file': str(path.relative_to(self.job))})
             return self._reply(True, {'status': 'self_work', 'protocol': protocol,

@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -172,6 +173,122 @@ class LibraryTests(unittest.TestCase):
         item = value['candidates'][0]
         self.assertEqual((item['license'], item['size'], item['low_resolution']), ('CC BY 2.0', [800, 600], True))
         self.assertEqual(item['source_page'], 'https://www.flickr.com/photos/1/1')
+
+    def test_documentary_search_filters_then_ranks_and_paginates(self):
+        def result(title, w, h, ext='jpg'):
+            return dict(title=title,width=w,height=h,url='https://example.invalid/photo.'+ext,
+                        creator='Photographer',license='by',category='photograph')
+        rows = [result('Harbor dawn',1199,800), result('Harbor fog',1200,800),
+                result('Harbor icon',2600,1300), result('Harbor logo',2600,1300),
+                result('Harbor diagram',2600,1300), result('Harbor clip-art',2600,1300),
+                result('Harbor vector',2600,1300,'svg'), result('Harbor portrait',900,1300),
+                result('Harbor square',1250,1250), result('Harbor tiny',500,300)]
+        self.tool.fetch = Mock(return_value={'results':rows})
+        def titles(orientation):
+            _, value = self.call('pptx_open_images',source='openverse', query='harbor',page=3, photo_only=True,
+                                 orientation=orientation,min_px=1000,limit=12)
+            return [row['title'] for row in value['candidates']]
+        self.assertEqual(titles('landscape'),['Harbor fog','Harbor dawn'])
+        self.assertEqual(titles('portrait'),['Harbor portrait'])
+        self.assertEqual(titles('square'),['Harbor square'])
+        params = parse_qs(urlsplit(self.tool.fetch.call_args.args[0]).query)
+        self.assertEqual((params['page'],params['page_size']),(['3'],['12']))
+        _, value = self.call('pptx_open_images',source='openverse',query='harbor',limit=12)
+        self.assertEqual(len(value['candidates']),len(rows))
+        self.assertEqual(len(set(row['n'] for row in value['candidates'])),len(rows))
+
+    def test_page_maps_to_each_free_providers_paging_model(self):
+        self.tool.fetch = Mock(return_value={})
+        for source, key, value in [('wikimedia','gsroffset','6'),('artic','page','3')]:
+            self.call('pptx_open_images',source=source,query='harbor',page=3,limit=3)
+            params = parse_qs(urlsplit(self.tool.fetch.call_args.args[0]).query)
+            self.assertEqual(params[key],[value])
+        self.tool.fetch = Mock(side_effect=lambda url: {'objectIDs':list(range(1,41))} if 'search?' in url else {})
+        self.call('pptx_open_images',source='met',query='harbor',page=2,limit=2)
+        self.assertEqual([int(c.args[0].rsplit('/',1)[1]) for c in self.tool.fetch.call_args_list[1:]],
+                         [7,8,9,10,11,12])
+
+    def test_invalid_documentary_filters_never_fetch(self):
+        self.tool.fetch = Mock()
+        for options in ({'page':0},{'page':6},{'page':True},{'orientation':'wide'},{'min_px':-1},{'photo_only':1}):
+            with self.subTest(options=options):
+                _,value = self.call('pptx_open_images',source='openverse',query='harbor',**options)
+                self.assertEqual(value['status'],'invalid')
+        self.tool.fetch.assert_not_called()
+
+    def test_optional_sources_are_enabled_independently_by_cfg_or_environment(self):
+        defaults = ('openverse','wikimedia','met','artic')
+        for cfg,env,extra in [({}, {}, ()), ({'pexels_api_key':'fixture1'}, {}, ('pexels',)),
+                              ({},{'UNSPLASH_API_KEY':'fixture2'},('unsplash',)),
+                              ({'unsplash_api_key':'fixture3'},{'PEXELS_API_KEY':'fixture4'},('pexels','unsplash'))]:
+            with self.subTest(extra=extra), patch.dict(os.environ,env,clear=True):
+                self.tool = libraries.AssetLibraries(cfg,self.job,fetch=Mock())
+                self.assertEqual(libraries.IMAGE_SOURCES,defaults)
+                spec = next(s for s in self.tool.specs() if s['name']=='pptx_open_images')
+                self.assertEqual(spec['inputSchema']['properties']['source']['enum'],list(defaults+extra))
+                for source in {'pexels','unsplash'}-set(extra):
+                    _, value = self.call('pptx_open_images',source=source,query='harbor')
+                    self.assertEqual(value['status'],'invalid')
+                self.tool.fetch.assert_not_called()
+
+    def test_photo_api_auth_metadata_and_media_allowlist(self):
+        key = 'private-test-credential-25'
+        for source in ('pexels','unsplash'):
+            with self.subTest(source=source):
+                host = 'images.'+source+'.com'
+                media = 'https://'+host+'/photo-1?size=large&variant=1'
+                site = 'https://'+source+'.com'
+                if source=='pexels':
+                    good = {'url':site+'/photos/1','photographer':'A Lee','photographer_id':42,
+                            'photographer_url':site+'/A','alt':'Harbor','width':1800,'height':900,
+                            'src':{'original':media,'small':media}}
+                    payload = {'photos':[good,{**good,'src':{'original':'https://outside.invalid/p.jpg'}}]}
+                    auth = key
+                else:
+                    good = {'links':{'html':site+'/photos/1'},'user':{'name':'A Lee','id':'42','links':{'html':site+'/A'}},
+                            'alt_description':'Harbor','width':1800,'height':900,'urls':{'full':media,'thumb':media}}
+                    payload = {'results':[good,{**good,'urls':{'full':'https://outside.invalid/p.jpg'}}]}
+                    auth = 'Client-ID '+key
+                fetch = Mock(return_value=payload)
+                self.tool = libraries.AssetLibraries({source+'_api_key':key},self.job,fetch=fetch)
+                self.tool.image_sheet = lambda rows: None
+                with patch.object(libraries,'record') as trail:
+                    response, value = self.call('pptx_open_images',source=source,query='harbor',page=4,limit=2)
+                self.assertNotIn(key,str(response)+str(trail.call_args_list))
+                url = urlsplit(fetch.call_args.args[0])
+                self.assertEqual((url.scheme,url.netloc),('https','api.'+source+'.com'))
+                self.assertEqual(parse_qs(url.query),{'query':['harbor'],'page':['4'],'per_page':['2']})
+                self.assertEqual(fetch.call_args.kwargs['headers'],{'Authorization':auth})
+                self.assertEqual(len(value['candidates']),1)
+                row = value['candidates'][0]
+                self.assertEqual((row['creator'],str(row['creator_id']),row['creator_url'],row['source_page'],row['media_url']),
+                                 ('A Lee','42',site+'/A',site+'/photos/1',media))
+
+    def test_key_is_absent_from_failure_response_exception_and_trajectory(self):
+        key = 'fixture-never-emit-23'
+        for fetch in (Mock(side_effect=OSError('rejected credential '+key)),
+                      Mock(return_value={'results':[{'alt_description':key}]})):
+            self.tool = libraries.AssetLibraries({'unsplash_api_key':key},self.job,fetch=fetch)
+            with patch.object(libraries,'record') as trail:
+                result, value = self.call('pptx_open_images',source='unsplash',query='harbor')
+            self.assertEqual(value['status'],'unavailable')
+            self.assertNotIn(key,str(result)+str(trail.call_args_list))
+            with self.assertRaises(OSError) as raised:
+                self.tool.search_unsplash('harbor',2)
+            self.assertNotIn(key,str(raised.exception))
+            self.assertIsNone(raised.exception.__context__)
+
+    def test_auth_header_goes_only_to_provider_over_stdin(self):
+        key = 'private-argv-test'
+        with patch.object(libraries,'local_proxy',return_value=None), patch.object(libraries.subprocess,'run') as run:
+            run.return_value.returncode, run.return_value.stdout = 0, b'{}'
+            libraries.http_get('https://api.pexels.com/v1/search',headers={'Authorization':key})
+            self.assertNotIn(key,str(run.call_args.args))
+            self.assertEqual(run.call_args.kwargs['input'],('Authorization: '+key+'\n').encode())
+            for dest in ('https://images.pexels.com/a','http://api.pexels.com/a','https://api.openverse.org/a'):
+                with self.assertRaises(ValueError):
+                    libraries.http_get(dest,headers={'Authorization':key})
+            self.assertEqual(run.call_count,1)
 
     def test_requests_only_reach_fixed_https_hosts(self):
         for url in ('http://api.iconify.design/x', 'https://evil.example/x', 'https://user@api.iconify.design/x'):

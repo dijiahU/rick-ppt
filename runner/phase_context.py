@@ -16,10 +16,16 @@ MAX_CONTEXT = 220 * 1024
 
 
 def _grouped_tools(skill, job):
-    guide = skill/'references/tool-preparation.md'
-    manifest = job/'tool-manifest.json'
-    if not guide.is_file() or not manifest.is_file():return False
-    if '<!-- tool-groups/v1 -->' not in read_scoped(skill, 'references/tool-preparation.md', 30000).decode():return False
+    manifest = job / 'tool-manifest.json'
+    if not manifest.is_file():
+        return False
+    marker_found = False
+    for rel in ('references/tool-preparation.md', 'references/workflow-branches.md'):
+        if (skill / rel).is_file() and '<!-- tool-groups/v1 -->' in read_scoped(skill, rel, 30000).decode():
+            marker_found = True
+            break
+    if not marker_found:
+        return False
     value = json.loads(read_scoped(job, 'tool-manifest.json', 2 * 1024 * 1024))
     return value.get('discovery', {}).get('schema') == 'native-tool-groups/v1'
 
@@ -32,7 +38,11 @@ def prepared_phase_context(cfg, job, stage):
     if stage not in ('research', 'author', 'repair'):
         raise ValueError('Unsupported author context stage')
     job = Path(job).resolve()
-    continuity = (skill / 'references/execution-continuity.md').is_file()
+    continuity = (
+        (skill / 'references/execution-continuity.md').is_file()
+        or ((skill / 'references/content.md').is_file()
+            and '<!-- execution-continuity/v1 -->' in read_scoped(skill, 'references/content.md', 30000).decode())
+    )
     documents, deferred = [], []
     remaining = MAX_CONTEXT
     grouped_tools = _grouped_tools(skill, job)
@@ -134,7 +144,7 @@ def prepared_phase_context(cfg, job, stage):
     add(job, 'fonts/index.json', kind='task_data')
     if not grouped_tools:
         add(job, 'tool-quickstart.md', kind='task_data')
-    else:
+    elif (skill / 'references/tool-preparation.md').is_file():
         add(skill, 'references/tool-preparation.md', kind='installed_instruction')
     if stage == 'research' and not grouped_tools:
         add(skill, 'references/planning-commit.md', kind='installed_instruction')

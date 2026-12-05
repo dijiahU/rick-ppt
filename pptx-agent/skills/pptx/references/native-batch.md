@@ -1,131 +1,80 @@
-# Native JSON batch
+# Native Composable Primitives (`native_batch`, `native_pages`, `native_edit`, `reveal`)
 
-Use `scripts/native_batch.py` to execute one page's chosen content and geometry
-without writing another temporary Python wrapper. Use the exact host interpreter
-from `tool-manifest.json.python`. Choose the source and unpack it yourself first.
-The batch does not choose a design, create pages, replace source material, or
-relax any authoring, publication, rendering or independent-review requirement.
+> **HARD RULE — Tools are shortcuts, NEVER aesthetic limits.**
+> `native_batch.py` covers ~90% of ordinary slide building quickly and safely (exact font measurement, glyph checks, atomic rollback, auto IDs). **Whenever your design needs anything beyond these parameters**—radial/complex gradients, custom multi-layer masks, Office Math equations, composite/dual-axis charts, bespoke graphic forms, or advanced animations—**use `op: "xml"` or edit unpacked `slideN.xml` directly with `lxml` (`references/ooxml.md`). NEVER downgrade or flatten a design aesthetic just because a helper is simpler.**
 
+## Running a Single-Page Batch
 ```sh
 HOST_PYTHON PLUGIN/skills/pptx/scripts/native_batch.py --task-root TASK_ROOT --workspace PARTS_OR_SESSION_DIR --input page-1.json
 ```
+- Optional `--check-only` validates and measures on a temporary copy without committing.
+- Input schema: `{"version": 1, "batch_id": "page-1-v1", "defaults": {...}, "operations": [...]}` (one page number per batch; author sequentially).
+- Every object-producing op needs a unique `id` string inside the batch so later `connector`, `group`, and `reveal` ops can reference it by name (or by positive numeric shape ID).
+- `@token` colors (from `deck-style.json`) resolve automatically in `native_batch` (direct `native_canvas` calls take 6-digit hex).
+- Optional `defaults` reuses style choices within one batch only (`text`, `shape`, `path`, `connector`, `table`, `chart`, `bars`). Per-op values override defaults.
 
-`--check-only` executes the entire batch on a temporary parts copy, returns
-measurements/handles, and commits nothing. It is optional; normal execution also
-preflights every text object before writing. Make pages in presentation order;
-each batch must contain exactly one page number. Publish/self-check that page
-as required before moving to the next page. This tool adds objects to an existing
-page; it does not silently clear existing shapes or timing.
+## Composable Primitives Cheat Sheet
 
-Input is `{ "version": 1, "batch_id": "page-1-v1", "operations": [...] }`.
-Each operation contains `op`, `slide` and the existing helper's parameters.
-Object-producing operations also need a unique `id` in this batch. Coordinates,
-sizes, colors, names, fonts and image routes are the author's explicit choices.
-Parameter names are the exact current `native_canvas` Python API:
+| `op` | Helper | Core Parameters | Key Optional Upgrades |
+| :--- | :--- | :--- | :--- |
+| **`text`** | `add_text` | `text` **or** `runs`, `font_file`, `size`, `ink`, `x`, `y`, `width`, `max_height` (number or `"auto"`) | `align` (`left\|center\|right\|justify`), `valign` (`top\|middle\|bottom`), `line_spacing` (`1.0–3.0`), `tracking` (pt, `-5..20`), `space_after` (pt), `rotate` (deg), `index`, `latin_font`, `latin_index`, `padding`, `name` |
+| **`shape`** | `add_shape` | `box` `[x,y,w,h]`, `geometry`, `fill` (or `gradient`), `stroke`, `line_width` (>0 even if `stroke:null`), `name` | `gradient` (`{"angle":0,"stops":[{"pos":0,"color":"...","opacity":0.9},...]}`), `corner_radius` (`0..0.5` on `roundRect`), `fill_opacity`, `stroke_opacity`, `dash`, `shadow` (`{"color","blur","dist","angle","opacity"}`) |
+| **`path`** | `add_path` | `box`, `commands` (`M/L/Q/C/Z` lists), `path_size` `[vw,vh]`, `fill`, `stroke`, `line_width`, `name` | `dash`, `start_arrow`, `end_arrow` (`none\|triangle\|stealth\|diamond\|oval\|arrow`), `arrow_size` (`sm\|med\|lg`), `fill_opacity`, `stroke_opacity` |
+| **`icon`** | `add_icon` | `icon` (`assets/icons/*.json` from `pptx_icons`), `box`, `ink`, `name` | `line_scale` (`0.2..5`) |
+| **`image`** | `add_image` | `source` (task-local file), `box`, `fit` (`cover\|contain`), `layer` (`back\|front`) | `crop` `[l,t,r,b]` (`0..0.9`), `focus` `[fx,fy]` (`0..1`, mutually exclusive with `crop`), `shape` (`rect\|ellipse\|roundRect\|parallelogram\|triangle\|diamond\|hexagon\|round2SameRect\|snip1Rect`), `corner_radius`, `opacity` (`0..1`), `soft_edge` (pt, `0..72`), `rotate` (deg), `name`, `compress` (`true` default: shrinks large opaque PNG photos >600 KB to quality-88 JPEG when ≥35% smaller; keeps transparent/small PNGs intact) |
+| **`connector`** | `add_connector` | `start`, `end`, `points` `[x1,y1,x2,y2]`, `start_site`, `end_site`, `ink`, `arrow` (`none\|triangle`), `name` | `line_width` (defaults `2.0` pt), `style` (`auto\|elbow\|straight`; `auto` routes orthogonal `bentConnector3` whenever both `dx,dy > 0.05"`), `bend` (`0.05..0.95`), `arrow_size` (`sm\|med\|lg`), `start_arrow`, `dash`. **Thin (`<2.0 pt`) straight diagonal arrows are rejected.** |
+| **`table`** | `add_table` | `box`, `headers`, `rows`, `font_file`, `text_ink` | `col_widths`, `row_heights`, `font_size`, `header_size`, `header_ink`, `header_fill`, `row_fills`, `border_ink`, `border_width`, `border_style` (`horizontal\|grid\|none`), `align` (str or per-column list), `cell_padding`, `cell_styles` (`[{"row","col","fill","ink","bold","align"}]`, `row=-1` for header), `index`, `latin_font`, `latin_index`, `name` |
+| **`chart`** | `add_chart` | `kind` (`bar\|stacked_bar\|line\|scatter`), `series`, `box`, `font_family` | `categories` (required for non-scatter), `east_asian_font_family`, `font_size`, `unit`, `show_values`, `show_legend`, `axis_min`, `axis_max`, `grid_ink`, `axis_ink`, `text_ink`, `horizontal`, `smooth`, `marker`, `name`. Embeds real `.xlsx` workbook! |
+| **`bars`** | `add_bar_chart` | `labels`, `values`, `unit`, `colors`, `box`, `font_family`, `font_size` | `east_asian_font_family` (legacy single-series bar helper) |
+| **`group`** | `semantic_group` | `members` (`>=2` distinct ids), `name` | Adjacency/parent rules apply; animate group **or** children, never both |
+| **`reveal`** | `reveal` | `steps` (`[["id1","id2"],["id3"]]`, no `id` on op) | `replace` (`true` only when replacing timing is authorized) |
+| **`xml`** | `add_xml` | `xml` (DrawingML root: `p:sp\|p:grpSp\|p:cxnSp\|p:graphicFrame\|p:pic`) | `layer` (`front\|back` or int `>=2`), `name`, `box` `[x,y,w,h]`. Auto-binds standard `p/a/r/c/a14/m` namespaces, assigns unique `cNvPr id` (remapping internal group `stCxn/endCxn`), enforces ECMA-376 child order, blocks XXE/OLE/external links/missing `rId`, and returns a handle usable in later `group`/`connector`/`reveal`! |
 
-Optional `defaults` reuses **your own** style choices within this batch. Per-object
-values override defaults, including explicit `null`; no defaults persist into
-another batch. For example, after selecting an actual permitted font:
-
+### Inline Rich Text (`runs`) Example
+Use `runs` whenever one sentence needs mixed weight, color, size, or sub/superscript—**never split one inline sentence into separate floating text boxes!**
 ```json
 {
-  "version": 1,
-  "batch_id": "page-1-v1",
-  "defaults": {"text": {"font_file": "fonts/chosen.ttf", "size": 24, "ink": "243746"}},
-  "operations": [
-    {"op": "text", "id": "heading", "slide": 1, "text": "Actual heading", "size": 36, "x": 1, "y": 0.5, "width": 8, "max_height": 0.8},
-    {"op": "text", "id": "detail", "slide": 1, "text": "Actual supporting detail", "x": 1, "y": 2, "width": 6, "max_height": 1}
+  "op": "text", "id": "stat", "slide": 3, "x": 0.8, "y": 2.2, "width": 8.0, "max_height": "auto",
+  "font_file": "fonts/song.ttf", "size": 24, "ink": "@text", "align": "left",
+  "runs": [
+    {"text": "超过一半", "size": 34, "ink": "@accent", "bold": true},
+    {"text": "的美国人在 30 岁前已遇到终生伴侣。"}
   ]
 }
 ```
+Supported per-run keys: `text`, `ink`, `size`, `bold`, `italic`, `underline`, `baseline` (`"sup"|"sub"|int`), `font_file`, `index`, `latin_font`, `latin_index`, `tracking`.
 
-Reusable fields: `text` → font_file,index,latin_font,latin_index,size,ink,padding;
-`shape` → fill,stroke,line_width; `path` → fill,stroke,line_width,dash; `connector` → ink,line_width;
-`bars` → font_family,east_asian_font_family,font_size. Other fields remain explicit
-per object, including coordinates, text height, geometry, content, files, identity
-and animation targets. Expansion precedes the same scope/font/height checks and
-native calls; it does not choose a palette, layout, font or fit policy. Old inputs
-without defaults work unchanged. Inspect the rendered result as before.
+### Multi-Series `chart` Series Shape
+- `bar` / `stacked_bar` / `line`: `categories: ["Math","Physics"]`, `series: [{"name":"Human","values":[75.0,64.5],"color":"@text"}, {"name":"Model","values":[48.0,63.0],"color":"@primary"}]`
+- `scatter`: `series: [{"name":"Group A","x":[1.2,2.5],"y":[4.0,7.1],"color":"@accent"}]`
 
-| op | Existing helper | Required parameters after op/id/slide |
-|---|---|---|
-| text | add_text | text,font_file,size,ink,x,y,width,max_height |
-| shape | add_shape | box,geometry,fill,stroke,line_width,name |
-| path | add_path | box,commands,path_size,fill,stroke,line_width,name |
-| icon | add_icon | icon (assets/icons/*.json from pptx_icons),box,ink,name; optional line_scale |
-| image | add_image | source,box,fit,layer |
-| connector | add_connector | start,end,points,start_site,end_site,ink,line_width,arrow,name |
-| group | semantic_group | members,name |
-| reveal | reveal | steps (no object id) |
-| bars | add_bar_chart | labels,values,unit,colors,box,font_family,font_size |
+### Connector Hard Boundary
+- **No thin slanted converging arrows**: offset horizontal/vertical boxes MUST use orthogonal `style: "elbow"` bends (default in `auto`) or bold lines (`line_width >= 2.0`) with visible arrowheads (`arrow_size: "med"` or `"lg"`). Never pinch two diagonal arrows into the exact same single point on a box edge.
+- Valid connection site indices: `rect`/`roundRect`/`diamond` = top `0`, left `1`, bottom `2`, right `3`; `ellipse` = 8 sites (top `0`, left `2`, bottom `4`, right `6`); `triangle` = 6 sites (top vertex `0`, sides `1/5`).
 
-Use existing optional helper parameters unchanged: text supports index, padding,
-name, latin_font and latin_index; bars accepts `east_asian_font_family` alongside
-`font_family` (new default pair: Times New Roman / SimSun); reveal supports explicit `replace: true` only
-when replacing timing is authorized. Even a shape with `stroke: null` requires
-a positive explicit line_width, such as 1. This preserves the helper contract.
+## Creating Sequential Blank Pages (`native_pages.py`)
+Not a slide clone—creates one empty-content page preserving layout → master → theme chain:
+```sh
+HOST_PYTHON PLUGIN/skills/pptx/scripts/native_pages.py \
+  --task-root TASK --workspace PARTS_OR_SESSION \
+  --page 2 --source-slide 1 --key page-2 --mode blank_from_layout
+```
+Use `--layout ppt/slideLayouts/slideLayout7.xml` instead of `--source-slide` when targeting a specific layout. Stable `--key` makes retries idempotent. Pages must append sequentially (`current + 1`).
 
-Reference earlier objects by their `id` strings: `"start": "cause"`,
-`"members": ["sample", "caption"]`, `"steps": [["sample_group"], ["result"]]`.
-Existing object IDs may be positive integers; they must actually identify objects
-on this page. Handles cannot refer to another page or a later operation. Group
-members must satisfy existing native adjacency/parent rules. Animate a group or
-its children, not both. The helper preserves IDs and connector/group/reveal targets.
-Use at least two distinct members for `group`; a single object already has a handle
-and can be targeted directly by `reveal`. Connector `points` is a flat four-number
-list `[x1, y1, x2, y2]`, not `[[x1, y1], [x2, y2]]` or a multi-bend route. Use the
-existing editable `path` operation for an explicitly chosen fixed route; it is
-not attached to nodes and does not move with them.
+## Targeted In-Place Edits (`native_edit.py` / `edit_objects`)
+Prefer targeted edits over rebuilding an entire slide during refinement:
+```sh
+HOST_PYTHON PLUGIN/skills/pptx/scripts/native_edit.py --workspace PARTS_DIR --input edits.json
+```
+Each item targets `"slide"` + `"target"` (unique object name or numeric shape ID) and accepts: `box`, `size`, `ink`, `fill`, `text` (string or nested `[["4.6","%"],["label"]]` preserving run styles), `delete`, `rotate`, `vertical`, `tracking`, `leading`, `opacity`, `gradient`, `shape`, `crop` `[l,t,r,b]`, `focus` `[fx,fy]`.
 
-For text, numeric `max_height` is a strict limit. The preflight reports **all**
-text failures with object id, actual `needs_height`, available height, line count
-and family. Recompose, shorten or explicitly allocate enough space. It never
-shrinks fonts or enlarges a numeric limit. Set `"max_height": "auto"` only when
-you intentionally want the selected real font's measured height; this does not
-prevent overlaps or guarantee the actual rendered appearance.
+## Native Click Reveals (`reveal` / `native_builds.py`)
+- New decks require at least one content-led native click reveal unless admitted with `--allow-legacy` or a static contract (decorative title entrances or transitions alone do not count). Covers and single-message slides may stay static.
+- Group each reasoning step or object **with its label and connector** (`clickEffect` on first object of a step, `withEffect` on co-appearing members—**never put multiple `spTgt` inside one preset entrance row**).
+- Keep entry (0-click) state clean (no orphaned dots/connectors before their group enters) and final view completely readable.
+- Standalone CLI: `HOST_PYTHON PLUGIN/skills/pptx/scripts/native_builds.py --workspace PATH --slide 2 --steps '[[4,5],[6,7]]'` (`--replace` only when replacing timing is authorized).
+- For Fade, emphasis, motion paths, or advanced timing, write verified `<p:timing>` OOXML (`references/ooxml.md`). Never claim real PowerPoint/WPS playback from static state renders alone.
 
-Images must be actual files within the task root; relative paths are task-root
-relative, and escaping/symlink paths are rejected. Font files must be within
-`TASK_ROOT/fonts` or actual system font directories (`/System/Library/Fonts`,
-`/Library/Fonts`; Linux system font directories when applicable). Copy/acquire
-permitted task fonts into that directory; arbitrary private paths are not accepted.
-Choose actual mixed-script faces and weights; bars keep the existing explicit
-font-family/font-size contract, with an optional explicit East Asian family.
-Asset acquisition and inspection remain required.
-
-For faithful image recreation, optional `source_frame` is
-`{"image":"reference.png","box":[0,0,13.333,10.752]}`: an actual task-local
-image and destination x/y/width/height **in slide inches**. All operation boxes,
-text x/y/width/numeric max_height, explicit text padding and connector points then
-use **EXIF-oriented source pixels**. The image fits uniformly and is centered;
-it is not stretched or embedded. Font sizes and line widths remain **points**;
-path commands/path_size retain their own local units. Omitted text padding keeps
-the helper's .04-inch default. Without source_frame, existing inch inputs are
-unchanged. Receipts bind source SHA, dimensions and transform, not visual viewing.
-For exact full-frame recreation use the source aspect ratio or an explicit
-template content box; do not distort the source to fill an unrelated slide ratio.
-
-`path` creates an editable native freeform, using explicit M/L/Q/C/Z commands
-(move/line/quadratic/cubic/close) in local `path_size:[width,height]` coordinates.
-Example: `"commands":[["M",0,50],["C",30,0,70,100,100,50]]`,
-`"path_size":[100,100]`. It supports optional `dash`, `start_arrow`, `end_arrow`;
-dash choices are solid/dash/dot/dashDot/lgDash/lgDashDot (`dot` writes native
-sysDot). See the API signature for defaults. Each subpath starts with M; fill/stroke may
-be null. Curves, trapezoids and repeated strokes need no handwritten XML. These
-are fixed freeforms, not attached connectors: use `connector` for node-bound
-edges, and existing semantic groups/reveal handles for meaningful assemblies.
-See [image recreation](image-recreation.md) for scoped crops and comparisons.
-
-All operations run on a complete temporary parts copy, including relationships,
-timing, notes, fonts and existing resources. An operation failure discards that
-copy. Commit failures roll back the original parts and workspace state. Success
-returns stable real-workspace handles, text measurements, exact before/after
-parts SHA-256 and a task-local session `native-batches/BATCH_ID.json` receipt.
-Rendering and playback are never claimed by this receipt.
-
-Retrying the exact successful batch with unchanged parts/assets returns
-`already_applied` and appends nothing. A used batch_id with changed input, changed
-asset bytes or intervening edits is rejected; inspect the existing result and use
-a new batch_id for intentionally new work. Failed/check-only batches have no
-completion receipt. This prevents a failed multi-object script from leaving a
-partial page that gets blindly appended on the next model call.
+## Scoping & Limits
+- Numeric `max_height` on `text` is strict (reports all overflow failures with actual `needs_height`; never silently shrinks fonts). Use `"max_height": "auto"` when you want measured height.
+- Images must be task-local files (no symlinks/escaping). Font files must reside in `TASK_ROOT/fonts` or real host system font directories.

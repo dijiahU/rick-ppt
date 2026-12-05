@@ -212,6 +212,91 @@ class PowerPointTests(unittest.TestCase):
         self.mode = 'error'
         self.assert_fallback('osascript_failed')
 
+    def simulate_export_errors(self, outcomes, count=b'0\n', quit_result=b'idle\n'):
+        """Real capture pipe, private staging and file locks, simulated Apple events."""
+        counts, quits = [], []
+        outputs = iter(outcomes)
+
+        def check_locks():
+            self.assertTrue(native._LOCK.locked())
+            with (self.office / '.rick-ppt-render/.export.lock').open('rb') as other:
+                with self.assertRaises(BlockingIOError):
+                    native.fcntl.flock(other, native.fcntl.LOCK_EX | native.fcntl.LOCK_NB)
+
+        def start(command, **kwargs):
+            if command[0] != 'osascript':
+                return self.start_process(command, **kwargs)
+            check_locks()
+            code = next(outputs)
+            self.assertFalse(Path(command[4]).exists())
+            self.mode = 'success' if code is None else 'error'
+            proc = self.start_process(command, **kwargs)
+            if code is not None:
+                # The error code is beyond byte 4096. Only its safe numeric value may escape.
+                os.write(kwargs['stderr'], b'private-document-detail ' + b'x'*4500 + code)
+            return proc
+
+        def run(command, **kwargs):
+            if command[:2] == ['osascript', '-e']:
+                check_locks()
+                if command[2] == native._COUNT_SCRIPT:
+                    self.assertIn('count of presentations', command[2])
+                    self.assertLessEqual(kwargs['timeout'], 3)
+                    counts.append(self.clock)
+                    if isinstance(count, Exception):
+                        raise count
+                    return subprocess.CompletedProcess(command, 0, count)
+                if command[2] == native._QUIT_IDLE_SCRIPT:
+                    self.assertLessEqual(kwargs['timeout'], 5)
+                    self.assertLess(command[2].index('count of presentations'), command[2].index('quit'))
+                    quits.append(self.clock)
+                    return subprocess.CompletedProcess(command, 0, quit_result)
+            return self.pdfinfo(command, **kwargs)
+
+        self.pop.side_effect = start
+        self.info.side_effect = run
+        return counts, quits
+
+    def test_idle_recovery_retries_once_and_observes_shared_300_second_throttle(self):
+        err = b' (-9074)\n'
+        counts, quits = self.simulate_export_errors([err, None, err, err, None])
+        self.submit(prefer_powerpoint=True)
+        self.assertEqual((len(self.stages), len(counts), len(quits), self.docker_calls), (2,1,1,0))
+        self.clock = counts[0] + 300 - self.elapsed
+        self.assert_fallback('osascript_failed:-9074')
+        self.assertEqual((len(self.stages), len(counts), len(quits)), (3,1,1))
+        self.clock += native._COOLDOWN_SECONDS + 1
+        self.submit(prefer_powerpoint=True)
+        self.assertEqual((len(self.stages), len(counts), len(quits), self.docker_calls), (5,2,2,1))
+
+    def test_open_presentations_forbid_quit_and_retry(self):
+        counts, quits = self.simulate_export_errors([b' (-9074)'], count=b'2\n')
+        self.assert_fallback('osascript_failed:-9074')
+        self.assertEqual((len(counts), quits, len(self.stages)), (1,[],1))
+        self.process.kill.assert_not_called()
+        self.assertNotIn('private-document-detail', str(self.events()))
+        self.assert_fallback('powerpoint_cooldown')
+        self.assertEqual(len(self.stages), 1)
+
+    def test_unknown_count_never_quits(self):
+        for count in (b'00', b'0 presentations', b'', subprocess.TimeoutExpired('mock',3)):
+            with self.subTest(count=count):
+                self.clock += 301
+                counts, quits = self.simulate_export_errors([b' (-9074)'], count=count)
+                self.assert_fallback('osascript_failed:-9074')
+                self.assertEqual((len(counts), quits), (1,[]))
+
+    def test_recovery_stops_after_one_failed_retry(self):
+        counts, quits = self.simulate_export_errors([b' (-9074)', b' (-9074)'])
+        self.assert_fallback('osascript_failed:-9074')
+        self.assertEqual((len(counts),len(quits),len(self.stages)),(1,1,2))
+
+    def test_other_numeric_errors_preserve_generic_reason(self):
+        counts, quits = self.simulate_export_errors([b' (-1708)'])
+        self.assert_fallback('osascript_failed')
+        self.assertEqual((counts,quits,len(self.stages)),([],[],1))
+        self.assertNotIn('private-document-detail', str(self.events()))
+
     def test_osascript_timeout_kills_child_and_releases_lock(self):
         self.mode = 'timeout'
         self.assert_fallback('powerpoint_timeout')

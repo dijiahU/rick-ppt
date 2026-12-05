@@ -28,7 +28,14 @@ class ProgressStalled(RuntimeError):
 
 
 def enabled(cfg):
-    return (Path(cfg['plugin']) / 'skills/pptx' / MARKER).is_file()
+    skill = Path(cfg['plugin']) / 'skills/pptx'
+    if (skill / MARKER).is_file():
+        return True
+    content = skill / 'references/content.md'
+    try:
+        return content.is_file() and '<!-- execution-continuity/v1 -->' in content.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return False
 
 
 def stage_role(name):

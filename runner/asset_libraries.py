@@ -31,9 +31,9 @@ ICON_TOOL = 'pptx_icons'
 IMAGE_TOOL = 'pptx_open_images'
 TOOLS = (ICON_TOOL, IMAGE_TOOL)
 USER_AGENT = 'RickPPT-asset-search/1.0 (presentation authoring tool)'
-API_HOSTS = {'api.iconify.design', 'commons.wikimedia.org', 'collectionapi.metmuseum.org', 'api.artic.edu', 'api.openverse.org'}
+API_HOSTS = {'api.pexels.com', 'api.unsplash.com', 'api.iconify.design', 'commons.wikimedia.org', 'collectionapi.metmuseum.org', 'api.artic.edu', 'api.openverse.org'}
 WIKIMEDIA_MEDIA = {'upload.wikimedia.org', 'thumb.wikimedia.org'}
-THUMB_HOSTS = WIKIMEDIA_MEDIA | {'images.metmuseum.org', 'www.artic.edu', 'api.openverse.org'}
+THUMB_HOSTS = WIKIMEDIA_MEDIA | {'images.pexels.com', 'images.unsplash.com', 'images.metmuseum.org', 'www.artic.edu', 'api.openverse.org'}
 # Consistent, actively maintained sets. Licences are still checked live.
 ICON_SETS = ('material-symbols', 'tabler', 'lucide', 'ph', 'fluent', 'carbon', 'mdi', 'ri', 'heroicons',
              'iconoir', 'mingcute', 'solar')
@@ -53,7 +53,7 @@ def enabled(cfg):
     return policy is not False and not cfg.get('_customer_funded') and not (cfg.get('_model_profile') or {}).get('customer_funded')
 
 
-def http_get(url, *, limit=4 * 1024 * 1024, hosts=API_HOSTS, timeout=25):
+def http_get(url, *, limit=4 * 1024 * 1024, hosts=API_HOSTS, timeout=25, headers=None):
     """Bounded HTTPS GET to fixed hosts through the host's local proxy, if any."""
     parts = urlsplit(url)
     if parts.scheme != 'https' or parts.hostname not in hosts or parts.username or parts.password:
@@ -61,14 +61,21 @@ def http_get(url, *, limit=4 * 1024 * 1024, hosts=API_HOSTS, timeout=25):
     command = ['/usr/bin/curl', '-q', '--silent', '--show-error', '--fail', *proxy_args(local_proxy()),
                '--proto', '=https', '--max-redirs', '0', '--connect-timeout', '8', '--max-time', str(timeout),
                '--max-filesize', str(limit), '--retry', '1', '--user-agent', USER_AGENT, '--url', url]
-    run = subprocess.run(command, capture_output=True, timeout=timeout + 10, env={'PATH': '/usr/bin:/bin'})
+    credentials = None
+    if headers:
+        if (parts.hostname not in ('api.pexels.com', 'api.unsplash.com') or set(headers) != {'Authorization'}
+                or not re.fullmatch(r'[ -~]+', headers['Authorization'])):
+            raise ValueError('Invalid asset library authorization')
+        command.extend(['--header', '@-'])
+        credentials = ('Authorization: ' + headers['Authorization'] + '\n').encode('ascii')
+    run = subprocess.run(command, input=credentials, capture_output=True, timeout=timeout + 10, env={'PATH': '/usr/bin:/bin'})
     if run.returncode or len(run.stdout) > limit:
         raise OSError('Asset library request failed')
     return run.stdout
 
 
-def get_json(url):
-    return json.loads(http_get(url))
+def get_json(url, **options):
+    return json.loads(http_get(url, **options))
 
 
 def _text(value, limit=300):
@@ -85,12 +92,53 @@ def _https(value, hosts):
     return parts._replace(query='', fragment='').geturl()
 
 
+_NON_PHOTO = re.compile(r'(?<![a-z])(?:clip[ _-]?art|icons?|logos?|diagrams?|svg)(?![a-z])', re.I)
+
+
+def _rank_images(candidates, query, orientation, min_px, photo_only):
+    terms = set(re.findall(r'\w+', query.casefold()))
+    ranked = []
+    for rank, item in enumerate(candidates):
+        hints = item.pop('_image_type', '')
+        if photo_only and _NON_PHOTO.search(' '.join(str(item.get(k) or '') for k in
+                ('title', 'description', 'media_url')) + ' ' + hints):
+            continue
+        size = item.get('size') or []
+        known = len(size) == 2 and all(type(v) is int and v > 0 for v in size)
+        if min_px and known and max(size) < min_px:
+            continue
+        if orientation != 'any' and known:
+            w, h = size
+            direction = 'square' if w == h else 'landscape' if w > h else 'portrait'
+            if direction != orientation:
+                continue
+        matches = len(terms.intersection(re.findall(r'\w+', item['title'].casefold())))
+        # Known-size matches rank ahead of unknown-size records (e.g. The Met) when filters are active.
+        size_known_penalty = 0 if (known or (not min_px and orientation == 'any')) else 1
+        # A clear photo can move up two positions among equally matching titles.
+        quality = 2.5 if known and max(size) >= 1200 else 0
+        ranked.append(((-matches, size_known_penalty, rank-quality), item))
+    return [item for _, item in sorted(ranked, key=lambda pair: pair[0])]
+
+
+def _provider_url(value, hosts):
+    if not isinstance(value, str):
+        return None
+    parts = urlsplit(value)
+    if parts.scheme == 'https' and parts.netloc in hosts:
+        return value
+    return None
+
+
 class AssetLibraries:
     def __init__(self, cfg, job, *, trajectory=None, reporter=None, fetch=None):
         self.cfg, self.job = cfg, Path(job).resolve(strict=True)
         self.trajectory, self.reporter = trajectory, reporter
         self.fetch = fetch or get_json
         self.licenses = {}
+        self._keys = {source: key for source in ('pexels', 'unsplash')
+                      if (key := cfg.get(source+'_api_key') or os.environ.get(source.upper()+'_API_KEY'))}
+        self.image_sources = (*IMAGE_SOURCES, *self._keys)
 
     def specs(self):
         if not enabled(self.cfg):
@@ -117,11 +165,14 @@ class AssetLibraries:
                              'science, maps, artefacts, people), met (The Met open access, public domain artworks/objects), '
                              'artic (Art Institute of Chicago, public domain). Returns numbered candidates with title, creator, '
                              'licence, source page and a direct media_url, plus a preview sheet you can see. Import a chosen '
-                             'image with web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ..., inspect it and '
-                             'credit creator/licence on the slide or in notes as the licence requires.'),
+                             'image with web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ... and inspect it.'),
              'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
                  'query': {'type': 'string', 'minLength': 1, 'maxLength': 150},
-                 'source': {'type': 'string', 'enum': list(IMAGE_SOURCES)},
+                 'source': {'type': 'string', 'enum': list(self.image_sources)},
+                 'page': {'type': 'integer', 'minimum': 1, 'maximum': 5},
+                 'orientation': {'type': 'string', 'enum': ['any', 'landscape', 'portrait', 'square']},
+                 'min_px': {'type': 'integer', 'minimum': 0, 'description': 'Minimum long edge in pixels.'},
+                 'photo_only': {'type': 'boolean'},
                  'limit': {'type': 'integer', 'minimum': 1, 'maximum': 12}},
                  'required': ['query', 'source']}},
         ]
@@ -293,11 +344,17 @@ class AssetLibraries:
     def image_search(self, args):
         query, source = args.get('query'), args.get('source')
         limit = args.get('limit', 8)
-        if (not isinstance(query, str) or not query.strip() or len(query) > 150 or source not in IMAGE_SOURCES
+        if (not isinstance(query, str) or not query.strip() or len(query) > 150 or source not in self.image_sources
                 or type(limit) is not int or not 1 <= limit <= 12):
-            return self.reply(False, {'status': 'invalid', 'reason': f'Give query (≤150 chars), source {"/".join(IMAGE_SOURCES)} and limit 1–12'})
+            return self.reply(False, {'status': 'invalid', 'reason': f'Give query (≤150 chars), source {"/".join(self.image_sources)} and limit 1–12'})
         query = query.strip()
-        candidates = getattr(self, 'search_' + source)(query, limit)
+        page, orientation = args.get('page', 1), args.get('orientation', 'any')
+        min_px, photo_only = args.get('min_px', 0), args.get('photo_only', False)
+        if (type(page) is not int or not 1 <= page <= 5 or type(min_px) is not int or min_px < 0 or
+                orientation not in ('any', 'landscape', 'portrait', 'square') or type(photo_only) is not bool):
+            return self.reply(False, {'status': 'invalid', 'reason': 'Invalid page, orientation, min_px or photo_only'})
+        candidates = getattr(self, 'search_' + source)(query, limit, page=page)
+        candidates = _rank_images(candidates, query, orientation, min_px, photo_only)[:limit]
         record(self.trajectory, 'emit', 'asset_library.image_search', {'source': source, 'query': query, 'returned': len(candidates)})
         if not candidates:
             return self.reply(True, {'status': 'no_results', 'source': source, 'query': query,
@@ -316,13 +373,13 @@ class AssetLibraries:
         return self.reply(True, {'status': 'results', 'source': source, 'query': query, 'candidates': candidates,
             'preview': 'The attached sheet numbers candidate thumbnails with pixel size (red = low resolution, only for small placements); inspect the imported file before use.' if sheet else 'Previews unavailable; import a candidate to inspect it.',
             'import': 'python web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose "..."',
-            'rights': 'Licence data comes from the library. Keep creator/licence/source with the asset; CC BY/BY-SA need visible credit.'},
+            'rights': 'Licence data comes from the library. Keep creator/licence/source with the asset; retain the supplied attribution metadata.'},
             images)
 
-    def search_wikimedia(self, query, limit):
+    def search_wikimedia(self, query, limit, page=1):
         data = self.fetch('https://commons.wikimedia.org/w/api.php?' + urlencode({
             'action': 'query', 'format': 'json', 'generator': 'search', 'gsrsearch': query + ' filetype:bitmap',
-            'gsrnamespace': 6, 'gsrlimit': limit, 'prop': 'imageinfo', 'iiprop': 'url|size|mime|extmetadata',
+            'gsrnamespace': 6, 'gsrlimit': limit, 'gsroffset': (page-1)*limit, 'prop': 'imageinfo', 'iiprop': 'url|size|mime|extmetadata',
             'iiurlwidth': 1600, 'iiextmetadatafilter': 'LicenseShortName|LicenseUrl|Artist|ObjectName|ImageDescription|Credit'}))
         pages = sorted(((data.get('query') or {}).get('pages') or {}).values(), key=lambda p: p.get('index', 0))
         out = []
@@ -352,9 +409,9 @@ class AssetLibraries:
                         'media_url': media, 'thumb': thumb})
         return out
 
-    def search_openverse(self, query, limit):
+    def search_openverse(self, query, limit, page=1):
         data = self.fetch('https://api.openverse.org/v1/images/?' + urlencode(
-            {'q': query, 'page_size': min(20, limit), 'license': OPENVERSE_LICENSES, 'mature': 'false'}))
+            {'q': query, 'page': page, 'page_size': min(20, limit), 'license': OPENVERSE_LICENSES, 'mature': 'false'}))
         out = []
         for item in data.get('results') or []:
             media = item.get('url')
@@ -366,15 +423,16 @@ class AssetLibraries:
             out.append({'title': _text(item.get('title'), 200), 'creator': _text(item.get('creator'), 200),
                         'license': license, 'license_url': item.get('license_url'),
                         'size': [item.get('width'), item.get('height')], 'provider': item.get('source'),
+                        '_image_type': ' '.join(str(item.get(k) or '') for k in ('filetype','category','tags')),
                         'source_page': item.get('foreign_landing_url'), 'media_url': media,
                         'thumb': _https(item.get('thumbnail'), {'api.openverse.org'})})
         return out
 
-    def search_met(self, query, limit):
+    def search_met(self, query, limit, page=1):
         data = self.fetch('https://collectionapi.metmuseum.org/public/collection/v1.1/search?' + urlencode(
             {'q': query, 'hasImages': 'true', 'limit': min(40, limit * 3)}))
         out = []
-        for ident in (data.get('objectIDs') or [])[:limit * 3]:
+        for ident in (data.get('objectIDs') or [])[(page-1)*limit*3:page*limit*3]:
             if type(ident) is not int:
                 continue
             try:
@@ -394,22 +452,70 @@ class AssetLibraries:
                 break
         return out
 
-    def search_artic(self, query, limit):
+    def search_artic(self, query, limit, page=1):
         data = self.fetch('https://api.artic.edu/api/v1/artworks/search?' + urlencode({
-            'q': query, 'query[term][is_public_domain]': 'true', 'limit': limit,
-            'fields': 'id,title,artist_display,image_id,date_display'}))
+            'q': query, 'page': page, 'query[term][is_public_domain]': 'true', 'limit': limit,
+            'fields': 'id,title,artist_display,image_id,date_display,thumbnail'}))
         out = []
         for item in data.get('data') or []:
             image = item.get('image_id')
             if not isinstance(image, str) or not re.fullmatch(r'[0-9a-f-]{36}', image) or type(item.get('id')) is not int:
                 continue
+            thumb = item.get('thumbnail') or {}
             out.append({'title': _text(item.get('title'), 200), 'creator': _text(item.get('artist_display'), 200),
+                        'size': [thumb.get('width'), thumb.get('height')],
                         'date': _text(item.get('date_display'), 80), 'license': 'CC0 (Art Institute of Chicago, public domain)',
                         'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/',
                         'source_page': f'https://www.artic.edu/artworks/{item["id"]}',
                         'media_url': f'https://www.artic.edu/iiif/2/{image}/full/1686,/0/default.jpg',
                         'thumb': f'https://www.artic.edu/iiif/2/{image}/full/240,/0/default.jpg'})
         return out
+
+    def _photo_api(self, source, endpoint, params):
+        key = self._keys[source]
+        authorization = ('Client-ID ' if source == 'unsplash' else '') + key
+        # Headers travel over stdin to curl. Neither argv nor raised errors contain the key.
+        try:
+            data = self.fetch(endpoint + '?' + urlencode(params), headers={'Authorization': authorization})
+            if key not in json.dumps(data):
+                return data
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        raise OSError('Photo library request failed')
+
+    def search_pexels(self, query, limit, page=1):
+        data = self._photo_api('pexels', 'https://api.pexels.com/v1/search',
+                               {'query': query, 'page': page, 'per_page': limit})
+        rows = []
+        for photo in data.get('photos') or []:
+            sizes = photo.get('src') or {}
+            media = _provider_url(sizes.get('original'), {'images.pexels.com'})
+            source = _provider_url(photo.get('url'), {'www.pexels.com', 'pexels.com'})
+            if media and source:
+                rows.append({'title': _text(photo.get('alt')), 'creator': _text(photo.get('photographer')),
+                             'creator_url': _provider_url(photo.get('photographer_url'), {'www.pexels.com','pexels.com'}),
+                             'creator_id': photo.get('photographer_id'), 'source_page': source, 'media_url': media,
+                             'thumb': _provider_url(sizes.get('small') or sizes.get('medium'), {'images.pexels.com'}),
+                             'license': 'Pexels License', 'license_url': 'https://www.pexels.com/license/',
+                             'size': [photo.get('width'), photo.get('height')]})
+        return rows
+
+    def search_unsplash(self, query, limit, page=1):
+        data = self._photo_api('unsplash', 'https://api.unsplash.com/search/photos',
+                               {'query': query, 'page': page, 'per_page': limit})
+        rows = []
+        for photo in data.get('results') or []:
+            urls, user = photo.get('urls') or {}, photo.get('user') or {}
+            media = _provider_url(urls.get('full') or urls.get('regular'), {'images.unsplash.com'})
+            source = _provider_url((photo.get('links') or {}).get('html'), {'unsplash.com','www.unsplash.com'})
+            if media and source:
+                rows.append({'title': _text(photo.get('alt_description') or photo.get('description')),
+                             'creator': _text(user.get('name')), 'creator_id': user.get('id'),
+                             'creator_url': _provider_url((user.get('links') or {}).get('html'), {'unsplash.com','www.unsplash.com'}),
+                             'source_page': source, 'media_url': media, 'thumb': _provider_url(urls.get('thumb'), {'images.unsplash.com'}),
+                             'license': 'Unsplash License', 'license_url': 'https://unsplash.com/license',
+                             'size': [photo.get('width'), photo.get('height')]})
+        return rows
 
     def image_sheet(self, candidates, tile=200, columns=4):
         from PIL import Image, ImageDraw

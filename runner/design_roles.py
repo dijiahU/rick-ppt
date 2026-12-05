@@ -108,7 +108,7 @@ def style_context_instruction(cfg, stage):
                      'layouts and illustration on the subject (Pinterest, English and Chinese); register the useful ones as '
                      'references. '),
         'author': ('Before page 1 follow art-direction.md "Deck direction" and write deck-style.json; use its @tokens for new designs. '
-                   'For the cover, key pages and closing page fill the page design sheet and read worked-examples.md once; follow '
+                   'For the cover, key pages and closing page fill the page design sheet (see art-direction.md calibration table); follow '
                    '"Every page" for search, '
                    +('borrowing (migrate, then apply one distance)' if reference_transfer_enabled(cfg)
                      else 'the reference reading')+' and render checks. '),
@@ -130,19 +130,21 @@ def visual_presence_instruction(cfg, stage):
         text += {
             'research': ('Image routes: prefer real photographs for real places, artefacts, artworks, maps, historical subjects, '
                          'and everyday documentary scenes/people—use pptx_open_images (Openverse, Wikimedia Commons, The Met, '
-                         'Art Institute of Chicago) with short 2–3 word core queries (e.g. "limbic system Blausen"), or '
-                         'image_query for web photographs (verify rights on the source page). Use built-in image generation '
-                         'when conceptual illustration, non-photographic artwork, or a bespoke visual genuinely fits better '
-                         'than available photos (do not copy-paste one rigid style prefix across unrelated pages; match the '
-                         'slide\'s real mood and cultural context). Icons come from pptx_icons. '),
+                         'Art Institute of Chicago, plus Pexels/Unsplash when keyed) with short 2–3 word core queries, `page`, '
+                         '`orientation`, `min_px=1200`, and `photo_only=true`, or `image_query` for web photographs. For photographic/'
+                         'storytelling decks, gather 4–6 cohesive real photos sharing one mood (skip only visible stock watermarks; '
+                         'non-commercial use does NOT require hunting CC license badges). Use built-in image generation only when '
+                         'conceptual artwork or a bespoke visual genuinely fits better, keeping ONE cohesive visual medium across the '
+                         'deck (never mix gritty B&W documentary photos with warm-yellow AI storybook drawings). Icons come from pptx_icons. '),
             'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
-                       'pixels and free of leftover foreign labels. Record each asset\'s source and licence; disclose generated '
-                       'images honestly (in speaker notes or a closing colophon for mood plates, or in a discreet caption when '
-                       'an illustration could be mistaken for real evidence). '),
+                       'pixels and free of leftover foreign labels. Non-commercial clean canvases: do NOT paste forced CC-license '
+                       'footers or redundant "AI 生成 / 生成示意 / 概念插画" small-text labels onto slides. Remember: `native_batch` '
+                       'helpers are shortcuts, not aesthetic limits—use `op="xml"` or `lxml` whenever a design needs richer OOXML; '
+                       'never downgrade design quality to fit a helper. '),
             'render': ('Pictograms or objects assembled from primitive shapes, or a big generic icon as the main visual, should become a '
-                       'library icon, an open-licence image or a generated illustration. '),
+                       'library icon, a real photograph or a cohesive illustration. '),
         }[stage]
     return text
 
@@ -156,7 +158,7 @@ def rendered_page_instruction(cfg):
     if not enabled(cfg):return ''
     return ('Look at this render at reading size. Is the page\'s main point its strongest element? '
             +explanation_instruction(cfg, 'render')+visual_presence_instruction(cfg, 'render')+style_context_instruction(cfg, 'render')+
-            'Fix any native.layout_checks clues first (off-slide objects, overlapping text, tiny or crammed text, lines through text, text across a surface edge) after confirming them in the image; an empty_band clue asks whether the lower space is composed or merely left over; near_alignment means edges that almost line up: align them exactly. '
+            'Fix any native.layout_checks clues first (off-slide objects, overlapping text, tiny or crammed text, lines through text, text across a surface edge, `diagonal_thin_connector` thin slanted arrows -> use elbow or >=2pt bold arrows) after confirming them in the image; an `empty_band` or `lopsided_band` clue asks whether the unused lower/side space is intentional breathing room or an unfinished half-width diagram; near_alignment means edges that almost line up: align them exactly. '
             'Check craft: alignment, labels attached to their objects, readable text, no overflow, collisions or awkward line breaks, '
             'balanced density. Fix the biggest problem first, render again and compare.')
 

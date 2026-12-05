@@ -219,13 +219,13 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
         'plan_check': plan_check,
         'native_authoring': {
             'python_module': 'native_canvas', 'module_directory': str(SCRIPTS),
-            'guide': str(SCRIPTS.parent / 'references/native-canvas.md'),
+            'guide': str(SCRIPTS.parent / 'references/native-batch.md'),
             'workspace': 'parts_dir',
             'object_handles': 'Use returned workspace/slide/shape_id handles directly for connectors, groups and reveals.',
             'implementation': 'Helper geometry choices describe this callable, not the full PowerPoint geometry range. Use supported operations where suitable; direct OOXML remains available for unsupported native features and deliberate richer geometry. No fixed page layout.',
             'verification': 'Font coverage, text fit and endpoint checks do not establish design quality or target-player playback.'},
         'native_canvas': {name: _parameters(getattr(canvas, name)) for name in
-                          ('check_glyphs', 'text_measure', 'add_text', 'add_image', 'add_shape', 'add_path', 'add_icon', 'add_connector', 'semantic_group', 'reveal', 'add_bar_chart')},
+                          ('check_glyphs', 'text_measure', 'add_text', 'add_image', 'add_shape', 'add_path', 'add_icon', 'add_connector', 'semantic_group', 'reveal', 'add_bar_chart', 'add_table', 'add_chart', 'add_xml')},
         'decision_contract': {'version': catalog['version'], 'top_level_fields': ['version', 'task', 'template_preservation', 'pages', 'design_direction', 'references'],
                               'task_options': catalog['task'], 'page_options': catalog['page'],
                               'asset_options': catalog['asset'],
@@ -245,7 +245,7 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
     manifest['native_canvas']['add_shape']['choices'] = {'geometry': list(canvas.SHAPE_GEOMETRIES)}
     if planning_script.is_file():
         manifest['planning_commit'] = {
-            'guide': str(SCRIPTS.parent / 'references/planning-commit.md'),
+            'guide': str(SCRIPTS.parent / 'references/content.md'),
             'command': commands['planning_commit'],
             'document': {'version': 1, 'outline': 'Complete current outline object',
                          'decisions': 'Complete current v4 delivery record; open design direction and explicit protected template elements',
@@ -262,7 +262,7 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
             'scope': 'Complete candidate only. No independent review or aesthetic/playback verdict. Failure leaves the prior declaration unchanged; older exports remain immutable.'}
     if pages_script.is_file():
         manifest['native_pages'] = {
-            'guide': str(SCRIPTS.parent / 'references/native-pages.md'),
+            'guide': str(SCRIPTS.parent / 'references/native-batch.md'),
             'command': commands['ensure_next_page'],
             'mode': 'blank_from_layout',
             'selection': 'Explicit --source-slide N or --layout EXISTING_LAYOUT_PART; no style/layout selection by the tool.',
@@ -274,8 +274,17 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
         # workspace arguments or rediscover optional/required parameter names.
         operations = {'text': 'add_text', 'shape': 'add_shape', 'path': 'add_path', 'icon': 'add_icon', 'image': 'add_image',
                       'connector': 'add_connector', 'group': 'semantic_group',
-                      'reveal': 'reveal', 'bars': 'add_bar_chart'}
+                      'reveal': 'reveal', 'bars': 'add_bar_chart', 'table': 'add_table', 'chart': 'add_chart', 'xml': 'add_xml'}
+        parameters = {op: [dict(p) for p in manifest['native_canvas'][name]['parameters'][2:]]
+                      for op, name in operations.items()}
+        for param in parameters['connector']:
+            if param['name'] == 'line_width':
+                param.update(required=False, default=2.0)
+        for param in parameters['text']:
+            if param['name'] == 'text':
+                param.update(required=False)
         manifest['native_batch'] = {
+            'text_content': 'Supply exactly one of text or runs.',
             'guide': str(SCRIPTS.parent / 'references/native-batch.md'),
             'document_fields': ['version', 'batch_id', 'operations'], 'version': 1,
             'optional_document_fields': ['defaults', 'source_frame'],
@@ -286,8 +295,7 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
             'operation_fields': 'op,id,slide plus exact native_canvas helper parameters; reveal has no id',
             'operations': operations,
             'operation_choices': {'shape': {'geometry': list(canvas.SHAPE_GEOMETRIES)}},
-            'operation_parameters': {op: manifest['native_canvas'][name]['parameters'][2:]
-                                     for op, name in operations.items()},
+            'operation_parameters': parameters,
             'references': 'Earlier id string or existing positive integer object ID, same page only.',
             'text_height': 'Numeric max_height is strict; explicit auto measures without shrinking.',
             'transaction': 'Checks every text first, stages all objects, commits on success, rolls back on failure; exact successful retries do not append.',
@@ -295,7 +303,7 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
     recreation = SCRIPTS / 'recreation_tools.py'
     if recreation.is_file():
         manifest['image_recreation'] = {
-            'guide': str(SCRIPTS.parent / 'references/image-recreation.md'),
+            'guide': str(SCRIPTS.parent / 'references/ooxml.md'),
             'inspect': [interpreter, str(recreation), 'inspect', '--task-root', str(root),
                         '--source', 'SOURCE_IMAGE', '--regions', 'REGIONS_JSON', '--out', 'FRESH_OUTPUT_DIR'],
             'compare': [interpreter, str(recreation), 'compare', '--task-root', str(root),
@@ -312,7 +320,7 @@ def prepare_tool_manifest(task_root, *, python=None, workspace=None):
                                                   '--page-id', 'ACTUAL_OUTLINE_PAGE_ID', '--workspace', parts_arg,
                                                   '--input', 'CHOSEN_CONSEQUENTIAL_OBSERVATION.json']
         manifest['page_design'] = {
-            'guide': str(SCRIPTS.parent / 'references/page-design.md'),
+            'guide': str(SCRIPTS.parent / 'references/art-direction.md'),
             'context_command': commands['page_design_context'],
             'record_command': commands['record_design_observation'],
             'handoff_index': _module('page_design').handoff_index(root),

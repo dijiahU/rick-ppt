@@ -28,19 +28,19 @@ from pathlib import Path
 
 import native_canvas as canvas
 import deck_style
+from native_ooxml import FILLS, SHAPE_ORDER, RUN_ORDER, BLIP_ORDER, _place, cover_crop
 
 P, A = canvas.P, canvas.A
 FIELDS = {'slide', 'target', 'box', 'size', 'ink', 'fill', 'text', 'delete',
           'rotate', 'vertical', 'tracking', 'leading', 'opacity', 'gradient', 'shape', 'crop', 'focus'}
-PICTURE_SHAPES = ('rect', 'ellipse', 'roundRect', 'parallelogram', 'triangle', 'diamond', 'hexagon',
-                  'round2SameRect', 'snip1Rect')
+from native_ooxml import PICTURE_SHAPES
 KINDS = ('sp', 'pic', 'grpSp', 'cxnSp', 'graphicFrame')
 
 
 def _find(shapes, target):
     matches = []
     for el in shapes.iter():
-        if el.tag.split('}')[-1] not in KINDS:
+        if not isinstance(el.tag, str) or el.tag.split('}')[-1] not in KINDS:
             continue
         nv = next((c for c in el.iter('{%s}cNvPr' % P)), None)
         if nv is None:
@@ -63,27 +63,10 @@ def _xfrm(el):
     return xf
 
 
-FILLS = ('noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill')
-# ECMA-376 child sequences (fills share one slot); PowerPoint rejects out-of-order children.
-SHAPE_ORDER = ('xfrm', 'custGeom', 'prstGeom', FILLS, 'ln', 'effectLst', 'effectDag', 'scene3d', 'sp3d', 'extLst')
-RUN_ORDER = ('ln', FILLS, 'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn', 'uFillTx', 'uFill',
-             'latin', 'ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst')
-BLIP_ORDER = ('alphaModFix', 'extLst')
-
-
-def _place(parent, child, order):
-    """Insert child before the first sibling that the schema sequence puts after it."""
-    rank = lambda el: next((i for i, slot in enumerate(order) if el.tag.split('}')[-1] in (slot if isinstance(slot, tuple) else (slot,))), -1)
-    own = rank(child)
-    later = next((c for c in parent if isinstance(c.tag, str) and rank(c) > own), None)
-    (later.addprevious(child) if later is not None else parent.append(child))
-    return child
-
-
 def _set_fill(parent, value):
     """Replace parent's fill with a solid colour, or with a prepared fill element."""
     for old in list(parent):
-        if old.tag.split('}')[-1] in FILLS:
+        if isinstance(old.tag, str) and old.tag.split('}')[-1] in FILLS:
             parent.remove(old)
     fill = value
     if isinstance(value, str):
@@ -114,18 +97,18 @@ def _cover(root, slide_path, pic, aspect, focus=(0.5, 0.5)):
     rel = next((r for r in rels.getroot() if r.get('Id') == rid), None)
     if rel is None:
         return
-    with Image.open((slide_path.parent / rel.get('Target')).resolve()) as image:
-        width, height = image.size
-    source = width / height
+    from pptx_core.relationships import resolve_target
+    if rel.get('TargetMode') == 'External' or rel.get('Type') != R + '/image':
+        raise ValueError('focus requires an internal image relationship')
+    part = resolve_target(slide_path.relative_to(root).as_posix(), rel.get('Target'))
+    with Image.open(canvas.scoped(root, part)) as image:
+        source = image.width / image.height
     for old in fill.findall('{%s}srcRect' % A):
         fill.remove(old)
     rect = canvas.E.Element('{%s}srcRect' % A)
     if source != aspect:
-        keep, point, before, after = ((aspect / source, focus[0], 'l', 'r') if source > aspect
-                                      else (source / aspect, focus[1], 't', 'b'))
-        cut = 1 - keep
-        start = min(max(point - keep / 2, 0), cut)
-        rect.set(before, str(round(start * 100000))); rect.set(after, str(round((cut - start) * 100000)))
+        for key, value in cover_crop(source, aspect, focus).items():
+            rect.set(key, str(value))
     blip.addnext(rect)
 
 

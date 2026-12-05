@@ -24,7 +24,7 @@ if __package__:
     from .pptx_core.package import select, export
     from .pptx_core.relationships import rels_part, resolve_target
     from .workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from .layout_checks import background, is_cream, plain_pages, slide_size, surface_audit
+    from .layout_checks import background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
 else:
     import deck_style
     from page_design import scoped, read
@@ -32,7 +32,7 @@ else:
     from pptx_core.package import select, export
     from pptx_core.relationships import rels_part, resolve_target
     from workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from layout_checks import background, is_cream, plain_pages, slide_size, surface_audit
+    from layout_checks import background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
 
 ALLOW_CREAM = ('米白', '奶油', '象牙', '米色', 'cream', 'ivory', 'beige')
 # Fonts that ship with Windows and Office for Mac (fonts.md); anything else falls back on recipients' machines.
@@ -270,27 +270,30 @@ def cream_slides(artifact, every=False):
         return found
 
 
-def unit_collisions(artifact):
-    """Pages where layout_checks finds a unit over its number (2026-11-21: seen in every deck
-    version, never raised by reviewers, and missed when the page was not re-inspected)."""
+def _layout_report(artifact, *, check_units):
     try:
         from .layout_checks import check
     except ImportError:
         from layout_checks import check
-    found = []
+    units, clues = [], []
+    with zipfile.ZipFile(artifact) as archive:
+        size = slide_size(etree.fromstring(archive.read('ppt/presentation.xml')))
+        for number, part in enumerate(_slide_order(archive), 1):
+            tree = etree.fromstring(archive.read(part))
+            issues = check(tree, size, number=number) if check_units else layout_clues(tree, size, number)
+            objects = [item['object'] for item in issues if item['kind'] == 'unit_over_number']
+            if objects:
+                units.append({'slide': number, 'objects': objects})
+            clues.extend({'slide': number, **item} for item in issues
+                         if item['kind'] in ('lopsided_band', 'diagonal_thin_connector'))
+    return units, clues
+
+
+def unit_collisions(artifact):
     try:
-        with zipfile.ZipFile(artifact) as z:
-            size = slide_size(etree.fromstring(z.read('ppt/presentation.xml')))
-            names = sorted((n for n in z.namelist() if re.fullmatch(r'ppt/slides/slide\d+\.xml', n)),
-                           key=lambda n: int(re.search(r'(\d+)', n.rsplit('/', 1)[1]).group(1)))
-            for name in names:
-                issues = check(etree.fromstring(z.read(name)), size)
-                objects = [i['object'] for i in issues if i['kind'] == 'unit_over_number']
-                if objects:
-                    found.append({'slide': int(re.search(r'(\d+)', name.rsplit('/', 1)[1]).group(1)), 'objects': objects})
-    except Exception:
+        return _layout_report(artifact, check_units=True)[0]
+    except (KeyError, OSError, TypeError, ValueError, etree.XMLSyntaxError, zipfile.BadZipFile):
         return []
-    return found
 
 
 BLANK_RUN = re.compile(r'_{3,}|＿{2,}|（\s*）|\(\s{2,}\)')
@@ -628,7 +631,10 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
             fonts = font_report(root, artifact, request.get('language') or '') if request.get('mode', 'create') == 'create' else {}
         except (OSError, ValueError, zipfile.BadZipFile):
             fonts = {}
-        units = unit_collisions(artifact) if request.get('mode', 'create') == 'create' else []
+        try:
+            units, clues = _layout_report(artifact, check_units=request.get('mode', 'create') == 'create')
+        except (KeyError, OSError, TypeError, ValueError, etree.XMLSyntaxError, zipfile.BadZipFile):
+            units, clues = [], []
         blanks = blank_fields(artifact) if request.get('mode', 'create') == 'create' else []
         audit = surfaces(artifact) if request.get('mode', 'create') == 'create' else surfaces(None)
         card_pages = sorted(audit['card_pages'])
@@ -673,6 +679,7 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
         value = {'path': str(artifact), 'workspace': str(ws.root)}
         _declare(root, value, previous)
         return {'ok': True, 'candidate': value, 'sha256': digest, 'pages': count,
+                **({'layout_clues': clues} if clues else {}),
                 'authored': authored, 'native_render': ws.state.get('last_render'),
                 **({'fonts_used': fonts['fonts_used'],
                     'fonts_meaning': 'Font choice is open. List these families in the completion summary so recipients '

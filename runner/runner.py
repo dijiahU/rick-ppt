@@ -222,7 +222,7 @@ def prepare(cfg):
         capabilities['icon_library']={'mode':'host-tool','tool':'pptx_icons','optional':True,
             'use':'Consistent open-licence icon sets (Material Symbols, Tabler, Lucide, Phosphor, Fluent, Carbon and others) as native editable vectors via native_canvas.add_icon / batch op "icon". Prefer them over hand-drawn pictograms when an icon is the right expression; keep one set and the deck palette.'}
         capabilities['open_images']={'mode':'host-tool','tool':'pptx_open_images','optional':True,
-            'use':'Direct open-licence image search (Wikimedia Commons, The Met, Art Institute of Chicago) returning media URLs, source pages, licences and a preview sheet. Import chosen files with web-media-proxy.py and credit as licensed.'}
+            'use':'Direct public image library search (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago, plus Pexels/Unsplash when keyed) returning media URLs, source pages and a preview sheet. Import chosen clean photos with web-media-proxy.py; non-commercial use does not require on-slide credit footers.'}
         (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
     catalog=Path(cfg['plugin'])/'skills/pptx/assets/workflow-choices.json'
     if catalog.is_file():
@@ -238,7 +238,8 @@ def prepare(cfg):
                 new_deck_click_reveal_required=cfg.get('_native_reveal_required',bool(json.loads(catalog.read_text()).get('requirements',{}).get('new_deck_click_reveal'))),
                 reference_register='decision-plan.json.references',reference_notes=str(skill/'scripts/design_references.py'),
                 use='Choose audience strategy and actual canvas composition. Record work/title/creator/source/inspection/observed/borrowed/page applications; write applied references into final slide notes. Choice counts do not establish design quality.')
-            capabilities['native_canvas']={'guide':str(skill/'references/native-canvas.md'),
+            native_guide = skill/'references/native-batch.md' if (skill/'references/native-batch.md').is_file() else skill/'references/native-canvas.md'
+            capabilities['native_canvas']={'guide':str(native_guide),
                 'helper':str(skill/'scripts/native_canvas.py'),
                 'use':'Measure text using an installed font; create editable type without default card backgrounds; crop and layer actual task images; create editable one-unit bars; use returned workspace/slide/object handles for explicit shapes, anchored connections, borderless semantic grouping and click reveals. Choose typography/color/geometry yourself and inspect the actual render.'}
         if json.loads(catalog.read_text())['version'] >= 4:

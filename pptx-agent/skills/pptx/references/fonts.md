@@ -1,78 +1,37 @@
-# Actual fonts
+# Actual Fonts & Windows / WPS Compatibility
 
-**Font choice is open (2026-11-26).** Choose the families that suit the language, the
-register and any requested style; there is no approved list. The defaults below are a
-starting point when the deck gives no reason to choose otherwise. Recipients without a
-chosen font are told by the website to install it, so do not avoid a good font merely
-because it may be missing on some machines. List every family you used (Latin and East
-Asian) in the completion summary.
+**Font choice is open.** Pick readable faces that fit the language, register, and style; there is no restricted list. List every used family (Latin and East Asian) in the completion summary.
 
-- **Match the script.** Japanese text uses a Japanese face (Yu Mincho / Yu Gothic,
-  Hiragino Mincho ProN / Hiragino Sans, Meiryo, BIZ UD…); Chinese faces render kanji in
-  Chinese forms and kana poorly. Korean uses a Korean face. Set run `lang` to the text's
-  language (`ja-JP`, `ko-KR`, `zh-CN`…). Chinese text keeps a Chinese face.
-- **Match the style.** A hand-drawn journal can take a handwriting or brush face for
-  notes; a pixel deck a bitmap display face; an editorial deck a strong serif display.
-  Keep reading text legible; use one or two families plus one display face.
-- **Install the actual file into the task** so measurements, previews and reviews show
-  the real font: any font installed on this host by family name
-  (`python font-proxy.py host --family 'Hiragino Mincho ProN' --style W3 --text '…'`),
-  or an OFL download as below. Windows names such as Yu Mincho, Yu Gothic, Meiryo and
-  MS Mincho are mapped to their macOS equivalents in previews.
-- Defaults when nothing argues otherwise: Times New Roman for Latin and SimSun (宋体)
-  for Chinese reading text, DengXian 等线 / Arial for headings and figures (Linux host:
-  DejaVu Serif and Noto Serif CJK SC). Preserve explicit user font choices and supplied
-  template typefaces in scoped edits.
+## 1. Script & Style Matching
+- **Match the script**: Japanese uses a Japanese face (`Hiragino Mincho ProN` / `Hiragino Sans` / `Yu Mincho` / `Yu Gothic` / `Meiryo`, never SimSun); Korean uses a Korean face; Chinese keeps a Chinese face. Set run `lang` when relevant (`ja-JP`, `ko-KR`, `zh-CN`).
+- **Match the style**: keep 1–2 core families plus an optional display face. Preserve explicit user/template font choices on scoped edits.
+- **Starting defaults** (only when nothing argues otherwise): Times New Roman / Arial (Latin) + SimSun 宋体 / DengXian 等线 (Chinese); Linux fallback: DejaVu Serif + Noto Serif CJK SC.
 
-The host prepares genuine installed default faces in `fonts/` when available,
-including the actual SimSun face extracted from its collection. Check the manifest;
-never rename Songti SC/Noto as SimSun or silently rely on fallback. Host-installed
-faces carry source hashes, original licensing metadata and a provenance record;
-they are not OFL downloads or evidence that fonts were embedded into the PPTX.
-A missing optional OFL resource
-can be downloaded without asking the user again, unless the brief prohibits
-network access. Author shell networking remains disabled; the host does it:
-
-```
+## 2. Installing Actual Font Files into `fonts/`
+Install real files so measurements, previews, and reviews match:
+```sh
+python font-proxy.py host --family 'Hiragino Mincho ProN' --style W3 --text '…'
 python font-proxy.py noto-serif-sc-regular --text '本页实际中文内容'
-python font-proxy.py source-serif-regular --text 'The actual English sentence'
-```
-
-For another OFL font, give an official direct TTF/OTF URL, its actual license file
-and expected family; do not use a download page, WOFF or an installer:
-
-```
 python font-proxy.py custom-font --url HTTPS_FONT_URL --license-url HTTPS_OFL_URL --family 'Actual Family'
 ```
+*(Direct TTF/OTF URLs only—no download pages, WOFF, or installers. Standalone without broker: `font_assets.py --root TASK_DIR ensure times-new-roman-regular simsun-regular`.)*
+- Check exact glyph coverage before rendering:
+  ```sh
+  python PLUGIN/skills/pptx/scripts/font_assets.py --root . check --ids simsun-regular times-new-roman-regular --text '中文 English 2026，α + β'
+  ```
+- Never rename Songti SC / Noto as SimSun or silently rely on fallback. Note: `simsun-regular` has no supplied bold face—use size, spacing, or a weighted face for hierarchy.
+- Set the deck's theme pair on new decks so inherited text matches:
+  ```sh
+  python PLUGIN/skills/pptx/scripts/font_assets.py --root . theme --workspace WORKSPACE --latin 'Times New Roman' --east-asian SimSun
+  ```
+- Installing into `fonts/` does **not** embed font files inside the `.pptx`.
 
-Read the reply and `fonts/index.json`: actual family/style/weight, task-relative
-font file, missing characters, source and license hashes are recorded. A missing
-character is not proof of successful fallback. Check the exact current title,
-body, numbers and punctuation across the chosen pair with:
-
-```
-python PLUGIN/skills/pptx/scripts/font_assets.py --root . check --ids simsun-regular times-new-roman-regular --text '中文 English 2026，公式 α + β'
-```
-
-Use the returned files for native_canvas measurements. For mixed text, its
-`--font` is the Chinese face and `--latin-font` is the Latin face. Keep them as
-editable native runs and set actual East Asian/Latin family names. The host mounts
-checksum-verified copies of these same files into the isolated renderer, and logs
-their hashes and resolved family names. Inspect actual exported renders for
-weight, punctuation, wrapping and substitutions; font inventory is not an
-aesthetic verdict. Do not overwrite originals or restyle unrelated template pages.
-For a new deck, set its existing theme to the selected installed pair so inherited
-text also has intentional typography: `python PLUGIN/skills/pptx/scripts/font_assets.py
---root . theme --workspace WORKSPACE --latin 'Times New Roman' --east-asian SimSun`.
-This changes native major/minor font schemes. Preserve the original theme during
-scoped edits unless the user asked to change it; explicit run fonts still take precedence.
-
-For a whole-page font substitution, compare versioned before/after renders at reading scale (weight, glyphs, wrapping, spacing); if it regresses readability, revert to the prior candidate. Report unavailable comparison evidence honestly.
-
-Fonts are installed inside the task, not globally by public jobs. Downloading
-does not embed fonts into a PPTX or install them on the recipient's machine.
-Do not claim portability or PowerPoint playback from a LibreOffice preview.
-
-## Standalone skill
-
-When no font broker is exposed, use `python SKILL_ROOT/scripts/font_assets.py --root TASK_DIR ensure times-new-roman-regular simsun-regular`. This uses genuine already-installed host faces, with source hashes and licensing provenance; it does not download proprietary font files. Missing default faces are reported, not replaced. The existing OFL catalog/downloader remains available for justified alternatives. For an authorized OFL user installation add `--user-install`; keep user installations out of public job flows. A Linux local render can use `FONTCONFIG_FILE=TASK_DIR/fonts.conf`. Mac native apps need the fonts available to that application. Honor supplied-only/offline briefs and scoped templates.
+## 3. Windows / WPS Connector & Compatibility Rules
+- **Avoid symbol-font arrows/icons**: use native editable `connector`, `path`, or `pptx_icons` vectors.
+- **Anchored connector site indices** (validated within 2 EMU after group/flip/rotation transforms):
+  - `rect`, `roundRect`, `diamond`: top `0`, left `1`, bottom `2`, right `3`.
+  - `ellipse`: 8 sites — top `0`, left `2`, bottom `4`, right `6` (diagonals lie on the ellipse, not box corners).
+  - `triangle`: 6 sites — top vertex `0`, side midpoints `1` and `5`.
+  - Never guess unsupported preset/group site IDs: attach to a valid child shape or draw an explicit editable `path`.
+- **Scaling groups**: scale `off`/`ext`/`chOff`/`chExt` together so lines and endpoints never drift.
+- **Diagnostics**: every export saves `compatibility-HASH.json` (`compatibility.py --workspace WORKSPACE`) listing declared fonts, connector mismatches, negative extents, and symbol-font icons. Fix findings inside edit scope; static Mac/LibreOffice renders do not certify live Windows WPS playback (note unverified if WPS was not run).

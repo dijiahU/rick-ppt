@@ -484,9 +484,31 @@ def validate_plan(plan, outline, *, stage='planning', root=None, artifact=None,
                 file = _local_file(root, asset['file'])
                 if evidence is not None:
                     if file not in asset_hashes:
-                        asset_hashes[file] = hashlib.sha256(file.read_bytes()).hexdigest()
-                    digest = asset_hashes[file]
-                    if digest not in evidence[index]['assets']:
+                        raw_bytes = file.read_bytes()
+                        asset_hashes[file] = [hashlib.sha256(raw_bytes).hexdigest(), None, raw_bytes]
+                    entry = asset_hashes[file]
+                    digest = entry[0]
+                    matched = digest in evidence[index]['assets']
+                    if not matched and entry[2] is not None:
+                        raw_bytes = entry[2]
+                        entry[2] = None
+                        if len(raw_bytes) > 600 * 1024 and raw_bytes.startswith(b'\x89PNG\r\n\x1a\n'):
+                            try:
+                                import io as _io
+                                from PIL import Image as _Image
+                                if __package__:
+                                    from .native_canvas import _compressed_png
+                                else:
+                                    from native_canvas import _compressed_png
+                                with _Image.open(_io.BytesIO(raw_bytes)) as _im:
+                                    _jpg = _compressed_png(_im, len(raw_bytes))
+                                if _jpg is not None:
+                                    entry[1] = hashlib.sha256(_jpg).hexdigest()
+                            except Exception:
+                                pass
+                    if not matched and entry[1] is not None:
+                        matched = entry[1] in evidence[index]['assets']
+                    if not matched:
                         raise ValueError('Selected asset bytes are not used on the planned page: ' + page['id'])
                     if asset['kind'] == 'media' and digest not in evidence[index]['playable']:
                         raise ValueError('Selected playback asset is only an image/unplayable relationship')

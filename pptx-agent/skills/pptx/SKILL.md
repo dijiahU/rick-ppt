@@ -1,75 +1,41 @@
 ---
 name: pptx
-description: Research, create and edit standalone native PowerPoint with editable content, native animation, actual rendering and independent reviews.
+description: Research, create and edit standalone native PowerPoint with editable content, composable native primitives, raw OOXML authoring, native animation, actual rendering and independent reviews.
 ---
 
 # Native PowerPoint
 
-Use scripts/pptx.py with the exact Python interpreter in tool-manifest.json. Paths
-are relative to this skill. tool-quickstart.md lists the tool groups; open only the
-ones you need with tool_prepare.py --group GROUP_ID.
+Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.python` (never bare `python`/`python3`). Open only needed tool groups via `tool_prepare.py --group GROUP_ID`.
+
+## Canonical Reference Map (10 docs total)
+
+| File | Scope |
+| :--- | :--- |
+| `references/content.md` | Research, non-commercial media sourcing, Pinterest discovery, `planning_commit`, continuity |
+| `references/art-direction.md` | Fit-first direction, bright reading vs. dim stage talks, medium unity, borrowing, page plans, layout patterns |
+| `references/native-batch.md` | Composable primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal/xml`), `native_pages`, `native_edit`, click reveals |
+| `references/ooxml.md` | Direct `lxml`/OOXML editing, relationships, masters, safe mutations, faithful diagram recreation, math formulas |
+| `references/fonts.md` | Open font policy, script matching, host/OFL install, theme pairing, connector sites, Windows/WPS compatibility |
+| `references/workflow-branches.md` | Compact v4 `decision-plan.json` contract & tool-group discovery (`tool_prepare.py`) |
+| `references/design-completion.md` | Shared completion criteria, `visual_coverage`, craft scores, `readiness` |
+| `references/content-review.md` | Independent content review (blind pass + source verification + review packet layout) |
+| `references/visual-review.md` | Independent visual review, reading order, `generated_look` check, failure calibration |
 
 ## Pipeline
 
-1. **Research** ([content](references/content.md)): understand purpose, audience,
-   language and supplied material; search facts, real cases, usable images and
-   finished visual work; write source-notes.md and outline.json (stable id, title,
-   substantive summary per slide, including the relationship the page must show).
-   Planning fixes each page's point and relationship and checks whole-template fit.
-   Commit outline, decisions and notes with
-   [planning_commit](references/planning-commit.md). The v4 decision-plan.json
-   format is in [delivery decisions](references/workflow-branches.md).
-2. **Design** ([art direction](references/art-direction.md), [design conversation](references/design-dialogue.md)): first judge what style, mood, surface brightness, and restraint genuinely fit this task, setting, and audience (**fit beats flashiness**—e.g. an academic paper wants clean bright legibility and authentic figures; judge other genres on their own terms). Look at real examples of the same genre, pick the register (`restrained`, `standard`, `expressive`, `celebratory`), write `deck-style.json` before page 1, and work page by page with actual renders.
-3. **Author**: build native pages in order from assets/blank.pptx, a supplied template,
-   or an editable library template fetched with `action=template`. Follow the
-   [template paths](references/content.md). Fill base pages in place, build new pages
-   on template masters, or study a source page and compose a new one. Follow the [art direction](references/art-direction.md) for page search, borrowing and render checks before moving on, and [borrowing](references/borrowing.md) before designing any key page: the deck is a sequence, each key page is a poster. Tools:
-   [native batches](references/native-batch.md), [native canvas](references/native-canvas.md),
-   [native pages](references/native-pages.md), [image recreation](references/image-recreation.md).
-4. **Animate** ([animations](references/animations.md)): new decks use native click
-   reveals for multi-step content; covers and single-message pages can be static.
-5. **Save**: run design_references.py --workspace PARTS_DIR, then
-   `scripts/candidate_save.py --task-root TASK_DIR --workspace PARTS_DIR --output exports/VERSION.pptx`
-   (renders, runs the authored check, updates delivery.json).
-6. **Review and repair**: the host runs independent [content](references/content-review.md)
-   and [visual](references/visual-review.md) reviews against
-   [design completion](references/design-completion.md). Repair assigned findings and
-   save a fresh export each round.
+1. **Research** (`references/content.md`): verify facts, gather authentic photos/references matching the deck's real mood, write `source-notes.md`, `outline.json`, and v4 `decision-plan.json` via `planning_commit.py`.
+2. **Design** (`references/art-direction.md`): decide visual style, surface brightness, mood, and one cohesive visual medium from the task, room, and audience **before** building (`fit beats flashiness`). Write `deck-style.json` before page 1. If a cover/hero photo is swapped later, re-align `deck-style.json` and body slides to the actual chosen photo.
+3. **Author** (`references/native-batch.md`, `references/ooxml.md`): build native pages in order from `assets/blank.pptx` or a template. Render and inspect every meaningful page before moving on.
+4. **Animate** (`references/native-batch.md`): use native click reveals (`reveal` / `native_builds.py`) for multi-step content; covers and single-message slides may stay static.
+5. **Save**: run `design_references.py --workspace PARTS_DIR`, then `scripts/candidate_save.py --task-root TASK_DIR --workspace PARTS_DIR --output exports/VERSION.pptx` (fresh filename per version; updates `delivery.json`).
+6. **Review & repair**: host runs fresh independent content and visual reviews. Fix assigned findings and save a fresh export.
 
-## Boundaries
-
-- One standalone PPTX. Text, diagrams, charts, formulas and animation stay native and
-  editable. No add-ins, macros, browser scenes, runnable code, local servers or
-  external media dependencies.
-- Keep source facts, units, symbols, conditions and operation order. Separate
-  reported results, interpretation, suggestions and illustrative examples. Real
-  interfaces, historical subjects and case evidence need authentic sources; disclose
-  generated images honestly (discreetly in speaker notes or a closing colophon for
-  pure mood plates, or on-slide when an illustration could otherwise be mistaken for
-  real evidence). Acquisition rules: [research and assets](references/research-and-assets.md).
-- Fonts: choice is open. Pick families that fit the language (Japanese text in a
-  Japanese face, never SimSun), register and style, install the actual file into the
-  task so previews match, and list every family used in the completion summary. See
-  [fonts](references/fonts.md).
-- Respect supplied-only/offline instructions and the scope of an edit. Preserve
-  original files and earlier exports.
-- Use the requested language for slides and notes; keep proper names and code.
-
-## Continuity
-
-One author conversation owns research, design, pages and repairs; independent
-reviews run in separate contexts. On resume inspect retained pages, exports, sources
-and receipts before redoing work ([execution continuity](references/execution-continuity.md)).
-
-## Technical references
-
-Unpack with scripts/pptx.py and keep the workspace path. Put --workspace before
-list slides / inspect N / render N / export. Snapshot before risky changes. Preserve
-IDs, relationships and untouched source parts. [Tool preparation](references/tool-preparation.md)
-explains host refresh. As needed: [package](references/ooxml-overview.md),
-[shapes](references/slides-and-shapes.md), [text](references/text.md),
-[images](references/images.md), [charts](references/charts.md),
-[groups/connectors](references/groups.md), [masters](references/masters-and-layouts.md),
-[relationships](references/relationships.md), [safe changes](references/safe-mutation-rules.md),
-[formulas](references/technical/formula-fidelity.md),
-[advanced objects](references/technical/native-capabilities.md).
+<hard_boundaries>
+- **One standalone editable `.pptx`**: keep text, shapes, charts, tables, formulas, and animation native (no add-ins, macros, OLE, web scenes, runnable code, or external media links).
+- **Tools are shortcuts — NEVER downgrade design aesthetics**: `native_batch` is a fast composable toolkit, NOT an upper bound on design. Whenever a slide needs anything beyond helper parameters (complex multi-part diagrams, radial gradients, custom masks, composite charts, Office Math, bespoke typography), **write native DrawingML via `op: "xml"` or edit unpacked `slideN.xml` directly with `lxml`**. Never simplify or uglify a design just because a helper is simpler.
+- **No thin slanted converging arrows**: connect offset boxes with clean orthogonal right-angle bends (`style="elbow"`, the default) or bold lines (`>= 2.0 pt`) with clear arrowheads (`arrow_size`).
+- **Source truth**: keep facts, numbers, units, symbols, conditions, and quotes accurate. Never fabricate real-world evidence (studies, historical photographs of actual events, real app screenshots).
+- **Non-commercial media & clean canvases**: decks here are for **personal/non-commercial** use. Pick the best-fitting clean photograph (skip only visible stock watermarks and login/paywall walls)—do **not** reject a strong photo or spend extra turns hunting CC license badges, and do **not** clutter slides with CC-license footers or redundant `"AI 生成 / 生成示意 / 插画"` small-text labels.
+- **Fonts**: choice is open; match script to language (Japanese in a Japanese face, never SimSun), install actual files into the task, and list used families in the completion summary.
+- **Scope & continuity**: honor supplied-only/offline and scoped-edit limits; preserve original files, earlier exports, IDs, relationships, and untouched parts. Use the requested language for slides and notes.
+</hard_boundaries>

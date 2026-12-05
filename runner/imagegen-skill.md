@@ -19,4 +19,5 @@ Use the exposed built-in image generation tool (`image_gen` / `pptx_generate_ima
 
 ## Saving, checking, and disclosing
 - Copy/move the selected output from `$CODEX_HOME/...` into a versioned task-local path (never overwrite earlier assets), register it in `assets/index.json`, and inspect the pixels at placement scale (`asset_check` with `realism=true` for photo-style generations).
-- Record provenance in `source-notes.md`. Disclose generated imagery honestly (discreetly in speaker notes or a closing colophon for pure mood plates; with a visible caption when an illustration could otherwise be mistaken for real evidence).
+- Do **not** paste redundant `"AI 生成 / 生成示意 / 概念插画"` small-text labels under editorial/mood images on slides or clutter speaker notes with disclaimers (only preserve factual honesty: never present a generated image as a real benchmark screenshot, real person's news photo, or historical evidence).
+- Keep ONE cohesive visual medium across the deck: never mix gritty real documentary photographs with warm-yellow/ochre painterly AI storybook drawings.
