@@ -100,6 +100,19 @@ full-bleed picture meeting a shaped seam, one word at half-page height). The dec
 deck — order, rhythm, one visual grammar — while each page is designed rather than filled
 by a layout. See [borrowing](borrowing.md) for placed versus made.
 
+**Measure references with your eyes before writing coordinates (no rigid rules).** Text
+advice alone rarely breaks default equal-weight tables. Before coding a key, comparison,
+or data page that draws on a visual reference, inspect the reference image directly and
+note four perceptual measurements: (1) where the eye lands in 0.5 seconds and roughly how
+many times larger/heavier that focal anchor is than body copy; (2) which fraction/side of
+the canvas is deliberately quiet empty air; (3) how items group without spreadsheet row
+rules or uniform card boxes (e.g. stacked kicker+oversized verdict, architectural colour
+rail, optical spacing); and (4) how surface and accent colour are rationed for crisp
+figure-ground contrast at 4-meter bright-room projection distance (keep muted captions
+clearly readable, never washed-out pale grey). After rendering, compare your render
+mentally or side-by-side against the reference and close the sharpest visual gap rather
+than settling for a tidy spreadsheet look.
+
 **Density follows the audience and the viewing mode.** A lesson, an explainer, an
 art or history introduction, a study report or a deck read on a laptop explains on the
 page: beside the hero, two to four labelled points, a caption that teaches, a data

@@ -84,12 +84,22 @@ class Tests(unittest.TestCase):
             once.assert_not_called()
         self.assertTrue(reply['success'])
         prompt, copies = session.ask.call_args.args
-        self.assertEqual(session.ask.call_args.kwargs, {'stage': 'critique', 'timeout': 360})
+        self.assertEqual(session.ask.call_args.kwargs, {'stage': 'critique', 'timeout': 180})
         self.assertEqual([p.name for p in copies], ['00.png'])
         for text in ('Check the baseline', 'Flat grid', 'Survey map', 'River', 'Caption', 'Flood detail',
                      'MID-BUILD CHECKPOINT', 'AHEAD_TIP', 'Compare bridges', 'evidence', 'Outline title 4'):
             self.assertIn(text, prompt)
         self.assertNotIn('Outline title 5', prompt)
+
+    def test_configured_critique_timeout_and_lower_bound(self):
+        session = Mock()
+        session.ask.return_value = {'text': 'FIX_NOW: None', 'model': 'offline'}
+        self.tool.art_session = session
+        for configured, expected in [('245', 245), (5, 30), (None, 180), ('bad', 180), (True, 180), (float('inf'), 180), ('nan', 180)]:
+            self.tool.started = 0
+            self.tool.cfg['design_critique_timeout_seconds'] = configured
+            self.assertTrue(self.call(images=['r/page-1.png'])['success'])
+            self.assertEqual(session.ask.call_args.kwargs['timeout'], expected)
 
     def test_session_failure_restores_full_prompt_for_both_fallbacks(self):
         import claude_vision

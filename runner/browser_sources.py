@@ -33,6 +33,11 @@ SITE = PINTEREST  # default site
 X = 'https://x.com'
 GOOGLE = 'https://www.google.com'
 BESTPITCH = 'https://bestpitchdeck.com'
+FONTSINUSE = 'https://fontsinuse.com'
+BPANDO = 'https://bpando.org'
+SITEINSPIRE = 'https://www.siteinspire.com'
+BRANDIDENTITY = 'https://the-brandidentity.com'
+DESIGN_SITES = (BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY)
 X_RECENT_DAYS = 90
 BROWSER_TURN_SECONDS = 200
 # One request per enabled site fits a single concurrent first round.
@@ -50,6 +55,10 @@ SITE_HOSTS = {
     X: ('x.com',),
     GOOGLE: ('www.google.com', 'www.google.com.hk'),
     BESTPITCH: ('bestpitchdeck.com', 'www.bestpitchdeck.com'),
+    FONTSINUSE: ('fontsinuse.com', 'www.fontsinuse.com'),
+    BPANDO: ('bpando.org', 'www.bpando.org'),
+    SITEINSPIRE: ('www.siteinspire.com', 'siteinspire.com'),
+    BRANDIDENTITY: ('the-brandidentity.com', 'www.the-brandidentity.com'),
 }
 SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['status', 'summary', 'sources', 'limitations'],
     'properties': {
@@ -129,6 +138,17 @@ def source_url(value, site=SITE):
         elif site == GOOGLE:
             valid = url.path == '/search'
             keys = ('q','tbm','udm','tbs','start')
+        elif site in DESIGN_SITES:
+            path = unquote(url.path).lower()
+            if ('\\' in path or re.search(
+                    r'/(?:accounts?|my-account|users?|profile|settings|auth|oauth2?|log-?(?:in|out)|'
+                    r'sign-?(?:in|up|out)|register|sessions?|dashboard|wp-admin|wp-login)(?:[/.;]|$)', path)
+                    or any(re.search(r'token|signature|credential|passw(?:or)?d|secret|session|(?:api|access)[_-]?key|'
+                                     r'^(?:key|jwt|pwd|sig|code)$|^auth|^x-amz-|^x-goog-', key, re.I)
+                           for key, _ in parse_qsl(url.query, keep_blank_values=True))):
+                return None
+            valid = True
+            keys = ('q', 's', 'search', 'query', 'terms', 'page', 'p', 'id')
         else: return None
         if not valid: return None
         query = urlencode([(k,v) for k,v in parse_qsl(url.query) if k in keys])
@@ -405,9 +425,11 @@ class BrowserSources:
                 search_url = GOOGLE + '/search?' + urlencode({'q': args['query'], 'udm': '2', 'tbs': 'sur:cl'})
             elif site == GOOGLE:
                 search_url = GOOGLE + '/search?' + urlencode({'q': args['query']})
-            else:
+            elif site == PINTEREST:
                 # Observed after the operator-authorized regional redirect.
                 search_url = 'https://jp.pinterest.com/search/pins/?' + urlencode({'q':args['query'], 'rs':'typed'})
+            else:
+                search_url = site + '/'  # Use the site's visible search UI.
             origins = ', '.join('https://' + host for host in SITE_HOSTS[site])
             image_scope = (
                 'This is a Google Images search with the usage-rights filter set to Creative Commons licences (already '

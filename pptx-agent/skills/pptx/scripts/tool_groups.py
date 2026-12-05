@@ -131,4 +131,6 @@ def quickstart(manifest):
         '- Batch reference + photo review: call `pptx_study_reference` with `curate` ONCE on gathered references/photos—it writes `design-study/migrate.json` receipts, `refined_palette`, and `realism_verdict` together (skip separate `migrate` and skip `asset_check(realism=true)` for already-curated files unless regenerated).',
         '- Reference ideas: batch upfront `pptx_reference_library` `inspire`/`craft` queries for key pages instead of calling it one slide at a time.',
         '- Speaker notes: pass a slide-number JSON object `{"1": "spoken words...", "2": "..."}` to `speaker_notes.py`; spoken words only (put citations on slides).',
+        '- In-place edits & timing: use `native_edit.py` (`edit_objects` in manifest) for targeted text/font/color/position/crop edits instead of rebuilding slides; inspect animation groups with `native_timing.py` (see `ANIMATION.md`).',
+        '- Candidate save receipts: `candidate_save.py` allows warm grounds declared in `design-brief.json` OR `design-study/curation.json` (when `allow_warm_ground=true`), and checks local `source` files strictly against `design-study/migrate.json`.',
         '- Progress notes: `public-progress.py note --phase <phase>` accepts ONLY `{research, planning, building, review}` (use `review` during repairs).', ''])

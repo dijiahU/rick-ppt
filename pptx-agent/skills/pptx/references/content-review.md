@@ -55,8 +55,8 @@ more precise, an inference that could be hedged better, or extra scholarly nuanc
 suggestion. The first review is the complete pass: check every page's claims, map labels,
 picture callouts and question/answer pairs now and report all required issues together,
 because the author fixes them in one revision. On a re-review, a new required finding must
-concern a page the revision changed or an error it introduced; do not raise the precision
-bar on unchanged text. State actual coverage and unreadable/untested parts.
+concern a page the revision changed, an error it introduced, or an actual factual error proven by
+newly supplied/updated source evidence; do not raise the precision bar on unchanged text. State actual coverage and unreadable/untested parts.
 No finding quota or numerical taste score. Text/thumbnails alone are insufficient.
 Follow the host JSON schema where supplied. Recheck actual revised pages and their
 context; an author's resolution claim is not verification.

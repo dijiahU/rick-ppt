@@ -40,6 +40,21 @@ IMAGE_TYPES = ('.png', '.jpg', '.jpeg', '.webp')
 PROMPT = design_prompts.CRITIQUE_PROMPT_TEMPLATE
 
 
+def _critique_timeout(cfg, default=180):
+    import math
+    raw = cfg.get('design_critique_timeout_seconds', default) if isinstance(cfg, dict) else default
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        numeric = float(raw)
+        if not math.isfinite(numeric):
+            return default
+        value = int(numeric)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(30, value)
+
+
 def enabled(cfg):
     return cfg.get('design_critique', True) is not False and not cfg.get('_customer_funded')
 
@@ -449,7 +464,8 @@ class DesignCritique:
                     **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
                     unclosed_fixes=self._prior_fix_now_summary() if report else '')
                 try:
-                    answer = self.art_session.ask(prompt, session_images, timeout=360, stage='critique')
+                    timeout = _critique_timeout(self.cfg)
+                    answer = self.art_session.ask(prompt, session_images, timeout=timeout, stage='critique')
                 except claude_vision.ClaudeUnavailable as error:
                     record(self.trajectory, 'emit', 'design_critique.session_fallback', {'id': ident, 'reason': str(error)})
             if answer is None:
@@ -458,7 +474,7 @@ class DesignCritique:
                     director_brief=('Art director brief (design-brief.json):\n' + director + '\n\n') if director else '')
                 if claude_vision.available(self.cfg, 'critique'):
                     try:
-                        answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique')
+                        answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique', timeout=_critique_timeout(self.cfg))
                     except claude_vision.ClaudeUnavailable as error:
                         record(self.trajectory, 'emit', 'design_critique.fallback', {'id': ident, 'reason': str(error)})
             if answer is not None:

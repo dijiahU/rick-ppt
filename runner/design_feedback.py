@@ -200,13 +200,22 @@ def mark_accepted(baseline,candidate_sha256):
 
 def unchanged_pages(baseline_bytes,candidate_bytes):
     """Host-proven untouched pages; any parse doubt proves nothing."""
+    return _matching_pages(baseline_bytes, candidate_bytes, visual_only=False)
+
+
+def visual_unchanged_pages(baseline_bytes, candidate_bytes):
+    return _matching_pages(baseline_bytes, candidate_bytes, visual_only=True)
+
+
+def _matching_pages(baseline_bytes, candidate_bytes, *, visual_only):
     try:
         from canvas_snapshot import native_pages
-        from user_pages import fingerprint
+        from user_pages import visual_fingerprint, fingerprint
         from review_comparison import globals_identity
         count=len(native_pages(candidate_bytes))
         if count!=len(native_pages(baseline_bytes)) or globals_identity(baseline_bytes)!=globals_identity(candidate_bytes):return set()
-        return {page for page in range(1,count+1) if fingerprint(baseline_bytes,page)==fingerprint(candidate_bytes,page)}
+        identify = visual_fingerprint if visual_only else fingerprint
+        return {page for page in range(1,count+1) if identify(baseline_bytes,page)==identify(candidate_bytes,page)}
     except Exception:
         return set()
 

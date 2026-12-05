@@ -58,11 +58,13 @@ def research_breadth_instruction(cfg):
     if mode(cfg) == 'cdp':
         text += ('pptx_browse reads one page in the operator\'s logged-in Edge in a few seconds (text, links and a '
                  'screenshot) for sites built-in search cannot reach: ' + ', '.join(configured_sites(cfg)) + '. Pass a site '
-                 'search URL, e.g. '
-                 'https://www.pinterest.com/search/pins/?q=..., then open a promising result URL from its links if needed. '
-                 'On Pinterest search in English and Chinese (English results are usually much stronger) and add save_images '
-                 '(e.g. 4) to keep full-size results under references/pinterest/. '
-                 'Screenshots and saved pins are references, not assets. ')
+                 'search URL—for example https://www.pinterest.com/search/pins/?q=... (mood photography & posters), '
+                 'https://fontsinuse.com/search?terms=... (editorial, annual reports & typographic hierarchy), '
+                 'https://bpando.org/?s=... or https://the-brandidentity.com/?s=... (studio brand/editorial systems), or '
+                 'https://www.siteinspire.com/websites?categories=... (minimalist digital grids)—then open a promising result '
+                 'URL from its links if needed. Search in English (and Chinese on Pinterest when helpful) and pass save_images '
+                 '(e.g. 4) to keep full-size design specimens under references/pinterest/ or references/design-web/. '
+                 'Screenshots and saved images are design references, not slide assets. ')
     elif direct(cfg):
         try:
             from browser_runtime import installed_runtime
@@ -188,13 +190,19 @@ def role_contract(cfg,stage):
 
 
 CURATION_INSTRUCTION = (
-    'After gathering candidate references, templates, and photos (2–16 files), call pptx_study_reference curate ONCE '
-    'so the art director selects from contact sheets, returns refined_palette, records all migrate.json borrowing '
-    'receipts, and checks photographic realism (realism_verdict) together in one turn—avoid serial migrate calls and '
-    'skip redundant asset_check(realism=true) on files already vetted by curate unless you regenerate them. ')
+    'After gathering candidate references, templates, and photos (2–16 files covering hero atmosphere, data/chart '
+    'structure, AND comparison/editorial text grids so every slide archetype starts strong on Draft 1), call '
+    'pptx_study_reference curate ONCE so the art director selects from contact sheets, returns refined_palette, '
+    'records all migrate.json borrowing receipts, and checks photographic realism (realism_verdict) together in one '
+    'turn—avoid serial migrate calls and skip redundant asset_check(realism=true) on files already vetted by curate '
+    'unless you regenerate them. ')
 DETAIL_INSTRUCTION = (
-    'When submitting page_plan, add an optional one-sentence detail_watch and use the native_batch or native_canvas '
-    'shape gradient for a full-bleed image that needs a dark overlay. ')
+    'Before coding any key, data, or comparison page that borrows a reference, LOOK at the reference image with your '
+    'own eyes and measure 4 purely perceptual ratios (0.5-second focal anchor & its scale multiple over body copy, '
+    'fraction of deliberately quiet negative space, how items group without equal-weight spreadsheet lines or card '
+    'boxes, and how a bold surface/rail or single accent creates figure-ground contrast) rather than falling back to '
+    'a flat equal-weight table. When submitting page_plan, add an optional one-sentence detail_watch and use the '
+    'native_batch or native_canvas shape gradient for a full-bleed image that needs a dark overlay. ')
 
 
 def role_instruction(cfg,stage):

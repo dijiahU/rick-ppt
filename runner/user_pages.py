@@ -10,6 +10,15 @@ CT='http://schemas.openxmlformats.org/package/2006/content-types'
 def relpart(part):return posixpath.join(posixpath.dirname(part),'_rels',posixpath.basename(part)+'.rels')
 def fingerprint(data,page):
     """Page/resource identity independent of harmless OPC dependency relocation."""
+    return _page_fingerprint(data, page, include_notes=True)
+
+
+def visual_fingerprint(data, page):
+    """Use the same page and resource identity, excluding speaker notes."""
+    return _page_fingerprint(data, page, include_notes=False)
+
+
+def _page_fingerprint(data, page, *, include_notes):
     with archive(data) as z:
         pages=native_pages(data);slides={p['part']:i+1 for i,p in enumerate(pages)};names=set(z.namelist());cache={}
         def part_hash(part,stack):
@@ -19,6 +28,8 @@ def fingerprint(data,page):
             h=hashlib.sha256(b'rickppt-page-resource-v2\0'+body.encode());rp=relpart(part)
             if rp in names:
                 for rel in sorted(xml(z.read(rp)),key=lambda n:n.get('Id','')):
+                    if not include_notes and rel.get('Type', '').endswith('/notesSlide'):
+                        continue
                     mode=rel.get('TargetMode','Internal');target=rel.get('Target','')
                     if mode!='External':
                         target=_target(part,target);target='slide:'+str(slides[target]) if target in slides else part_hash(target,stack|{part})

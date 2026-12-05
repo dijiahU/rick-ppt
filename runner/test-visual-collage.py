@@ -15,7 +15,7 @@ from pptx import Presentation
 
 import design_study
 import workflow
-from visual_collage import build_labeled_collages
+from visual_collage import build_labeled_collages, build_side_by_side_gap
 
 
 class CollageTests(unittest.TestCase):
@@ -67,6 +67,84 @@ class CollageTests(unittest.TestCase):
                 self.assertTrue(prompt.endswith('\n\nPrevious report:\n' + json.dumps(previous, ensure_ascii=False)))
                 if source.startswith('FORMAT-ONLY'):
                     self.assertTrue(prompt.startswith(source))
+
+    def test_gap_sheet_preserves_each_aspect_ratio_and_composites_transparency(self):
+        ref, draft = self.root / 'ref.png', self.root / 'draft.png'
+        Image.new('RGBA', (60, 80), (255, 0, 0, 0)).save(ref)
+        Image.new('RGB', (160, 90), 'navy').save(draft)
+        output = self.root / 'repair' / 'gap.jpg'
+        self.assertEqual(build_side_by_side_gap(ref, draft, output, ref_label='LEFT', draft_label='RIGHT',
+                                                height=360), output)
+        with Image.open(output) as sheet:
+            self.assertEqual(sheet.format, 'JPEG')
+            self.assertEqual(sheet.size, (270 + 640, 360 + 32))
+            for x in (0, 270):
+                self.assertGreater(sheet.crop((x+5, 0, x+90, 32)).convert('L').getextrema()[1], 240)
+                self.assertEqual(sheet.getpixel((x+160, 12)), (30,30,30))
+            self.assertEqual(sheet.getpixel((135, 200)), (255,255,255))
+            self.assertGreaterEqual(min(sheet.getpixel((260, 350))), 250)
+            self.assertAlmostEqual(sheet.getpixel((280, 350))[2], 128, delta=2)
+
+    def test_repair_attaches_two_highest_priority_bound_pages_and_syncs_notes(self):
+        from design_feedback import POLISH
+        from workflow import _repair_candidate
+        ref = self.job / 'poster.png'
+        Image.new('RGB', (80, 100), 'yellow').save(ref)
+        cfg = {'plugin': str(Path(__file__).resolve().parents[1] / 'pptx-agent')}
+        run = SimpleNamespace(cfg=cfg, job=self.job, author_thread=None, phase=Mock(), complete_phase=Mock(),
+                              delivery=lambda: {'path': 'result.pptx'})
+        ids = ['a', 'b', 'c', 'd']
+        refs = [{'id': 'R1', 'evidence': ref.name, 'inspection': 'local_image', 'applications': [{'pages': ids}]}]
+        (self.job / 'decision-plan.json').write_text(json.dumps({'version': 4, 'references': refs,
+                                                                'pages': [{'id': i} for i in ids]}))
+        findings = self.job / 'review.json'
+        review = {'round': 1, 'input_revision': 0, 'artifact_sha256': 'a'*64, 'review_mode': 'substantive',
+                  'content': {'findings': []}, 'visual': {'reference_verdicts': [{'reference_id':'R1','verdict':'copied'}],
+                  'design_assessment': {'primary_findings':['V']}, 'findings': [
+                      {'id':'V','severity':'required','pages':[3], 'route':'native_repair'}]}}
+        preview = self.job / 'page-1.png'
+        Image.new('RGB', (120, 80), 'navy').save(preview)
+        render = self.root / 'frozen.png'
+        Image.new('RGB', (120, 80), 'green').save(render)
+        digest = hashlib.sha256(render.read_bytes()).hexdigest()
+        run._last_round_review = {'receipt': review, 'renders': {2:(render,'old'), 3:(render,digest), 4:(render,digest)}}
+        with patch('workflow.prepare_repair_inputs', return_value=('prepared', [preview])), \
+                patch('workflow.prepared_phase_context', return_value=''):
+            def repair():
+                findings.write_text(json.dumps(review))
+                _repair_candidate(run, '', 'Repair.', findings, 1, content_required=False)
+                return run.phase.call_args.args[1], run.phase.call_args.kwargs['images']
+            prompt, images = repair()
+            self.assertEqual(images, [preview, self.job/'repair-gap-r1/gap-page-3.jpg', self.job/'repair-gap-r1/gap-page-1.jpg'])
+            self.assertTrue(all(p.is_file() for p in images))
+            self.assertIn('SIDE-BY-SIDE VISUAL GAP SHEET(S) ATTACHED', prompt)
+            self.assertIn('SLIDE-TO-NOTES SYNC', prompt)
+            review['visual']['findings'] = []
+            for verdict in ('partial', 'copied', 'generic', 'dropped', 'transferred'):
+                review['visual']['reference_verdicts'][0]['verdict'] = verdict
+                prompt, images = repair()
+                self.assertEqual(len(images), 1 if verdict == 'transferred' else 3)
+                self.assertNotIn(self.job/'repair-gap-r1/gap-page-2.jpg', images)
+            review['visual']['findings'] = [{'id':'V','severity':'suggestion','pages':[3],'route':'native_repair'}]
+            retry_images = repair()[1]
+            self.assertEqual(len(retry_images), 2)
+            self.assertEqual(retry_images[0], preview)
+            self.assertTrue(retry_images[1].name.startswith('gap-page-3-') and retry_images[1].is_file())
+            self.assertTrue((self.job / 'repair-gap-r1/gap-page-3.jpg').is_file())
+            # Malformed null rows in decision-plan.json must never abort a required repair.
+            (self.job / 'decision-plan.json').write_text(json.dumps({'version': 4, 'references': [None, refs[0]],
+                                                                    'pages': [None, {'id': ids[0]}]}))
+            self.assertEqual(repair()[1], [preview])
+            refs[0]['evidence'] = 'missing.png'
+            (self.job / 'decision-plan.json').write_text(json.dumps({'version': 4, 'references': refs,
+                                                                    'pages': [{'id': i} for i in ids]}))
+            self.assertEqual(repair()[1], [preview])
+            review['polish_response'] = POLISH
+            prompt, images = repair()
+            self.assertIn('FINISHING POLISH', prompt)
+            self.assertEqual(images, [preview])
+            self.assertNotIn('SIDE-BY-SIDE', prompt)
+            self.assertNotIn('SLIDE-TO-NOTES SYNC', prompt)
 
     def test_review_sheets_preserve_frozen_inputs_including_on_failure(self):
         pages = range(1, 11)
@@ -147,7 +225,8 @@ class CollageTests(unittest.TestCase):
         deck = Presentation()
         page_paths = []
         for n in numbers:
-            deck.slides.add_slide(deck.slide_layouts[6])
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            slide.notes_slide.notes_text_frame.text = 'Original notes'
             page_paths.append(self.root / image(self.root, f'page-{n}.png', n)['path'])
         prompts = {}
         def answer(cfg, prompt, paths, schema, *, slot, **kwargs):
@@ -167,16 +246,20 @@ class CollageTests(unittest.TestCase):
                 patch('claude_vision.ask', side_effect=answer):
             review(1)
             self.assertNotIn('INCREMENTAL', prompts['visual'][0])
+            self.assertIn('COMPLETE ROUND-1 SWEEP: verify EVERY slide', prompts['evidence'][0])
+            self.assertNotIn('COMPLETE ROUND-1 SWEEP', prompts['blind'][0])
+            deck.slides[0].notes_slide.notes_text_frame.text = 'Notes-only correction'
             deck.slides[3].shapes.add_textbox(0, 0, 100000, 100000).text = 'Revised'
             self.cfg['parallel_reviews'] = True
             review(2)
             visual, paths = prompts['visual']
             self.assertEqual(paths, ['contact.jpg', 'visual-focus-1.jpg'])
-            for word in ('changed_pages=[4]', 'unchanged_pages=[1, 2, 3]', 'focus_pages=[2, 4]', 'visual gap'):
+            for word in ('visual_changed_pages=[4]', 'unchanged_pages=[1, 2, 3]', 'focus_pages=[2, 4]', 'visual gap'):
                 self.assertIn(word, visual)
             content = prompts['evidence'][0]
-            for word in ('INCREMENTAL CONTENT VERIFICATION (Round 2)', 'changed_pages=[4]', 'unchanged_pages=[1, 2, 3]',
-                         'evidence gap', 'recheck every prior open content finding', 'cross-page claim'):
+            for word in ('INCREMENTAL CONTENT VERIFICATION (Round 2)', 'changed_pages=[1, 4]', 'unchanged_pages=[2, 3]',
+                         'evidence gap', 'recheck every prior open content finding', 'cross-page claim',
+                         "Do NOT raise a new severity='required'", "severity='suggestion'"):
                 self.assertIn(word, content)
             self.assertNotIn('visual gap', content)
             self.assertNotIn('INCREMENTAL', prompts['blind'][0])

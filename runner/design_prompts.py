@@ -233,8 +233,8 @@ Design standards to enforce:
    - `research_needs` tells the engineer concretely what verified numbers, real examples, documentary photos, or authentic domain imagery to gather for that page (never invent unverified facts here — flag what needs verification).
 4. **World-knowledge outside reference search directions (`outside_reference_directions`)**:
    - Use your deep knowledge of photography, painting, cinema, print magazines, exhibition posters, scientific illustration, and editorial design to propose 2–4 **concrete** reference search directions outside PowerPoint templates.
-   - **Semantic shape fit**: Match each reference's geometric logic to the target page's data shape (e.g. progressive stepped motifs ONLY for monotonically rising/cumulative progressions, never for up-and-down experimental comparisons; photographic framing for covers/scenes; crisp editorial grids for ledgers/indexes).
-   - Each direction should name the **specific genre/artist/publication/film/visual tradition**, **exact English (and optional Chinese) search queries** the engineer should run to pull 4–6 candidate thumbnails, and **which target pages** it will inform during contact-sheet curation.
+   - **Archetype coverage & semantic shape fit**: Cover ALL distinct visual archetypes in this deck (hero atmosphere/photography, quantitative data/chart layout, AND comparison/editorial text grid) so data and comparison pages start strong on Draft 1 instead of needing rework. Match each reference's geometric logic to the target page's data shape (e.g. progressive stepped motifs ONLY for monotonically rising/cumulative progressions, never for up-and-down experimental comparisons).
+   - Each direction should name the **specific genre/artist/publication/film/visual tradition**, **exact English (and optional Chinese) search queries** (using enabled elite archives like Pinterest, Fonts In Use, BP&O, Siteinspire, The Brand Identity, or BestPitchDeck when relevant), and **which target pages** it will inform during contact-sheet curation.
 5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
    - Minimize Neon↔GPT round-trip overhead while still gating quality before defects propagate:
      - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after the last page).
@@ -384,7 +384,9 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         '4. **Derive `refined_palette` from the REAL selected visuals**: Pull harmonious, non-cliché 6-digit hex codes '
         '(`background`, `text`, `muted`, `primary`, `accent`) grounded in the actual lighting and materials of the '
         'chosen hero photographs/references so cover and body pages inhabit ONE authentic visual world (still NEVER '
-        'generic navy+orange on cool grey!).\n'
+        'generic navy+orange on cool grey!). Bright-room contrast floor: on light/warm-paper grounds, keep `muted` '
+        'clearly legible at 4-meter projection distance (dark enough charcoal/taupe, e.g. `#524D45` or darker—never '
+        'washed-out pale grey that fades on sunlit screens).\n'
         'Keep every text field tight and actionable (1–2 crisp sentences). Use the exact `id` and `file` strings from '
         'the candidate manifest above. Return ONLY the JSON object.'
     )
@@ -679,5 +681,9 @@ def build_visual_review_addon(
             'before writing your JSON verdict.'
         )
     if incremental_summary:
-        parts.append(incremental_summary.strip())
+        parts.append(
+            incremental_summary.strip()
+            + ' Output discipline on re-review: write full concrete detail ONLY for focus/changed/prior-open pages; '
+            'keep every unchanged passing page to one terse clause so you do not regenerate long prose for untouched slides.'
+        )
     return ' '.join(parts)

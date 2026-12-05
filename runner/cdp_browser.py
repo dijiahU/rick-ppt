@@ -7,8 +7,11 @@ reads: open a URL, return visible text, links and one screenshot.
 """
 import atexit
 import base64
+import io
+import ipaddress
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -42,6 +45,7 @@ EDGE = find_browser()
 PROFILE = Path.home() / '.rick-ppt' / 'edge-profile'
 TOOL = 'pptx_browse'
 VIEWPORT = (1366, 900)
+MAX_REFERENCE_BYTES = 15 * 1024 * 1024
 
 READ_PAGE = '''(() => {
   const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 8000);
@@ -52,7 +56,13 @@ READ_PAGE = '''(() => {
     seen.add(href); links.push({text: label.slice(0, 120), href});
     if (links.length >= 40) break;
   }
-  const images = [...document.images].filter(i => i.naturalWidth >= 150 && /^https:\/\/i\.pinimg\.com\//.test(i.currentSrc || i.src))
+  const pinterest = /(^|\\.)pinterest\\.com$/.test(location.hostname);
+  const images = [...document.images].filter(i => {
+    const src = i.currentSrc || i.src;
+    if (pinterest) return i.naturalWidth >= 150 && src.startsWith('https://i.pinimg.com/');
+    return src.startsWith('https://') && i.naturalWidth >= 400 && i.naturalHeight >= 250
+      && !/\\.svg(?:[?#]|$)/i.test(src) && !/favicon|logo|avatar|icon|gravatar|sprite|sponsor|partner/i.test(src + ' ' + i.alt);
+  })
     .map(i => ({src: i.currentSrc || i.src, alt: (i.alt || '').slice(0, 160), pin: (i.closest('a') || {}).href || null})).slice(0, 24);
   return {title: document.title, url: location.href, text, links, images};
 })()'''
@@ -70,6 +80,7 @@ class PipeBrowser:
         self.proc = None; self.next_id = 0; self.lock = threading.Lock()
         self.buffer = b''; self.pending_events = []; self._ephemeral = None
         self.to_browser = None; self.from_browser = None
+        self._fetch_guards = {}; self._allowed_targets = set()
 
     def _matches_orphan_edge(self, cmd):
         try:
@@ -246,13 +257,63 @@ class PipeBrowser:
         message, self.buffer = self.buffer.split(b'\0', 1)
         return json.loads(message)
 
+    def _send_unlocked(self, method, params=None, *, session=None):
+        self.next_id += 1; ident = self.next_id
+        message = {'id': ident, 'method': method, 'params': params or {}}
+        if session:
+            message['sessionId'] = session
+        os.write(self.to_browser, json.dumps(message).encode() + b'\0')
+        return ident
+
+    def _handle_fetch_pause(self, event):
+        method = event.get('method')
+        if method == 'Target.targetCreated' and self._fetch_guards:
+            info = (event.get('params') or {}).get('targetInfo') or {}
+            tid = info.get('targetId')
+            if info.get('type') == 'page' and tid and tid not in self._allowed_targets:
+                self._send_unlocked('Target.closeTarget', {'targetId': tid})
+                return True
+            return False
+        if method != 'Fetch.requestPaused':
+            return False
+        session = event.get('sessionId')
+        sites = self._fetch_guards.get(session)
+        if sites is None:
+            return False
+        params = event.get('params') or {}
+        req_id = params.get('requestId')
+        req_url = (params.get('request') or {}).get('url', '')
+        rtype = params.get('resourceType', '')
+        if req_id:
+            if _request_permitted(req_url, rtype, sites):
+                self._send_unlocked('Fetch.continueRequest', {'requestId': req_id}, session=session)
+            else:
+                self._send_unlocked('Fetch.failRequest', {'requestId': req_id, 'errorReason': 'BlockedByClient'}, session=session)
+        return True
+
+    def pump_events(self, session, duration):
+        """Drain incoming CDP events (including Fetch.requestPaused) while waiting."""
+        deadline = time.monotonic() + duration
+        with self.lock:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                try:
+                    event = self._read_message(min(deadline, time.monotonic() + min(0.25, remaining)))
+                except CdpError as error:
+                    if 'timed out' in str(error):
+                        continue
+                    raise
+                if self._handle_fetch_pause(event):
+                    continue
+                if 'method' in event:
+                    self.pending_events.append(event)
+                    del self.pending_events[:-200]
+
     def call(self, method, params=None, *, session=None, timeout=30):
         with self.lock:
-            self.next_id += 1; ident = self.next_id
-            message = {'id': ident, 'method': method, 'params': params or {}}
-            if session:
-                message['sessionId'] = session
-            os.write(self.to_browser, json.dumps(message).encode() + b'\0')
+            ident = self._send_unlocked(method, params, session=session)
             deadline = time.monotonic() + timeout
             while True:
                 reply = self._read_message(deadline)
@@ -260,8 +321,11 @@ class PipeBrowser:
                     if 'error' in reply:
                         raise CdpError(f"{method}: {reply['error'].get('message')}")
                     return reply.get('result', {})
-                self.pending_events.append(reply)
-                del self.pending_events[:-200]
+                if self._handle_fetch_pause(reply):
+                    continue
+                if 'method' in reply:
+                    self.pending_events.append(reply)
+                    del self.pending_events[:-200]
 
     def wait_event(self, method, session, timeout):
         deadline = time.monotonic() + timeout
@@ -276,18 +340,32 @@ class PipeBrowser:
                     if 'timed out' in str(error):
                         continue
                     raise
+                if self._handle_fetch_pause(event):
+                    continue
                 if event.get('method') == method and event.get('sessionId') == session:
                     return True
-                self.pending_events.append(event)
+                if 'method' in event:
+                    self.pending_events.append(event)
         return False
 
-    def read(self, url, *, settle=1.0, max_settle=6.0, load_timeout=8):
+    def read(self, url, *, settle=1.0, max_settle=6.0, load_timeout=8, allowed_sites=None):
         """Open url in a fresh tab, return (page data, JPEG screenshot bytes), close the tab."""
+        if allowed_sites is not None:
+            from progress import public_url
+            if not public_url(url) or not allowed(url, allowed_sites):
+                raise CdpError('URL is outside authorized public sites')
         self.start()
         target = self.call('Target.createTarget', {'url': 'about:blank'})['targetId']
         session = self.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
         try:
+            self._allowed_targets.add(target)
             self.call('Page.enable', session=session)
+            if allowed_sites is not None:
+                self._fetch_guards[session] = list(allowed_sites)
+                self.call('Target.setDiscoverTargets', {'discover': True})
+                self.call('Page.addScriptToEvaluateOnNewDocument',
+                          {'source': 'window.open = () => null;'}, session=session)
+                self.call('Fetch.enable', {'patterns': [{'urlPattern': '*'}]}, session=session)
             self.call('Emulation.setDeviceMetricsOverride', {'width': VIEWPORT[0], 'height': VIEWPORT[1],
                       'deviceScaleFactor': 1, 'mobile': False}, session=session)
             self.call('Page.navigate', {'url': url}, session=session)
@@ -297,19 +375,28 @@ class PipeBrowser:
             probe = ('(() => [document.body ? document.body.innerText.length : 0, '
                      '[...document.images].filter(i => i.complete && i.naturalWidth > 80).length])()')
             last, stable, deadline = None, 0, time.monotonic() + max_settle
-            time.sleep(settle)
+            if allowed_sites is not None:
+                self.pump_events(session, settle)
+            else:
+                time.sleep(settle)
             while time.monotonic() < deadline:
                 now = (self.call('Runtime.evaluate', {'expression': probe, 'returnByValue': True},
                                  session=session).get('result') or {}).get('value')
                 stable = stable + 1 if now == last and now and now[0] > 200 else 0
                 if stable >= 2:
                     break
-                last = now; time.sleep(0.5)
+                last = now
+                if allowed_sites is not None:
+                    self.pump_events(session, 0.5)
+                else:
+                    time.sleep(0.5)
             data = self.call('Runtime.evaluate', {'expression': READ_PAGE, 'returnByValue': True}, session=session)
             value = (data.get('result') or {}).get('value') or {}
             shot = self.call('Page.captureScreenshot', {'format': 'jpeg', 'quality': 70}, session=session)
             return value, base64.b64decode(shot['data'])
         finally:
+            self._fetch_guards.pop(session, None)
+            self._allowed_targets.discard(target)
             try:
                 self.call('Target.closeTarget', {'targetId': target}, timeout=5)
             except CdpError:
@@ -317,10 +404,106 @@ class PipeBrowser:
 
 
 def allowed(url, sites):
-    host = (urlsplit(url).hostname or '').lower()
-    return urlsplit(url).scheme == 'https' and any(
-        host == (urlsplit(s).hostname or '') or host.endswith('.' + (urlsplit(s).hostname or '').removeprefix('www.'))
-        for s in sites)
+    from browser_sources import DESIGN_SITES, SITE_HOSTS, source_url
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None:
+            return False
+        host = parsed.hostname or ''
+        for site in sites:
+            if site in DESIGN_SITES:
+                if source_url(url, site) is not None:
+                    return True
+            elif site in SITE_HOSTS:
+                # Preserve the existing regional-host behavior on the original channels.
+                domain = urlsplit(site).hostname.removeprefix('www.')
+                if host in SITE_HOSTS[site] or host.endswith('.' + domain):
+                    return True
+        return False
+    except ValueError:
+        return False
+
+
+_DNS_PUBLIC_CACHE = {}
+
+
+def _host_resolves_public(host):
+    """Reject hostnames resolving to loopback/private/link-local/reserved IPs."""
+    if not host:
+        return False
+    now = time.monotonic()
+    cached = _DNS_PUBLIC_CACHE.get(host)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    try:
+        ip = ipaddress.ip_address(host.strip('[]'))
+        ok = ip.is_global
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            ips = [ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos]
+            ok = bool(ips) and all(ip.is_global for ip in ips)
+        except OSError:
+            ok = False
+    _DNS_PUBLIC_CACHE[host] = (ok, now + 60.0)
+    return ok
+
+
+def _request_permitted(url, resource_type, sites):
+    """Pre-request navigation/subresource boundary enforced via CDP Fetch.requestPaused."""
+    if not isinstance(url, str) or not url:
+        return False
+    if url == 'about:blank':
+        return True
+    if resource_type != 'Document' and url.startswith(('data:', 'blob:')):
+        return True
+    from progress import public_url
+    if not public_url(url):
+        return False
+    parsed = urlsplit(url)
+    if resource_type == 'Document':
+        if not allowed(url, sites):
+            return False
+    elif parsed.scheme not in ('https', 'http'):
+        return False
+    return _host_resolves_public((parsed.hostname or '').lower())
+
+
+def _download_reference(url):
+    """Pin each HTTPS hop and bound the transfer before decoding any image."""
+    from web_media import local_proxy, proxy_args, resolve_url
+    proxy = local_proxy()
+    deadline = time.monotonic() + 15
+    with tempfile.NamedTemporaryFile(prefix='pptx-design-image-') as payload:
+        for _ in range(4):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Design image download timed out')
+            url, pin = resolve_url(url, proxy, timeout=min(8, remaining))
+            # Pin the CONNECT endpoint as well when using the trusted loopback proxy.
+            pin_args = ['--connect-to', pin + ':443'] if proxy else ['--resolve', pin]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Design image download timed out')
+            result = subprocess.run(['/usr/bin/curl', '-q', '--silent', '--globoff', *proxy_args(proxy), *pin_args,
+                                     '--proto', '=https', '--max-time', str(remaining), '--user-agent', 'Mozilla/5.0',
+                                     '--max-filesize', str(MAX_REFERENCE_BYTES), '--output', payload.name,
+                                     '--write-out', '%{http_code}\n%{redirect_url}', '--url', url],
+                                    capture_output=True, timeout=remaining + 1, env={'PATH':'/usr/bin:/bin'})
+            if result.returncode:
+                raise OSError('Design image download failed')
+            status, _, redirect = result.stdout.decode().partition('\n')
+            if status in ('301', '302', '303', '307', '308') and redirect:
+                url = redirect
+                continue
+            if status != '200':
+                raise ValueError('Design image is unavailable')
+            payload.seek(0)
+            data = payload.read(MAX_REFERENCE_BYTES + 1)
+            if len(data) > MAX_REFERENCE_BYTES:
+                raise ValueError('Design image exceeds size limit')
+            return data
+    raise ValueError('Too many design image redirects')
 
 
 # Concurrent jobs run as threads of one worker and the dedicated profile admits one Edge.
@@ -330,6 +513,7 @@ _SHARED = {}
 _SHARED_REFS = {}
 _SHARED_LOCK = threading.Lock()
 _READ_LOCK = threading.Lock()
+_IMAGE_SAVE_LOCK = threading.Lock()
 
 
 def _close_all_shared():
@@ -391,12 +575,14 @@ class BrowseTool:
             'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['url'], 'properties': {
                 'url': {'type': 'string', 'description': 'Full https URL on an allowed site.'},
                 'save_images': {'type': 'integer', 'minimum': 0, 'maximum': 8,
-                                'description': 'Pinterest pages: also save this many result images at full size under '
-                                               'references/pinterest/ to inspect closely and register as references.'}}}}]
+                                'description': 'Save up to this many reference images under references/pinterest/ for '
+                                               'Pinterest or references/design-web/ for other authorized design sites.'}}}}]
 
     def handle(self, params):
+        from progress import public_url
+        from font_assets import publish
         url = (params.get('arguments') or {}).get('url')
-        if not isinstance(url, str) or not allowed(url, self.sites):
+        if not isinstance(url, str) or not public_url(url) or not allowed(url, self.sites):
             return {'success': False, 'contentItems': [{'type': 'inputText', 'text':
                     'Use a full https URL on: ' + ', '.join(self.sites)}]}
         started = time.monotonic()
@@ -405,16 +591,30 @@ class BrowseTool:
                 # headless=false shows a normal Edge window, for sites that refuse headless browsers.
                 self.browser = shared_browser(self.headless)
             with _READ_LOCK:  # one page at a time on the shared browser
-                page, shot = self.browser.read(url)
+                import inspect
+                if 'allowed_sites' in inspect.signature(self.browser.read).parameters:
+                    page, shot = self.browser.read(url, allowed_sites=self.sites)
+                else:
+                    page, shot = self.browser.read(url)
         except (CdpError, OSError) as error:
             return {'success': False, 'contentItems': [{'type': 'inputText', 'text': f'Browser read failed: {error}'}]}
+        final_url = page.get('url') or url
+        if not public_url(final_url) or not allowed(final_url, self.sites):
+            return {'success': False, 'contentItems': [{'type': 'inputText', 'text': 'Page left the authorized sites.'}]}
         wanted = (params.get('arguments') or {}).get('save_images') or 0
-        page['saved_images'] = self._save_pins(page.pop('images', []), wanted) if wanted else []
-        folder = self.job / 'references' / 'browse'
-        folder.mkdir(parents=True, exist_ok=True)
-        saved = folder / f'{len(list(folder.glob("*.jpg"))) + 1}.jpg'
-        saved.write_bytes(shot)
-        page['screenshot_file'] = str(saved.relative_to(self.job))
+        if wanted:
+            from browser_sources import PINTEREST
+            pinterest = allowed(final_url, [PINTEREST])
+            page['saved_images'] = self._save_pins(page.pop('images', []), wanted, pinterest=pinterest)
+        else:
+            page['saved_images'] = []
+        folder = Path('references') / 'browse'
+        with _IMAGE_SAVE_LOCK:
+            browse_dir = self.job / folder
+            indexes = (int(p.stem) for p in browse_dir.glob('*.jpg') if p.stem.isdecimal()) if browse_dir.is_dir() else ()
+            target = folder / f'{max(indexes, default=0) + 1}.jpg'
+            publish(self.job, target.as_posix(), shot)
+        page['screenshot_file'] = target.as_posix()
         from trajectory import record
         record(self.trajectory, 'emit', 'browse.read', {'url': url, 'seconds': round(time.monotonic() - started, 1),
                                                         'chars': len(page.get('text') or ''), 'file': page['screenshot_file']})
@@ -422,35 +622,44 @@ class BrowseTool:
             {'type': 'inputText', 'text': json.dumps(page, ensure_ascii=False)},
             {'type': 'inputImage', 'imageUrl': 'data:image/jpeg;base64,' + base64.b64encode(shot).decode()}]}
 
-    def _save_pins(self, images, count):
-        """Download full-size Pinterest images (public CDN) as references; rights stay with the creators."""
-        import re
-        import urllib.request
-        folder = self.job / 'references' / 'pinterest'
-        folder.mkdir(parents=True, exist_ok=True)
+    def _save_pins(self, images, count, *, pinterest=None):
+        """Save verified public images. The media transport pins DNS on every redirect."""
+        from PIL import Image
+        from progress import public_url
+        from font_assets import publish
+        suffixes = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
         saved = []
         for item in images:
-            if len(saved) >= count:
+            if len(saved) >= min(count, 8):
                 break
-            src = re.sub(r'^https://i\.pinimg\.com/[^/]+/', 'https://i.pinimg.com/originals/', item['src'])
-            for url in (src, item['src']):
+            src = item.get('src')
+            if not public_url(src) or not src.startswith('https://'):
+                continue
+            pin_cdn = src.startswith('https://i.pinimg.com/')
+            is_pin = pin_cdn if pinterest is None else pinterest
+            if is_pin and not pin_cdn:
+                continue
+            original = re.sub(r'^https://i\.pinimg\.com/[^/]+/', 'https://i.pinimg.com/originals/', src) if is_pin else src
+            for url in dict.fromkeys((original, src)):
                 try:
-                    request = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-                    with urllib.request.urlopen(request, timeout=15) as response:
-                        data = response.read(15 * 1024 * 1024)
-                    if data[:3] == b'\xff\xd8\xff' or data[:8] == b'\x89PNG\r\n\x1a\n' or data[8:12] == b'WEBP':
-                        from PIL import Image
-                        import io
-                        with Image.open(io.BytesIO(data)) as im:
-                            if max(im.size) < 500:
-                                continue  # a thumbnail is too small to study; try the next candidate
-                        suffix = '.png' if data[:4] == b'\x89PNG' else '.jpg'
-                        target = folder / (str(len(list(folder.iterdir())) + 1) + suffix)
-                        target.write_bytes(data)
-                        saved.append({'file': str(target.relative_to(self.job)), 'alt': item['alt'], 'source': url,
-                                      'pin': item.get('pin')})
-                        break
-                except OSError:
+                    data = _download_reference(url)
+                    with Image.open(io.BytesIO(data)) as im:
+                        suffix = suffixes.get(im.format)
+                        w, h = im.size
+                        if not suffix or max(w, h) < 500 or w > 8192 or h > 8192 or w * h > 33554432:
+                            continue
+                        im.verify()
+                    with Image.open(io.BytesIO(data)) as im:
+                        im.load()
+                    folder = Path('references') / ('pinterest' if is_pin else 'design-web')
+                    with _IMAGE_SAVE_LOCK:
+                        indexes = (int(p.stem) for p in (self.job / folder).glob('*') if p.stem.isdecimal())
+                        target = folder / f'{max(indexes, default=0) + 1}{suffix}'
+                        publish(self.job, target.as_posix(), data)
+                    saved.append({'file': target.as_posix(), 'alt': item.get('alt', ''), 'source': url,
+                                  'pin': item.get('pin')})
+                    break
+                except (OSError, ValueError, SyntaxError, subprocess.TimeoutExpired, Image.DecompressionBombError):
                     continue
         return saved
 

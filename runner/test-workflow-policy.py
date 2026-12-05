@@ -20,6 +20,80 @@ def deck(files):
 def report():return {'summary':'Independent check','pages_reviewed':[1],'findings':[],'limitations':['No real PowerPoint player']}
 
 class PolicyTests(unittest.TestCase):
+    def test_visual_fingerprint_ignores_only_notes_dependencies(self):
+        from pptx import Presentation
+        from design_feedback import unchanged_pages, visual_unchanged_pages
+        from user_pages import fingerprint, visual_fingerprint
+        pres = Presentation()
+        slide = pres.slides.add_slide(pres.slide_layouts[6])
+        slide.shapes.add_textbox(0, 0, 100000, 100000).text = 'Visible claim'
+        slide.notes_slide.notes_text_frame.text = 'Spoken claim'
+        stream = io.BytesIO()
+        pres.save(stream)
+        baseline = stream.getvalue()
+        with zipfile.ZipFile(io.BytesIO(baseline)) as z:
+            parts = {name: z.read(name) for name in z.namelist()}
+        for name, old, same in [('ppt/notesSlides/notesSlide1.xml', b'Spoken', True),
+                                ('ppt/slides/slide1.xml', b'Visible', False)]:
+            with self.subTest(part=name):
+                self.assertIn(old, parts[name])
+                changed = deck({**parts, name: parts[name].replace(old, b'Updated')})
+                self.assertNotEqual(fingerprint(baseline, 1), fingerprint(changed, 1))
+                self.assertEqual(visual_fingerprint(baseline, 1) == visual_fingerprint(changed, 1), same)
+                self.assertEqual(unchanged_pages(baseline, changed), set())
+                self.assertEqual(visual_unchanged_pages(baseline, changed), {1} if same else set())
+        self.assertEqual(visual_unchanged_pages(baseline, b'corrupt'), set())
+
+    def test_training_grade_uses_final_craft_scores_and_same_revision_first_round(self):
+        from workflow import _training_grade_summary
+        self.assertIsNone(_training_grade_summary(None, []))
+        self.assertEqual(_training_grade_summary({}, [])['grade'], 'needs_work')
+        stages = [{'name':'visual-1', 'first_round_required':3, 'input_revision':1}]
+        assessment = {'readiness':'ready', 'visual_craft':{'composition':{'score':8},
+                      'sequence':{'score':9}, 'typography':{'score':None}}}
+        visual = {'design_assessment':assessment, 'findings':[],
+                  'reference_verdicts':[{'verdict':'transferred'}, {'verdict':'partial'}]}
+        review = {'round':1, 'input_revision':1, 'content':{'findings':[]}, 'visual':visual}
+        self.assertEqual(_training_grade_summary(review, stages),
+                         {'grade':'gold','round':1,'content_required':0,'visual_required':0,'visual_readiness':'ready',
+                          'visual_scores':{'composition':8,'sequence':9},'reference_transferred':1,'reference_total':2})
+        assessment['visual_craft']['composition']['score'] = 7
+        self.assertEqual(_training_grade_summary(review, stages)['grade'], 'needs_work')
+        review['round'] = 2
+        self.assertEqual(_training_grade_summary(review, [])['grade'], 'repair_pair')
+        assessment['readiness'] = 'needs_revision'
+        review['content']['findings'] = [{'severity':'required'}]
+        review['visual']['findings'] = [{'severity':'required'}]
+        summary = _training_grade_summary(review, stages)
+        self.assertEqual((summary['grade'], summary['content_required'], summary['visual_required']), ('repair_pair', 1, 1))
+        review['input_revision'] = 2
+        self.assertEqual(_training_grade_summary(review, stages)['grade'], 'needs_work')
+        # Malformed visual_craft (e.g. list), empty scores, or pending presentation_findings must never crash or award gold.
+        malformed = {'round':1, 'content':{'findings':[]}, 'visual':{'findings':[],
+                     'design_assessment':{'readiness':'ready', 'visual_craft':['bad']}}}
+        self.assertEqual(_training_grade_summary(malformed, stages)['grade'], 'needs_work')
+        with_pres = {'round':1, 'content':{'findings':[], 'presentation_findings':['C1']}, 'visual':{'findings':[],
+                     'design_assessment':{'readiness':'ready', 'visual_craft':{'composition':{'score':9}}}}}
+        self.assertEqual(_training_grade_summary(with_pres, stages)['grade'], 'needs_work')
+
+    def test_training_grade_is_persisted_at_returned_audit_path(self):
+        from workflow import run_workflow
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = Mock(records=root, stages=[], threads=[], deadline=time.monotonic()+30)
+            run.trace.path = root / 'trace.jsonl'
+            run.prefetch.status.return_value = []
+            receipt = {'round':2, 'content':{'findings':[]}, 'visual':{'findings':[],
+                       'design_assessment':{'readiness':'ready','visual_craft':{'composition':{'score':9}}}}}
+            with patch('workflow.Execution', return_value=run), patch('workflow._run_workflow', return_value=({}, receipt)):
+                result = run_workflow(None, {}, {'id':'offline'}, root, {}, None, None)
+            audit = Path(result['workflow_audit'])
+            self.assertEqual(audit.parent, root)
+            self.assertTrue(audit.name.startswith('offline-workflow-'))
+            value = json.loads(audit.read_text())
+            self.assertEqual(value['training_grade']['grade'], 'gold')
+            self.assertEqual(value['final_review'], receipt)
+
     def test_author_tool_checkpoint_gate_and_study_feedback(self):
         from design_critique import DesignCritique, TOOL as CRITIQUE
         from design_inputs import TOOL as PAGE

@@ -1,12 +1,16 @@
 """Offline checks of the dedicated-browser tool boundary (no browser launched)."""
 import json
+import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from PIL import Image
 
 import cdp_browser as cb
-from browser_sources import SITE, X
+from browser_sources import (SITE, X, BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
+                             SITE_HOSTS, configured_sites, source_url)
 
 
 class Tests(unittest.TestCase):
@@ -26,6 +30,76 @@ class Tests(unittest.TestCase):
         with patch.object(cb, 'PipeBrowser') as browser:
             reply = self.tool.handle({'arguments': {'url': 'https://evil.example/'}})
         self.assertFalse(reply['success']); browser.assert_not_called()
+
+    def test_design_site_opt_in_public_sources_and_aliases(self):
+        sites = [FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY, BESTPITCH]
+        self.assertEqual(configured_sites({'browser_research': {'sites': sites}}), sites)
+        for site in sites:
+            for host in SITE_HOSTS[site]:
+                origin = 'https://' + host
+                for suffix in ('/work/typography', '/search?q=book', '/?s=book'):
+                    url = origin + suffix
+                    self.assertEqual(source_url(url, site), url)
+                    self.assertTrue(cb.allowed(url, [site]))
+                    self.assertFalse(cb.allowed(url, [SITE]))
+                for url in ('http://' + host, 'https://me:pwd@' + host, origin + '/%6cogin',
+                            origin + '/my-account/', origin + '/wp-login.php', origin + '/?access_token=secret',
+                            origin + '/?X-Amz-Signature=', origin + '.example.org/'):
+                    self.assertIsNone(source_url(url, site), url)
+                    self.assertFalse(cb.allowed(url, [site]), url)
+
+    def test_save_images_on_authorized_design_page(self):
+        url = FONTSINUSE + '/uses/poster'
+        src = 'https://cdn.example.org/poster.webp'
+        data = io.BytesIO()
+        Image.new('RGB', (600, 350), 'blue').save(data, 'WEBP')
+        tool = cb.BrowseTool({'browser_research': {'sites': [FONTSINUSE]}}, self.tool.job)
+        tool.browser = Mock()
+        tool.browser.read.return_value = ({'url': url, 'images': [{'src': src, 'alt': 'Poster', 'pin': url}]}, b'JPEG')
+        with patch.object(cb, '_download_reference', return_value=data.getvalue()) as download:
+            reply = tool.handle({'arguments': {'url': url, 'save_images': 1}})
+        download.assert_called_once_with(src)
+        self.assertTrue(reply['success'])
+        saved, = json.loads(reply['contentItems'][0]['text'])['saved_images']
+        self.assertEqual(Path(saved['file']).parent.as_posix(), 'references/design-web')
+        self.assertEqual(Path(saved['file']).suffix, '.webp')
+        self.assertEqual(saved, {'file': saved['file'], 'alt': 'Poster', 'source': src, 'pin': url})
+        self.assertEqual((tool.job / saved['file']).read_bytes(), data.getvalue())
+
+    def test_saving_rejects_private_redirects_small_large_and_invalid_files(self):
+        # Exercise the real redirect loop with only its outbound transport replaced.
+        def redirect(cmd, **kwargs):
+            self.assertIn('93.184.216.34:443:93.184.216.34', cmd)
+            self.assertEqual(cmd[cmd.index('--max-filesize') + 1], str(15 * 1024 * 1024))
+            return Mock(returncode=0, stdout=b'302\nhttps://127.0.0.1/internal')
+        src = 'https://93.184.216.34/work.jpg'
+        with patch('web_media.local_proxy', return_value=None), patch.object(cb.subprocess, 'run', side_effect=redirect) as curl:
+            self.assertEqual(self.tool._save_pins([{'src': src}], 1), [])
+            curl.assert_called_once()
+        tiny = io.BytesIO()
+        Image.new('RGB', (399, 249)).save(tiny, 'PNG')
+        for body in (tiny.getvalue(), b'\xff\xd8\xffbad'):
+            with patch.object(cb, '_download_reference', return_value=body):
+                self.assertEqual(self.tool._save_pins([{'src': src}], 1), [])
+        def oversized(cmd, **kwargs):
+            with Path(cmd[cmd.index('--output') + 1]).open('wb') as payload:
+                payload.truncate(15 * 1024 * 1024 + 1)
+            return Mock(returncode=0, stdout=b'200\n')
+        with patch('web_media.local_proxy', return_value=None), patch.object(cb.subprocess, 'run', side_effect=oversized):
+            with self.assertRaisesRegex(ValueError, 'size limit'):
+                cb._download_reference(src)
+        self.assertFalse((self.tool.job / 'references/design-web').exists())
+
+    def test_pinterest_tries_original_then_verified_fallback(self):
+        src = 'https://i.pinimg.com/736x/abc.png'
+        original = 'https://i.pinimg.com/originals/abc.png'
+        data = io.BytesIO()
+        Image.new('RGB', (500, 300)).save(data, 'PNG')
+        with patch.object(cb, '_download_reference', side_effect=[ValueError('missing'), data.getvalue()]) as fetch:
+            saved, = self.tool._save_pins([{'src': src, 'alt': '', 'pin': None}], 1)
+        self.assertEqual([c.args[0] for c in fetch.call_args_list], [original, src])
+        self.assertEqual(saved['source'], src)
+        self.assertEqual(saved['file'], 'references/pinterest/1.png')
 
     def test_read_returns_text_and_screenshot(self):
         class Fake:
@@ -121,6 +195,42 @@ class Tests(unittest.TestCase):
                 self.assertEqual(cb.os.read(r2, 2), b'ok')
             finally:
                 cb.os.close(r2); cb.os.close(w2)
+
+
+    def test_pre_request_guard_and_symlink_screenshot_rejection(self):
+        from browser_sources import FONTSINUSE
+        sites = [FONTSINUSE]
+        cb._DNS_PUBLIC_CACHE.clear()
+        fake_public = [(cb.socket.AF_INET, cb.socket.SOCK_STREAM, 6, '', ('93.184.216.34', 0))]
+        fake_private = [(cb.socket.AF_INET, cb.socket.SOCK_STREAM, 6, '', ('127.0.0.1', 0))]
+        with patch.object(cb.socket, 'getaddrinfo', return_value=fake_public):
+            self.assertTrue(cb._request_permitted('https://fontsinuse.com/search?terms=editorial', 'Document', sites))
+            self.assertFalse(cb._request_permitted('https://evil.example/', 'Document', sites))
+            self.assertFalse(cb._request_permitted('http://127.0.0.1:8080/admin', 'Document', sites))
+            self.assertFalse(cb._request_permitted('http://169.254.169.254/latest/meta-data/', 'Image', sites))
+            self.assertFalse(cb._request_permitted('file:///etc/passwd', 'Image', sites))
+            self.assertTrue(cb._request_permitted('https://assets.fontsinuse.com/pic.jpg', 'Image', sites))
+            self.assertTrue(cb._request_permitted('data:image/png;base64,abc', 'Image', sites))
+        cb._DNS_PUBLIC_CACHE.clear()
+        with patch.object(cb.socket, 'getaddrinfo', return_value=fake_private):
+            self.assertFalse(cb._request_permitted('https://fontsinuse.com/rebind', 'Document', sites))
+            self.assertFalse(cb._request_permitted('https://rebind.example/img.jpg', 'Image', sites))
+        cb._DNS_PUBLIC_CACHE.clear()
+        with tempfile.TemporaryDirectory() as outside:
+            (Path(self.tool.job) / 'references').mkdir(parents=True, exist_ok=True)
+            (Path(self.tool.job) / 'references' / 'browse').symlink_to(outside)
+            class Fake:
+                def __init__(self, headless=True): self.headless = headless
+                def read(self, url): return {'title': 'T', 'url': url, 'text': 'hi', 'links': []}, b'\xff\xd8jpeg'
+                def close(self): pass
+            cb._close_all_shared()
+            try:
+                with patch.object(cb, 'PipeBrowser', Fake):
+                    with self.assertRaises(ValueError):
+                        self.tool.handle({'arguments': {'url': 'https://x.com/search?q=test'}})
+            finally:
+                cb._close_all_shared()
+            self.assertEqual(list(Path(outside).iterdir()), [])
 
 
 if __name__ == '__main__': unittest.main()
