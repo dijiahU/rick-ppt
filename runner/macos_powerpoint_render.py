@@ -1,5 +1,6 @@
 """Export a frozen presentation with the local, sandboxed PowerPoint application."""
 from contextlib import contextmanager
+import fcntl
 from functools import lru_cache
 import io
 import os
@@ -425,36 +426,52 @@ def _export(source, output, deadline, tick) -> str:
     try:
         if _in_cooldown():
             return 'cooldown'
-        command = ['osascript', '-e', _EXPORT_SCRIPT, str(source), str(output)]
+        lock_path = source.parent.parent / '.export.lock'
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as process:
+            # Serialize PowerPoint Apple events across concurrent worker processes too.
+            while True:
                 try:
-                    while True:
-                        if tick:
-                            tick()
-                        try:
-                            if process.wait(timeout=min(.25, _remaining(deadline))) == 0:
-                                return 'ok'
-                            # Record cooldown BEFORE releasing _LOCK so queued waiters cannot race.
-                            _set_cooldown()
-                            return 'failed'
-                        except subprocess.TimeoutExpired:
-                            continue
-                finally:
-                    status = process.poll()
-                    if status is None:
-                        process.kill()  # Popen's context manager reaps the child.
-                    if status != 0:
-                        try:
-                            subprocess.run(['osascript', '-e', _CLOSE_SCRIPT, str(source)],
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, timeout=.75)
-                        except (OSError, subprocess.SubprocessError):
-                            pass
-        except (TimeoutError, subprocess.SubprocessError, OSError):
-            _set_cooldown()
-            raise
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if tick:
+                        tick()
+                    time.sleep(min(.15, _remaining(deadline)))
+            if _in_cooldown():
+                return 'cooldown'
+            command = ['osascript', '-e', _EXPORT_SCRIPT, str(source), str(output)]
+            try:
+                with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL) as process:
+                    try:
+                        while True:
+                            if tick:
+                                tick()
+                            try:
+                                if process.wait(timeout=min(.25, _remaining(deadline))) == 0:
+                                    return 'ok'
+                                # Record cooldown BEFORE releasing _LOCK so queued waiters cannot race.
+                                _set_cooldown()
+                                return 'failed'
+                            except subprocess.TimeoutExpired:
+                                continue
+                    finally:
+                        status = process.poll()
+                        if status is None:
+                            process.kill()  # Popen's context manager reaps the child.
+                        if status != 0:
+                            try:
+                                subprocess.run(['osascript', '-e', _CLOSE_SCRIPT, str(source)],
+                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL, timeout=.75)
+                            except (OSError, subprocess.SubprocessError):
+                                pass
+            except (TimeoutError, subprocess.SubprocessError, OSError):
+                _set_cooldown()
+                raise
+        finally:
+            os.close(lock_fd)
     finally:
         _LOCK.release()
 
