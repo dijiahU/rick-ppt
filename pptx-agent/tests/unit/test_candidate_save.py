@@ -578,8 +578,12 @@ def test_emma_p16_layout_clues_reach_candidate_inventory_and_index(tmp_path):
     candidate = tool.save_candidate(tmp_path,ws.root,'exports/emma.pptx')
     assert candidate['ok'] and Path(candidate['candidate']['path']).is_file()
     clues = candidate['layout_clues']
-    assert {c['slide'] for c in clues} == {16}
-    report = [{k:v for k,v in item.items() if k!='slide'} for item in clues]
+    original_kinds = ('lopsided_band', 'diagonal_thin_connector')
+    original = [c for c in clues if c['kind'] in original_kinds]
+    assert {c['slide'] for c in original} == {16}
+    bare_pages = {3, *range(5, 16)}  # Page 3 has one observation and a short header.
+    assert {c['slide'] for c in clues if c['kind'] == 'bare_slide'} == bare_pages
+    report = [{k:v for k,v in item.items() if k!='slide'} for item in original]
     band, first, second = report
     assert band['kind'] == 'lopsided_band'
     assert all(value in band['detail'] for value in ('right','35%','34.94%','0.66..8.48','0.64..12.69'))
@@ -590,7 +594,9 @@ def test_emma_p16_layout_clues_reach_candidate_inventory_and_index(tmp_path):
     packet = collect(ws.root,{'pages':[str(photo)]*16},out)
     index = json.loads((out/'review-index.json').read_text())
     assert packet['slides'][15]['layout_clues'] == index['slides'][15]['layout_clues'] == report
-    assert all(not page.get('layout_clues') for page in index['slides'][:15])
+    assert all(c['kind'] not in original_kinds for page in index['slides'][:15] for c in page.get('layout_clues', []))
+    assert {n for n, page in enumerate(index['slides'], 1)
+            if any(c['kind'] == 'bare_slide' for c in page.get('layout_clues', []))} == bare_pages
     # Wide arrows qualify only through tip convergence. Switching geometry to an elbow
     # leaves the remaining isolated 2pt diagonal free of this clue.
     tree = etree.parse(str(ws.root/'ppt/slides/slide16.xml'))

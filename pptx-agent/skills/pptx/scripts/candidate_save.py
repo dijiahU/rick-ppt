@@ -24,7 +24,7 @@ if __package__:
     from .pptx_core.package import select, export
     from .pptx_core.relationships import rels_part, resolve_target
     from .workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from .layout_checks import background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
+    from .layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
 else:
     import deck_style
     from page_design import scoped, read
@@ -32,7 +32,7 @@ else:
     from pptx_core.package import select, export
     from pptx_core.relationships import rels_part, resolve_target
     from workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from layout_checks import background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
+    from layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
 
 ALLOW_CREAM = ('米白', '奶油', '象牙', '米色', 'cream', 'ivory', 'beige')
 # Fonts that ship with Windows and Office for Mac (fonts.md); anything else falls back on recipients' machines.
@@ -280,12 +280,13 @@ def _layout_report(artifact, *, check_units):
         size = slide_size(etree.fromstring(archive.read('ppt/presentation.xml')))
         for number, part in enumerate(_slide_order(archive), 1):
             tree = etree.fromstring(archive.read(part))
-            issues = check(tree, size, number=number) if check_units else layout_clues(tree, size, number)
-            objects = [item['object'] for item in issues if item['kind'] == 'unit_over_number']
-            if objects:
-                units.append({'slide': number, 'objects': objects})
-            clues.extend({'slide': number, **item} for item in issues
-                         if item['kind'] in ('lopsided_band', 'diagonal_thin_connector'))
+            if check_units:
+                objects = [item['object'] for item in check(tree, size, number=number)
+                           if item['kind'] == 'unit_over_number']
+                if objects:
+                    units.append({'slide': number, 'objects': objects})
+            clues.extend({'slide': number, **item} for item in layout_clues(tree, size, number)
+                         if item['kind'] in LAYOUT_CLUE_KINDS)
     return units, clues
 
 

@@ -1,7 +1,7 @@
 # Native Composable Primitives (`native_batch`, `native_pages`, `native_edit`, `reveal`)
 
-> **HARD RULE — Tools are shortcuts, NEVER aesthetic limits.**
-> `native_batch.py` covers ~90% of ordinary slide building quickly and safely (exact font measurement, glyph checks, atomic rollback, auto IDs). **Whenever your design needs anything beyond these parameters**—radial/complex gradients, custom multi-layer masks, Office Math equations, composite/dual-axis charts, bespoke graphic forms, or advanced animations—**use `op: "xml"` or edit unpacked `slideN.xml` directly with `lxml` (`references/ooxml.md`). NEVER downgrade or flatten a design aesthetic just because a helper is simpler.**
+> **TOOL RULE — Compose with existing primitives first; drop to OOXML before ever downgrading.**
+> When existing `native_batch.py` primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal`) can cleanly realize your design, **compose them** rather than reinventing fragile raw XML or manual coordinate layouts (they handle font measurement, glyph checks, atomic rollback, auto IDs, and data-bound charts/tables). **Whenever your design needs anything beyond these parameters**—complex gradients, custom masks, Office Math equations, composite/dual-axis charts, bespoke graphic forms, or advanced animations—**use `op: "xml"` or edit unpacked `slideN.xml` directly with `lxml` (`references/ooxml.md`). NEVER downgrade or flatten a design aesthetic because a helper lacks an option.**
 
 ## Running a Single-Page Batch
 ```sh

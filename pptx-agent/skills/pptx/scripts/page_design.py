@@ -130,8 +130,8 @@ def resource(root, value):
         return {'source': value, 'availability': 'unavailable', 'detail': str(error)}
 
 
-def _layout(parts_root, tree):
-    """Mechanical clues (off-slide, overlapping text, tiny or crammed text)."""
+def _layout(parts_root, tree, number=None):
+    """Mechanical clues (off-slide, overlapping text, tiny or crammed text, layout_clues)."""
     try:
         try:
             from deck_style import load, palette
@@ -141,7 +141,7 @@ def _layout(parts_root, tree):
             colours = palette(load(parts_root))
         except ValueError:
             colours = set()
-        return layout_check(tree, slide_size(parse(parts_root / 'ppt/presentation.xml')), palette=colours)
+        return layout_check(tree, slide_size(parse(parts_root / 'ppt/presentation.xml')), palette=colours, number=number)
     except (OSError, ValueError, PptxError):
         return []
 
@@ -175,7 +175,7 @@ def native_state(root, workspace, number):
             'objects': objects if inline_objects else None,
             'object_count': len(objects),
             'formula_inventory': inspect_slide(tree),
-            'layout_checks': _layout(ws.root, tree),
+            'layout_checks': _layout(ws.root, tree, number=number),
             'objects_status': 'inlined_from_inspect' if inline_objects else 'deferred; use existing inspect command for this page',
             'native_groups': len(tree.findall('.//p:grpSp', NS)),
             'connectors': len(tree.findall('.//p:cxnSp', NS)), 'preview': view,

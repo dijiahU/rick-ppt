@@ -37,7 +37,7 @@ Save request.json with mode (create/edit) and agreed language.
 Without a host, create them with `tool_prepare.py --task-root TASK_DIR --workspace PARTS_DIR`.
 Use the task's tool-quickstart.md or manifest discovery index to open only needed
 scenario groups with tool_prepare.py --group GROUP_ID; keep full tool details out
-of the initial context. See [Tool discovery](references/tool-preparation.md).
+of the initial context. See [Tool discovery](references/workflow-branches.md).
 
 ## Delivery boundaries
 
@@ -49,11 +49,11 @@ labs, local servers, macros and external media dependencies are outside this wor
 Preserve source facts, units, symbols, conditions and operation order. Distinguish
 reported results, interpretation and illustrative examples. Real interfaces,
 historical/documentary subjects and case evidence require authentic sources.
-[Research and assets](references/research-and-assets.md) covers acquisition and evidence.
+[Research and assets](references/content.md) covers acquisition and evidence.
 
 New decks must include useful pictures, concrete native illustrations/schematics,
 or permitted sourced/generated imagery. Statistical charts/tables and trees of
-text labels do not satisfy this pictorial requirement. See [Art direction](references/art-direction.md#4-turn-content-into-a-visible-relationship)
+text labels do not satisfy this pictorial requirement. See [Art direction](references/art-direction.md)
 for what qualifies; preserve faithful/scoped work and explicit text-only requests.
 
 Default new English/Latin to Times New Roman and Chinese to SimSun (宋体), using
@@ -62,8 +62,7 @@ image without a specified source typeface; a rounded or handwritten appearance i
 not permission to choose a decorative font. Preserve explicit user font choices
 and actual supplied template typefaces. Functional exceptions need actual
 family/weight/glyph-coverage evidence plus recipient availability or verified
-editable embedding. Read [fonts](references/fonts.md) and
-[Windows WPS compatibility](references/windows-wps.md) when choosing or repairing
+editable embedding. Read [fonts and Windows/WPS compatibility](references/fonts.md) when choosing or repairing
 text/connectors. Mac/static previews do not certify Windows WPS playback.
 
 ## Roles and continuity
@@ -101,7 +100,7 @@ and renders. A provisional plan is a concrete starting point, not a final layout
 Hand over traceable source locations, useful examples and necessary qualifications,
 not final equal-length paragraphs or fixed coordinates. The designer may refine
 expression and request focused missing evidence while preserving factual meaning.
-For material-rich pages, [page evidence](references/page-design.md) provides optional
+For material-rich pages, [page evidence](references/art-direction.md) provides optional
 indexed pointers within the same notes and a current-page lookup tool. Simple
 pages and scoped edits retain their existing lightweight handoff.
 Use the requested language for public copy and notes; preserve proper names/code.
@@ -122,10 +121,8 @@ and accomplished craft must work together. Review feedback identifies gaps and
 visible improvement targets; the continuing author owns the composition.
 
 The continuing designer reads [Art direction](references/art-direction.md) once
-at design entry and uses [Sequential craft](references/content-led-composition.md)
-while authoring. The guide gives concrete ways to develop focus, scale, spatial
+at design entry and applies it while authoring to develop focus, scale, spatial
 relationships, typography, imagery and rhythm without a fixed page taxonomy.
-[Worked design decisions](references/art-direction-examples.md) demonstrate decisions and rendered checks. The host supplies this short guide at first author entry when available; otherwise read a relevant example. Apply the operation to current evidence, keeping composition open.
 
 Establish one short, provisional deck-wide visual agreement in the existing
 design_direction and source notes, then resolve the current page's composition
@@ -145,7 +142,7 @@ A template protects its required elements; it does not supply every body-page de
 Use the reference procedure in Research and assets; no artist list, reference quota
 or separate inspiration stage. Record only actually inspected/applied work.
 For relevant poster, editorial, identity or image/type references, consider
-[Pinterest](references/pinterest.md) alongside original portfolios. Use the
+[Pinterest](references/content.md) alongside original portfolios. Use the
 current host's search/browser and image channels; links alone are not inspection.
 
 Start from the supplied template/source when required, otherwise assets/blank.pptx.
@@ -153,17 +150,15 @@ Use one continuing designer/native author and make pages in presentation order. 
 independent later-page evidence/assets through the host's PREFETCH.md when available; inspect and
 choose their results. Work with actual assets, not assumed future files.
 
-Use [native canvas](references/native-canvas.md) for
-font measurements, shapes, image crops/layers and editable charts. Helpers implement
-chosen objects, not a universal page layout. Technical references are linked below.
-For supplied-image recreation, use [image recreation](references/image-recreation.md)
+Use [native composable primitives](references/native-batch.md) whenever existing helpers cleanly express the design (font measurements, shapes, paths, image crops/layers, connectors, editable tables and charts), and drop to `op: "xml"` or direct [OOXML](references/ooxml.md) editing whenever a design exceeds helper parameters—never downgrade aesthetics to fit a helper.
+For supplied-image recreation, see [OOXML & recreation](references/ooxml.md)
 for source-pixel coordinates, editable paths and hash-bound local comparisons.
 
 New presentations require meaningful native click reveals. Plan entry context,
 semantic click groups, persistent orientation and a complete readable final view.
 Static covers and single-message pages are allowed; an entirely static deck or
 cosmetic title entrance does not satisfy this requirement. Read
-[Animations](references/animations.md); preserve faithful-source/scoped-edit behavior.
+[Animations](references/native-batch.md); preserve faithful-source/scoped-edit behavior.
 
 Develop each page through a build-render-view-revise loop. Render once its main
 composition, real material and key wording can be judged, before polishing minor
@@ -238,7 +233,7 @@ or honestly report that none were used.
 
 ## Technical references
 
-Use [execution continuity](references/execution-continuity.md) to reuse current
+Use [execution continuity](references/content.md) to reuse current
 saved work and actual tool interfaces without repeating unchanged preparation.
 
 Unpack with scripts/pptx.py and retain the workspace path. Put --workspace before
@@ -246,10 +241,6 @@ list slides / inspect N / render N / export. Take snapshots for risky changes;
 inspect partial failures before retry. Preserve IDs, relationships and untouched
 source parts. Use the verified environment interpreter consistently.
 
-Read as needed: [package](references/ooxml-overview.md),
-[shapes](references/slides-and-shapes.md), [text](references/text.md),
-[images](references/images.md), [charts](references/charts.md),
-[groups/connectors](references/groups.md), [masters](references/masters-and-layouts.md),
-[relationships](references/relationships.md), [safe changes](references/safe-mutation-rules.md),
-[formulas](references/technical/formula-fidelity.md),
-[advanced objects](references/technical/native-capabilities.md).
+Read as needed: [native composable primitives](references/native-batch.md),
+[direct OOXML, formulas & safe edits](references/ooxml.md), and
+[fonts & WPS compatibility](references/fonts.md).

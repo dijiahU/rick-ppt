@@ -12,7 +12,7 @@ Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.p
 | File | Scope |
 | :--- | :--- |
 | `references/content.md` | Research, non-commercial media sourcing, Pinterest discovery, `planning_commit`, continuity |
-| `references/art-direction.md` | Fit-first direction, bright reading vs. dim stage talks, medium unity, borrowing, page plans, layout patterns |
+| `references/art-direction.md` | Fit-first direction, mood & medium unity, borrowing, page plans, layout reasoning |
 | `references/native-batch.md` | Composable primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal/xml`), `native_pages`, `native_edit`, click reveals |
 | `references/ooxml.md` | Direct `lxml`/OOXML editing, relationships, masters, safe mutations, faithful diagram recreation, math formulas |
 | `references/fonts.md` | Open font policy, script matching, host/OFL install, theme pairing, connector sites, Windows/WPS compatibility |
@@ -32,8 +32,9 @@ Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.p
 
 <hard_boundaries>
 - **One standalone editable `.pptx`**: keep text, shapes, charts, tables, formulas, and animation native (no add-ins, macros, OLE, web scenes, runnable code, or external media links).
-- **Tools are shortcuts — NEVER downgrade design aesthetics**: `native_batch` is a fast composable toolkit, NOT an upper bound on design. Whenever a slide needs anything beyond helper parameters (complex multi-part diagrams, radial gradients, custom masks, composite charts, Office Math, bespoke typography), **write native DrawingML via `op: "xml"` or edit unpacked `slideN.xml` directly with `lxml`**. Never simplify or uglify a design just because a helper is simpler.
-- **No thin slanted converging arrows**: connect offset boxes with clean orthogonal right-angle bends (`style="elbow"`, the default) or bold lines (`>= 2.0 pt`) with clear arrowheads (`arrow_size`).
+- **Compose with existing tools first; drop to OOXML before ever downgrading**: combine existing `native_batch` primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal`) whenever they can cleanly realize the design—native `table` and `chart` avoid fragile manual coordinates. Whenever a design needs anything beyond existing primitives (complex geometry, gradients, masks, composite charts, Office Math, bespoke layouts), **write native DrawingML via `op: "xml"` or edit unpacked `slideN.xml` with `lxml`**. Never downgrade design aesthetics to fit a helper.
+- **No bare/empty slides**: every slide must carry complete, purposeful visual design and content—never leave a flat solid-color slide holding only an isolated sentence or two (with or without a tiny accent dash/rule).
+- **Clean connectors & objective geometry**: avoid thin (`< 2.0 pt`) slanted converging straight arrows (use orthogonal `elbow` bends or bold `>= 2.0 pt` lines with clear arrowheads); keep alignment, label/axis clearance, and footer baselines exact.
 - **Source truth**: keep facts, numbers, units, symbols, conditions, and quotes accurate. Never fabricate real-world evidence (studies, historical photographs of actual events, real app screenshots).
 - **Non-commercial media & clean canvases**: decks here are for **personal/non-commercial** use. Pick the best-fitting clean photograph (skip only visible stock watermarks and login/paywall walls)—do **not** reject a strong photo or spend extra turns hunting CC license badges, and do **not** clutter slides with CC-license footers or redundant `"AI 生成 / 生成示意 / 插画"` small-text labels.
 - **Fonts**: choice is open; match script to language (Japanese in a Japanese face, never SimSun), install actual files into the task, and list used families in the completion summary.

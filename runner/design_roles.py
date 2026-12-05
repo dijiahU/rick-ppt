@@ -129,20 +129,20 @@ def visual_presence_instruction(cfg, stage):
     if libraries_enabled(cfg):
         text += {
             'research': ('Image routes: prefer real photographs for real places, artefacts, artworks, maps, historical subjects, '
-                         'and everyday documentary scenes/people—use pptx_open_images (Openverse, Wikimedia Commons, The Met, '
-                         'Art Institute of Chicago, plus Pexels/Unsplash when keyed) with short 2–3 word core queries, `page`, '
-                         '`orientation`, `min_px=1200`, and `photo_only=true`, or `image_query` for web photographs. For photographic/'
-                         'storytelling decks, gather 4–6 cohesive real photos sharing one mood (skip only visible stock watermarks; '
-                         'non-commercial use does NOT require hunting CC license badges). Use built-in image generation only when '
-                         'conceptual artwork or a bespoke visual genuinely fits better, keeping ONE cohesive visual medium across the '
-                         'deck (never mix gritty B&W documentary photos with warm-yellow AI storybook drawings). Icons come from pptx_icons. '),
+                         'and real-world scenes—use pptx_open_images (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago, '
+                         'plus Pexels/Unsplash when keyed) with short core queries, `page`, `orientation`, `min_px=1200`, and '
+                         '`photo_only`, or `image_query` for web photographs. Gather enough cohesive images to support the visual '
+                         'pages you plan (skip only visible stock watermarks; non-commercial use does NOT require hunting CC license '
+                         'badges). Use built-in image generation when original illustration or a bespoke visual genuinely fits better, '
+                         'keeping the deck\'s visual medium cohesive. Icons come from pptx_icons. '),
             'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
                        'pixels and free of leftover foreign labels. Non-commercial clean canvases: do NOT paste forced CC-license '
-                       'footers or redundant "AI 生成 / 生成示意 / 概念插画" small-text labels onto slides. Remember: `native_batch` '
-                       'helpers are shortcuts, not aesthetic limits—use `op="xml"` or `lxml` whenever a design needs richer OOXML; '
-                       'never downgrade design quality to fit a helper. '),
+                       'footers or redundant "AI 生成 / 生成示意 / 概念插画" small-text labels onto slides. Do NOT leave bare single-sentence '
+                       'empty slides. Tool balance: compose from existing `native_batch` primitives (including `table` and `chart`) '
+                       'whenever they can cleanly express the design; when a design exceeds those primitives, write native OOXML via '
+                       '`op="xml"` or `lxml`—never downgrade design aesthetics to fit a helper. '),
             'render': ('Pictograms or objects assembled from primitive shapes, or a big generic icon as the main visual, should become a '
                        'library icon, a real photograph or a cohesive illustration. '),
         }[stage]
@@ -158,9 +158,9 @@ def rendered_page_instruction(cfg):
     if not enabled(cfg):return ''
     return ('Look at this render at reading size. Is the page\'s main point its strongest element? '
             +explanation_instruction(cfg, 'render')+visual_presence_instruction(cfg, 'render')+style_context_instruction(cfg, 'render')+
-            'Fix any native.layout_checks clues first (off-slide objects, overlapping text, tiny or crammed text, lines through text, text across a surface edge, `diagonal_thin_connector` thin slanted arrows -> use elbow or >=2pt bold arrows) after confirming them in the image; an `empty_band` or `lopsided_band` clue asks whether the unused lower/side space is intentional breathing room or an unfinished half-width diagram; near_alignment means edges that almost line up: align them exactly. '
-            'Check craft: alignment, labels attached to their objects, readable text, no overflow, collisions or awkward line breaks, '
-            'balanced density. Fix the biggest problem first, render again and compare.')
+            'Fix any native.layout_checks clues first (off-slide objects, overlapping text, `text_near_collision` tight label/tick spacing, tiny or crammed text, lines through text, text across a surface edge, `footer_baseline_drift`, `bare_slide` under-designed empty pages, `diagonal_thin_connector` thin slanted arrows -> elbow or >=2pt bold arrows) after confirming them in the image; check `empty_band`/`lopsided_band` for unfinished side/lower voids; `near_alignment` means edges that almost line up: align them exactly. '
+            'Check craft: header-to-column alignment, data labels clear of ticks and on the true side of gridlines, readable text, no overflow, collisions or awkward line breaks, '
+            'complete visual design. Fix the biggest problem first, render again and compare.')
 
 
 def composition_instruction(cfg):

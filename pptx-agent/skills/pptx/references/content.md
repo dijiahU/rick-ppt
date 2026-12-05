@@ -18,14 +18,14 @@ Produce verified `source-notes.md`, ordered `outline.json`, and v4 `decision-pla
 1. **Search the question, not just the title**: gather mechanism, concrete cases, conditions, competing views, and primary evidence in batched Chinese/English queries.
 2. **Gather three things together**:
    - Verified facts/numbers and exact locators;
-   - **Real visual material**: for **photographic / narrative / live storytelling decks** (TED talks, salon shares, personal essays, lifestyle stories), gather **4–6 cohesive real documentary photos** sharing a consistent light/mood—not 1 cover photo plus AI filler. Use multiple varied short English queries, `page=1..3`, `orientation`, `min_px=1200`, and `photo_only=true` on `pptx_open_images`, alongside built-in web/image search (`image_query`);
+   - **Visual material matching actual page needs**: gather enough cohesive, high-resolution images/assets to support every visual page you plan (avoid under-sourcing to one cover image that forces bare text slides later). Use varied short queries, `page`, `orientation`, `min_px=1200`, and `photo_only` on `pptx_open_images`, alongside built-in web/image search (`image_query`);
    - Finished visual references matching the occasion and emotional mood (editorial publications, documentary photo essays, film stills, posters, data journalism—not just generic PPT template shops).
 3. **Asset routing**:
 
 | Need | Preferred Route |
 | :--- | :--- |
 | Real place, street, object, artwork, map, specimen, documentary scene/person | **Real photo first**: `pptx_open_images` (`openverse`, `wikimedia`, `met`, `artic`, plus `pexels`/`unsplash` when configured) or built-in web image search → import direct image URL via `web-media-proxy.py`. Skip watermarked previews. |
-| Original conceptual artwork / texture / mood plate when no fitting photo exists | Built-in image generation (`imagegen-skill.md`). Match the deck's **one visual medium & lighting**—never mix gritty B&W documentary photos with warm-yellow painterly AI storybook illustrations, and never use buzzwords (`cinematic`, `golden hour`, `stock`) that trigger synthetic AI sameness. |
+| Original conceptual artwork / texture / mood plate when no fitting photo exists | Built-in image generation (`imagegen-skill.md`). Keep generated visuals consistent with the deck's chosen visual medium and lighting, avoiding generic synthetic artifacts. |
 | Small semantic signposts | `pptx_icons` (one consistent vector set; never build pictograms from raw primitives). |
 | Processes, comparisons, quantitative data | Native editable diagrams (`connector`/`path`/`xml`), tables (`table`), and data-bound charts (`chart`). |
 

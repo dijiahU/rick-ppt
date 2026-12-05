@@ -102,6 +102,7 @@ def validate(root, level=2):
                     report.errors.append(f"{name}: {rel['id']} targets {local(target_root)}, expected {expected_local}")
         except (PptxError, etree.Error, ValueError) as exc:
             report.errors.append(f"{name}: {exc}")
+    workbook_owners = {}
     for name, tree in trees.items():
         if name.endswith(".rels"):
             continue
@@ -113,11 +114,20 @@ def validate(root, level=2):
                     used.add(value)
                     if value and value not in rels:
                         report.errors.append(f"{name}: missing relationship {value}")
+        if level >= 2 and name.startswith("ppt/charts/") and name.endswith(".xml"):
+            for rid, rel in rels.items():
+                target = rel["resolved"]
+                if (rid in used and not rel["external"] and target.startswith("ppt/embeddings/")
+                        and (rel["type"].endswith("/package") or target.lower().endswith((".xlsx", ".xls", ".xlsm")))):
+                    workbook_owners.setdefault(target, set()).add(name)
         implicit = {"slideLayout", "slideMaster", "theme", "notesSlide", "notesMaster",
                     "handoutMaster", "presProps", "viewProps", "tableStyles"}
         for rid, rel in rels.items():
             if rid not in used and rel["type"].rsplit("/", 1)[-1] not in implicit:
                 report.warnings.append(f"{name}: unused relationship {rid} (preserved)")
+    for target, owners in sorted(workbook_owners.items()):
+        if len(owners) > 1:
+            report.errors.append(f"{target}: embedded workbook shared by chart parts: {', '.join(sorted(owners))}")
     ct = trees.get("[Content_Types].xml")
     if ct is not None:
         defaults, overrides = {}, {}

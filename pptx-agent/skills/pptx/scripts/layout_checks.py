@@ -1,5 +1,6 @@
 """Mechanical layout clues for one native slide: off-slide objects, overlapping text
 boxes, very small text and text crammed into its box. Clues, not design verdicts."""
+from itertools import combinations
 import math
 import posixpath
 import re
@@ -12,6 +13,30 @@ R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 EMU_PT = 12700
 HEX = re.compile(r'[0-9A-Fa-f]{6}')
 TOP = (P+'sp', P+'pic', P+'grpSp', P+'graphicFrame', P+'cxnSp')
+LAYOUT_CLUE_KINDS = ('lopsided_band', 'diagonal_thin_connector', 'bare_slide',
+                     'text_near_collision', 'footer_baseline_drift')
+_UNIT_EMU = {'': 1.0, 'in': 914400.0, 'pt': 12700.0, 'pc': 152400.0, 'pi': 152400.0, 'cm': 360000.0, 'mm': 36000.0}
+_COORD_RE = re.compile(r'^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(in|pt|pc|pi|cm|mm)?\s*$', re.I)
+
+
+def _coord_emu(raw, default=91440):
+    """Parse an ECMA-376 ST_Coordinate32 value (signed 32-bit EMU or universal unit measure); None if invalid."""
+    if raw is None:
+        return default
+    match = _COORD_RE.match(str(raw))
+    if not match:
+        return None
+    num, unit = match.group(1), (match.group(2) or '').lower()
+    if not unit:
+        if '.' in num:
+            return None
+        try:
+            ival = int(num)
+        except ValueError:
+            return None
+        return float(ival) if -2147483648 <= ival <= 2147483647 else None
+    val = float(num) * _UNIT_EMU[unit]
+    return val if math.isfinite(val) else None
 
 
 def is_cream(hex_color):
@@ -70,7 +95,8 @@ def _text(node):
 
 
 def _sizes(node):
-    return [int(r.get('sz')) / 100 for r in node.iter() if r.tag in (A+'rPr', A+'defRPr', A+'endParaRPr') and r.get('sz')]
+    return [int(r.get('sz')) / 100 for r in node.iter()
+            if isinstance(r.tag, str) and r.tag in (A+'rPr', A+'defRPr', A+'endParaRPr') and r.get('sz')]
 
 
 def _segment(node, box):
@@ -108,7 +134,7 @@ def _leaves(parent, transform=(0, 0, 1, 1)):
     """Yield (node, box) for drawable shapes, flattening group coordinate transforms."""
     ox, oy, sx, sy = transform
     for node in parent:
-        if node.tag not in TOP:
+        if not isinstance(node.tag, str) or node.tag not in TOP:
             continue
         box = _box(node)
         if box is None:
@@ -195,7 +221,10 @@ def _unit_collision(number, unit):
         return None
     if any(p.get('algn') in ('ctr', 'r', 'just', 'dist') for p in n_node.iter(A+'pPr')):
         return None  # ink position unknown without metrics; only judge left-aligned numbers
-    ins = next((int(b.get('lIns')) for b in n_node.iter(A+'bodyPr') if b.get('lIns') is not None), 91440)
+    raw_ins = next((b.get('lIns') for b in n_node.iter(A+'bodyPr') if b.get('lIns') is not None), None)
+    ins = _coord_emu(raw_ins, 91440)
+    if ins is None:
+        return None
     ink_left = n_box[0] + ins
     bold = any(r.get('b') in ('1', 'true') for r in n_node.iter(A+'rPr'))
     ink_right = ink_left + _glyph_width(n_text, n_size, bold)
@@ -252,7 +281,7 @@ def _lopsided(slide, tree, size, number):
             return []
     guides, bodies = [], []
     for obj in tree:
-        if obj.tag not in TOP:
+        if not isinstance(obj.tag, str) or obj.tag not in TOP:
             continue
         box = _box(obj)
         if not box or _overlap(box, frame) >= width*height*.9:
@@ -283,10 +312,7 @@ def _lopsided(slide, tree, size, number):
         f'body {lo/EMU:.2f}..{hi/EMU:.2f} in, usable {left/EMU:.2f}..{right/EMU:.2f} in')}]
 
 
-def layout_clues(slide, size, number=None):
-    tree = slide.find('.//'+P+'spTree')
-    if tree is None:
-        return []
+def _legacy_layout_clues(slide, tree, size, number):
     clues = _lopsided(slide, tree, size, number)
     diagonals = []
     for obj, box in _leaves(tree):
@@ -317,6 +343,119 @@ def layout_clues(slide, size, number=None):
                 detail += ', arrow tips converge within 0.12 in'
             clues.append({'kind':'diagonal_thin_connector', 'object': name, 'detail': detail})
     return clues
+
+
+def _bare_slide(slide, shapes, size, number):
+    if number is not None and number < 2:
+        return []
+    if any(slide.find(path) is not None for path in (
+            './/'+P+'bgPr/'+A+'blipFill', './/'+P+'pic',
+            './/'+P+'spPr/'+A+'blipFill', './/'+P+'graphicFrame')):
+        return []
+    width, height = size
+    page_area = width * height
+    frame = (0, 0, width, height)
+    char_counts = []
+    for node, box in shapes:
+        _, y, w, h = box
+        text = _text(node) if node.tag == P+'sp' else ''
+        if not text and _overlap(box, frame) >= 0.9 * page_area:
+            continue
+        if y >= height * 0.86 and (h <= height * 0.035 or max(_sizes(node) or [99]) <= 12):
+            continue
+        if text:
+            char_counts.append(len(''.join(text.split())))
+        elif min(w, h) > 0.12 * EMU:
+            custom = node.find(P+'spPr/'+A+'custGeom')
+            preset = node.find(P+'spPr/'+A+'prstGeom')
+            prst = preset.get('prst') if preset is not None else None
+            if ((custom is not None and w * h >= 0.015 * page_area)
+                    or (prst not in ('line', 'lineInv', 'straightConnector1') and w * h >= 0.03 * page_area)):
+                return []
+    count, chars = len(char_counts), sum(char_counts)
+    if chars <= 45 and (count <= 2 or (count <= 4 and sum(n >= 8 for n in char_counts) <= 1)):
+        return [{'kind': 'bare_slide', 'object': 'page',
+                 'detail': f'{count} body text boxes, {chars} non-whitespace characters'}]
+    return []
+
+
+def _ink_edges(node, box, size_pt):
+    x, _, w, _ = box
+    body = node.find(P+'txBody/'+A+'bodyPr')
+    left = _coord_emu(body.get('lIns') if body is not None else None, 91440)
+    right = _coord_emu(body.get('rIns') if body is not None else None, 91440)
+    if left is None or right is None:
+        return None
+    props = node.find(P+'txBody/'+A+'p/'+A+'pPr[@algn]')
+    align = props.get('algn') if props is not None else 'l'
+    bold = any(r.get('b') in ('1', 'true') for tag in (A+'rPr', A+'defRPr') for r in node.iter(tag))
+    lines = []
+    for paragraph in node.iter(A+'p'):
+        text = ''.join('\n' if el.tag == A+'br' else el.text or '' for el in paragraph.iter()
+                       if isinstance(el.tag, str) and el.tag in (A+'br', A+'t'))
+        lines.extend(text.split('\n'))
+    ink_width = max((_glyph_width(line, size_pt, bold) for line in lines), default=0)
+    if align == 'r':
+        return max(x, x + w - right - ink_width), x + w - right
+    if align == 'ctr':
+        center = x + w / 2
+        return max(x + left, center - ink_width / 2), min(x + w - right, center + ink_width / 2)
+    return x + left, min(x + w, x + left + ink_width)
+
+
+def _text_near_collisions(texts):
+    clues = []
+    positioned = sorted(texts, key=lambda item: item[1][0])
+    for (a, a_box, a_text, a_size), (b, b_box, b_text, b_size) in combinations(positioned, 2):
+        ax, ay, aw, ah = a_box
+        bx, by, _, bh = b_box
+        gap = bx - (ax + aw)
+        if not 0 <= gap < 0.08 * EMU:
+            continue
+        vertical = min(ay + ah, by + bh) - max(ay, by)
+        if vertical < 0.25 * min(ah, bh):
+            continue
+        a_size, b_size = a_size or 0, b_size or 0
+        if min(len(a_text), len(b_text)) <= 2 and max(a_size, b_size) >= 1.8 * max(min(a_size, b_size), 1):
+            continue
+        edges_a = _ink_edges(a, a_box, a_size)
+        edges_b = _ink_edges(b, b_box, b_size)
+        if edges_a is None or edges_b is None:
+            continue
+        ink_gap = edges_b[0] - edges_a[1]
+        if ink_gap < 0.14 * EMU:
+            clues.append({'kind': 'text_near_collision', 'object': f'{_name(a)} / {_name(b)}',
+                          'detail': f'{gap / EMU:.2f} in box gap, {ink_gap / EMU:.2f} in estimated ink gap'})
+            if len(clues) == 5:
+                break
+    return clues
+
+
+def _footer_baseline_drift(texts, height):
+    footers = [(node, box) for node, box, _, size_pt in texts
+               if box[1] >= height * 0.86 and box[3] <= 0.45 * EMU and size_pt is not None and size_pt <= 13]
+    largest = 0.04 * EMU
+    clues = []
+    for (a, (ax, ay, aw, ah)), (b, (bx, by, bw, bh)) in combinations(footers, 2):
+        if ax + aw > bx and bx + bw > ax:
+            continue
+        drift = abs((ay + ah / 2) - (by + bh / 2))
+        if largest < drift <= 0.25 * EMU:
+            largest = drift
+            clues = [{'kind': 'footer_baseline_drift', 'object': f'{_name(a)} / {_name(b)}',
+                      'detail': f'{drift / EMU:.2f} in vertical center drift'}]
+    return clues
+
+
+def layout_clues(slide, size, number=None):
+    tree = slide.find('.//'+P+'spTree')
+    if tree is None:
+        return []
+    shapes = [(node, box) for node, box in _leaves(tree) if node.tag in (P+'sp', P+'cxnSp')]
+    texts = [(node, box, text, max(_sizes(node), default=None)) for node, box in shapes
+             if node.tag == P+'sp' and (text := _text(node))]
+    return (_legacy_layout_clues(slide, tree, size, number) + _bare_slide(slide, shapes, size, number)
+            + _text_near_collisions(texts) + _footer_baseline_drift(texts, size[1]))
 
 
 def check(slide_tree, size, *, min_pt=10, palette=None, number=None):
@@ -410,7 +549,10 @@ def check(slide_tree, size, *, min_pt=10, palette=None, number=None):
                            'detail': f'left edges differ by {(b - a)/emu_in:.2f} in; align them exactly or offset clearly'})
             break
     issues += off_palette(slide_tree, palette)
-    return issues[:20] + layout_clues(slide_tree, size, number)
+    # Keep legacy diagnostic list when called without a slide number (number=None);
+    # surface full layout_clues when slide number is known (e.g. page_design context).
+    extra = layout_clues(slide_tree, size, number) if number is not None else _legacy_layout_clues(slide_tree, tree, size, number)
+    return issues[:20] + extra
 
 
 def _hue_chroma(hex_color):

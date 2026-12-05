@@ -216,22 +216,19 @@ User request:
 {req_json}
 {attachments}{vault_block}
 Design standards to enforce:
-1. **FIRST AND MOST IMPORTANT — Determine the right style for this task BEFORE anything else**:
-   - Before picking colors, layouts, references, or images, decide what visual style, surface tone, emotional temperature, and level of restraint genuinely **fit** this specific task, setting, audience, and subject. **Appropriate fit always outweighs flashiness, trendiness, or slick agency polish.**
-   - *Illustrative contrast (not rigid formulas)*:
-     - **Bright-room reading / analytical decks** (academic paper orals, earnings briefings, technical audits): normally favor clean, bright, high-clarity light grounds, readable high-contrast colors, and authentic paper figures/charts—building rhythm through typography, spacing, and visual structure rather than heavy dark slides or low-saturation stylized effects.
-     - **Dim-room live talks & human storytelling** (TED talks, evening salon shares, personal essays, lifestyle stories): the speaker's voice carries detail while the screen carries atmosphere, human presence, or one stark line/number. When the subject is **serious, weighty, reflective, lonely, or intimate**, **keep the deck cohesive in a grounded, moody/low-key or dark documentary register with real photography throughout**—do NOT open with a moody cover and flip into bright pastel consulting matrices (e.g. 3-column summary grids or equal flat colored text boxes)! Judge every other scenario (classes, launches, celebrations) from its own real room and audience.
-   - `feeling` must name genuine human emotions or room atmosphere (e.g. 温暖共鸣、好奇、屏息、顿悟、笃定、欢快), never empty style labels like "简洁高级" or "现代专业".
-   - `wrong_looks` must name specific clichés or tone mismatches that would ruin *this* topic (e.g. cold architectural minimalism on an intimate human story, heavy dark pitch-deck styling on an academic paper, or identical grey card templates).
+1. **FIRST — Fit style, mood, and craft depth directly to this task**:
+   - Before picking colors, layouts, references, or images, decide what visual style, polarity, density, emotional tone, and level of visual richness genuinely **fit** this specific subject, occasion, viewing setting, and audience. Do not force any preset aesthetic (light vs. dark, sparse vs. dense)—**fit and accomplished craft beat both generic templates and barebones austerity**.
+   - `feeling` must name genuine human emotions or atmosphere (e.g. 温暖共鸣、好奇、屏息、顿悟、笃定、欢快), never empty style labels like "简洁高级" or "现代专业".
+   - `wrong_looks` must name specific clichés or tone mismatches that would hurt *this* topic.
 2. **Choose one cohesive, subject-authentic visual world (`visual_direction`)**:
    - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly to the occasion and audience. Avoid defaulting every topic to either sterile grey-blue reports or glossy dark-obsidian keynotes.
-   - Pull palette and surface tone from the subject, real imagery, and occasion—prefer clear, legible contrast over generic or muddy low-contrast default palettes (e.g. avoid default navy+orange tech templates or dull grey-brown/muddy olive palettes when the subject does not call for them). Do not repeat the same dark-charcoal + crimson look across unrelated briefs.
+   - Pull palette and surface tone from the subject, real imagery, and occasion, maintaining clear, legible contrast rather than recycling one generic default palette across unrelated briefs.
    - Set `allow_warm_ground` purely by fit: use `true` whenever a clean warm-white, ivory, or paper light ground genuinely suits the subject's temperature (explain briefly in `warm_ground_reason`), and `false` when a crisp neutral/cool white or colored ground fits better (`""`).
    - Choose `signature_devices` and `quiet_system` (`ground`, `display`, `mark`, each >= 8 characters) that match the chosen style (from clean typographic precision to subtle elevation, framing, rules, or tactile color accents). Note in `surface_and_palette` that final `deck-style.json` colours will be refined once real visuals and references are selected.
 3. **Choreograph natural narrative rhythm (`page_blueprint`)**:
    - {page_rule}
    - Plan genuine pacing across `weight` (`peak` / `working` / `rest`), density, scale, and layout structure so consecutive slides do not look mechanically identical when their jobs differ. Shift surface tone or dark/light polarity **when the genre and story genuinely call for it**—never insert arbitrary dark slides just to break a streak on a naturally light-ground deck (like an academic paper), and never flatten an atmospheric deck that benefits from bold contrast.
-   - **One cohesive visual medium & real photography breadth (`image_prompt_seed`)**: Commit the deck to **one cohesive visual medium** (e.g. real documentary photography throughout + stark typography, OR authentic source figures + clean diagrams, OR cohesive illustration)—never mix gritty B&W documentary cover photography with bright pastel vector boxes and warm-yellow painterly AI storybook illustrations! For photographic/storytelling live talks, ask `research_needs` to gather **4–6 cohesive real documentary photographs** across the deck (not 1 cover photo plus AI filler). Leave `image_prompt_seed` empty unless a slide truly calls for a bespoke generated visual—never invent unrelated abstract props (glass prisms, floating frosted panels, glowing wires). Choose image integration (full-bleed, gradient melt, or clean intentional framing) to fit the image and genre. Non-commercial local use: prefer visually fitting clean photos (skip only visible stock watermarks); do not waste effort hunting CC badges or adding AI-generated caption stamps on slides.
+   - **No bare/empty slides & one cohesive visual world (`image_prompt_seed`)**: Give every planned page substantive visual design and content—never plan a flat solid-color page carrying only an isolated sentence. Keep the deck's visual medium, brightness discipline, and color temperature coherent from cover through closing instead of mixing incompatible visual worlds on neighboring slides. Request enough fitting, high-resolution images in `research_needs` to support all visual pages planned. Leave `image_prompt_seed` empty unless a slide genuinely calls for a bespoke generated visual. Non-commercial local use: use clean fitting photos (skip only visible stock watermarks); do not waste effort hunting CC badges or adding AI-generated caption stamps on slides.
    - `research_needs` tells the engineer concretely what verified numbers, real examples, documentary photos, or authentic domain imagery to gather for that page (never invent unverified facts here — flag what needs verification).
 4. **Outside reference search directions (`outside_reference_directions`)**:
    - Propose 2–4 concrete reference search directions beyond generic PowerPoint templates that genuinely match THIS topic's genre, mood, and viewing setting (covering layout/typography, data/diagrams, or photography/illustration as the deck actually needs).
@@ -535,8 +532,8 @@ You are a demanding art director inspecting rendered slides ({pages}). Judge onl
 The deck: {brief}
 
 {references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
-- **First principle — fit, room reality & medium unity**: Judge first whether the visual style, surface brightness, colour temperature, imagery, and voice genuinely suit *this* occasion, topic, viewing room, and audience. For restrained genres such as academic papers, clean bright light grounds, high-clarity readable colors, and authentic source figures normally fit best rather than heavy dark slides or stylized low-saturation effects; conversely, serious/reflective live talks (TED, evening salons, personal stories) should stay grounded, cohesive, and emotionally immersive (often moody/low-key photographic) rather than flipping into bright pastel consulting matrices. Flag **cover-to-body mood/brightness whiplash** (e.g. moody B&W cover → sunny pastel body) or mixed conflicting media (real documentary photo + warm-yellow AI storybook illustrations).
-- **No generic AI defaults, dead voids, or ugly arrows**: Flag unmotivated stock/AI styling (identical card grids, 3-column consulting lists on a narrative talk, flat tinted text boxes impersonating diagrams, unrelated glass prisms, waxy AI portraits, warm-ochre AI storybook drawings pasted beside real photos, primitive-shape pictograms, muddy low-contrast palettes), redundant `"AI 生成 / 生成示意"` caption stamps or forced CC-license footers, **unfinished half-width diagrams leaving a dead empty side (`lopsided_band`)**, and **thin (`< 2pt`) slanted converging straight arrows** (require orthogonal `elbow` bends or bold `>= 2pt` arrows with clear heads!).
+- **First principle — fit & visual coherence**: Judge whether the visual style, brightness, color temperature, imagery, design richness, and voice genuinely suit *this* occasion, topic, setting, and audience—for restrained genres and expressive genres alike, let task fit decide rather than forcing any preset style. Flag abrupt cover-to-body mood/brightness whiplash or incompatible mixed visual media across the deck.
+- **No bare slides, dead voids, formatting breaks, or ugly arrows**: Flag **bare/empty slides** (`bare_slide`: flat solid-color canvas holding only an isolated sentence or two, with or without a tiny accent dash), repetitive templated page skeletons, flat text lists impersonating diagrams, synthetic/watermarked visuals, redundant `"AI 生成 / 生成示意"` caption stamps or forced CC-license footers, **objective formatting breaks** (column header misaligned with its data column, accidental inconsistent indentation, chart label colliding with axis ticks or placed on the wrong side of a reference line, footer baseline drift), unfinished half-width diagrams leaving a dead empty side (`lopsided_band`), and thin (`< 2pt`) slanted converging straight arrows (`diagonal_thin_connector` → orthogonal `elbow` bends or bold `>= 2pt` clear arrows).
 - **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. If APPLIED BORROWING PRINCIPLES are listed, verify whether the structural relation actually transferred (`transferred` / `partial` / `generic`). Check contrast of all footers/labels over photos.
 - **Hard constraints**: Font choice is open ({fonts}; script must match language—e.g. Japanese needs a Japanese face, never SimSun). Tinted or warm grounds are fine when set as the deck's declared background in `deck-style.json`. Slides stay native and editable. Do not invent factual content changes.
 </principles>
@@ -597,27 +594,24 @@ def build_visual_review_addon(
 ):
     """Supplemental visual-review craft lens for Neon visual review."""
     parts = [
-        '\nINDEPENDENT VISUAL REVIEW LENS: First infer from `request.json` what style, emotional tone, surface '
-        'brightness, viewing room (bright reading room vs. dim stage/salon), and visual medium genuinely **fit** '
-        'this specific task and audience—before judging polish. **Appropriate fit and emotional immersion beat '
-        'tidy slickness.** Academic papers and earnings reports normally stay crisp, clean, and predominantly '
-        'light-ground with authentic figures (do NOT penalize consecutive light analytical slides). Serious, '
-        'reflective, or intimate live talks (TED, evening salons, personal essays) should keep cohesive mood and '
-        'documentary weight throughout (do NOT penalize consistent dark/low-key photographic slides; DO flag a '
-        'moody cover snapping into bright pastel consulting matrices or 3-column summary grids!). Classify plain '
-        'colored text boxes and 3-column text lists honestly as `text_only`, NEVER `native_schematic: sufficient`. '
-        'Do NOT demand CC-license footers or `"AI 生成 / 生成示意"` captions (non-commercial clean canvases—in fact, '
-        'flag repetitive small-text AI/attribution stamps as a tell!). Inspect every deterministic `layout_clues` '
-        'flag directly against the pixels: flag **unfinished half-width diagrams leaving a dead empty side '
-        '(`lopsided_band`)** separately from intentional breathing room, and flag **thin (`< 2pt`) slanted straight '
-        'arrows or diagonal arrows pinching into one point (`diagonal_thin_connector`)** (`native_repair` → elbow '
-        'bends or bold `>= 2pt` clear arrows). Also flag cover-to-body mood/brightness whiplash, mixed conflicting '
-        'media (e.g. gritty documentary photography + warm-ochre AI storybook paintings), waxy AI faces, visible '
-        'stock watermarks, unrelated abstract props, split single-sentence text-box gaps, or repeated photos across '
-        'slides (including cover→closing). Do NOT award `8/8/8/8 ready` when the deck feels off-tone, synthetic, or '
-        'unbalanced. When judging `reference_verdicts`, score `transferred` when a reference\'s structural/spatial '
-        'decision clearly serves the page (even if a conflicting local motif was omitted for data honesty). Keep '
-        'every JSON text field crisp and non-repetitive (1–2 tight sentences).'
+        '\nINDEPENDENT VISUAL REVIEW LENS: First infer from `request.json` what style, tone, polarity, density, '
+        'and visual medium genuinely **fit** this specific task and audience—without enforcing any preset aesthetic '
+        'preference (do not penalize consistent light or dark polarity when it fits the task). Judge both visual '
+        'coherence (flag abrupt cover-to-body mood/brightness whiplash or incompatible mixed visual media) and '
+        'finished design craft (neither generic templates nor barebones under-designed austerity). Classify plain '
+        'text boxes and multi-column text lists honestly as `text_only`, NEVER `native_schematic: sufficient`. '
+        'Do NOT demand CC-license footers or `"AI 生成 / 生成示意"` captions (non-commercial clean canvases; flag '
+        'repetitive small-text AI/attribution stamps as a tell). Inspect every deterministic `layout_clues` flag '
+        'against the pixels and treat objective defects as `required` (never downgrade to `suggestion`): '
+        '**bare/empty single-sentence slides (`bare_slide`)**, **tight label/axis collisions (`text_near_collision`)** '
+        'or labels placed on the misleading side of a gridline, **header-vs-column alignment breaks** and accidental '
+        'edge/indentation slips, **footer baseline drift (`footer_baseline_drift`)**, **unfinished half-width '
+        'diagrams leaving a dead empty side (`lopsided_band`)**, and **thin (`< 2pt`) slanted straight arrows or '
+        'pinching diagonal arrows (`diagonal_thin_connector`)**. Also check synthetic artifacts, visible stock '
+        'watermarks, split single-sentence text-box gaps, and repeated photos across slides (incl. cover→closing). '
+        'Do NOT award `8/8/8/8 ready` when the deck has bare empty slides, off-tone whiplash, or objective formatting '
+        'breaks. Score `reference_verdicts` as `transferred` when a reference\'s structural/spatial decision clearly '
+        'serves the page. Keep every JSON text field crisp and non-repetitive (1–2 tight sentences).'
     ]
     if has_director_brief:
         parts.append(

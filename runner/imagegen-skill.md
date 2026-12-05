@@ -14,10 +14,10 @@ Use the exposed built-in image generation tool (`image_gen` / `pptx_generate_ima
 
 ## Prompting for fit and realism
 - Match the **aspect ratio** of the target slot (e.g. wide 16:9 for full-bleed plates) and request clean negative space where native text will sit—no text, watermarks, or logos inside the image.
-- Tailor lighting, colour temperature, setting, and human subjects to **this specific topic and audience** (do not reuse one generic cool-grey architectural prefix across every slide, and do not insert abstract glass prisms/glowing wires where unrelated).
+- Tailor lighting, colour temperature, setting, and subjects to **this specific topic and audience** (avoid generic unrelated props or a single recycled aesthetic prefix).
 - When generating a realistic scene, describe candid framing, natural available light, ordinary details, and realistic imperfections; consider hands/objects or openly illustrative styles when faces look artificial.
 
 ## Saving, checking, and disclosing
 - Copy/move the selected output from `$CODEX_HOME/...` into a versioned task-local path (never overwrite earlier assets), register it in `assets/index.json`, and inspect the pixels at placement scale (`asset_check` with `realism=true` for photo-style generations).
 - Do **not** paste redundant `"AI 生成 / 生成示意 / 概念插画"` small-text labels under editorial/mood images on slides or clutter speaker notes with disclaimers (only preserve factual honesty: never present a generated image as a real benchmark screenshot, real person's news photo, or historical evidence).
-- Keep ONE cohesive visual medium across the deck: never mix gritty real documentary photographs with warm-yellow/ochre painterly AI storybook drawings.
+- Keep the visual medium and lighting cohesive with the rest of the deck instead of mixing incompatible styles across slides.
