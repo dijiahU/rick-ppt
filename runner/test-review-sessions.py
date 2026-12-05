@@ -383,14 +383,19 @@ class ReviewRecoveryTests(unittest.TestCase):
     def test_design_reference_evidence_does_not_taint_blind_content_pass(self):
         (self.packet/'design-task.json').write_text('{"pages":[{"page_id":"p1","handoff":{"question":"PROPOSED PAGE TASK"}}]}')
         (self.packet/'design-references.json').write_text('{"available":true,"author_application":"Do not use this as a verdict"}')
-        (self.packet/'design-reference-images').mkdir();(self.packet/'design-reference-images/R1.png').write_bytes(b'ACTUAL REFERENCE IMAGE')
+        (self.packet/'design-reference-images').mkdir()
+        (self.packet/'design-reference-images/R1.png').write_bytes(b'ACTUAL REFERENCE IMAGE')
+        (self.packet/'design-reference-images/R2.webp').write_bytes(b'WEBP REFERENCE IMAGE')
+        (self.packet/'design-reference-images/R3.jpeg').write_bytes(b'JPEG REFERENCE IMAGE')
         (self.packet/'audience-notes.json').write_text('{"pages":[{"text":"Design source and actual speaker notes"}]}')
         self.review()
         roots={name.split('-1')[0]:root for name,root,_ in self.calls}
         first=roots['content-first'];evidence=roots['content-evidence'];visual=roots['visual']
         self.assertFalse((first/'design-references.json').exists());self.assertFalse((first/'audience-notes.json').exists())
+        self.assertFalse((first/'design-reference-images/R2.webp').exists())
         self.assertFalse((evidence/'design-references.json').exists());self.assertTrue((evidence/'audience-notes.json').is_file())
         self.assertTrue((visual/'design-reference-images/R1.png').is_file());self.assertTrue((visual/'design-references.json').is_file())
+        self.assertTrue((visual/'design-reference-images/R2.webp').is_file());self.assertTrue((visual/'design-reference-images/R3.jpeg').is_file())
         self.assertFalse((first/'design-task.json').exists());self.assertFalse((evidence/'design-task.json').exists())
         self.assertTrue((visual/'design-task.json').is_file())
 
