@@ -16,7 +16,7 @@ temporary=queue/(identifier+'.pending')
 temporary.write_text(json.dumps({'args':sys.argv[1:]}))
 os.replace(temporary,request)
 reply=queue/(identifier+'.reply.json')
-reply_timeout=180 if sys.platform=='linux' else 85
+reply_timeout={'linux':180,'darwin':180}.get(sys.platform,85)
 deadline=time.monotonic()+reply_timeout
 while time.monotonic()<deadline:
     if reply.is_file():

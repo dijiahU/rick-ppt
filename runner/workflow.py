@@ -1,5 +1,6 @@
 """Content-first native authoring with isolated, version-bound audience reviews."""
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import signal
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -436,6 +438,16 @@ class Execution:
             lease_check=lease.check,input_revision=lambda:self.journal.state['input_revision'] if self.journal else 0,
             deadline=self.deadline)
 
+    def _render_requests(self, root, **kwargs):
+        render = getattr(getattr(self, 'bridge', None), 'render_requests', None)
+        if not callable(render):
+            return
+        kwargs['prefer_powerpoint'] = sys.platform == 'darwin' and self.cfg.get('macos_powerpoint_render', True) is not False
+        parameters = inspect.signature(render).parameters
+        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+            kwargs = {key: value for key, value in kwargs.items() if key in parameters}
+        render(root, **kwargs)
+
     def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None):
         """One isolated app-server phase with continuous host brokers and steering."""
         root=Path(root or self.job);phase_id=uuid.uuid4().hex
@@ -535,10 +547,8 @@ class Execution:
             if (public or chat_ids) and self.conversation:self.conversation.assistant(value,scope=name+'-'+phase_id)
         render_lock = threading.Lock()
         def pump_renders():
-            render = getattr(getattr(self, 'bridge', None), 'render_requests', None)
-            if callable(render):
-                with render_lock:
-                    render(root, trajectory=self.trajectory, tick=self.lease.check)
+            with render_lock:
+                self._render_requests(root,trajectory=self.trajectory,tick=self.lease.check)
 
         def _run_pumping_renders(fn):
             stop = threading.Event()
@@ -927,8 +937,8 @@ class Execution:
                 now=time.monotonic()
                 if now>self.deadline or now-started>timeout:raise TimeoutError('Presentation stage exceeded its time budget: '+name)
                 self.lease.check()
-                if self.trajectory is not None:self.bridge.render_requests(root,trajectory=self.trajectory,tick=self.lease.check)
-                else:self.bridge.render_requests(root)
+                if self.trajectory is not None:self._render_requests(root,trajectory=self.trajectory,tick=self.lease.check)
+                else:self._render_requests(root)
                 importer.poll(activity);self.trace.poll(trace_stream)
                 record(self.trajectory,'poll',trajectory_stream)
                 record(self.trajectory,'sample',root)

@@ -102,6 +102,7 @@ def environment(job):
     allow=('PATH','LANG','LC_ALL','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
     result={k:v for k,v in os.environ.items() if k in allow}
     result['PATH']='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+    if sys.platform=='darwin':result['PPTX_RENDER_TIMEOUT_SECONDS']=os.environ.get('PPTX_RENDER_TIMEOUT_SECONDS','210')
     if sys.platform=='linux':result['PATH']=str(ROOT.parent/'deploy/bin')+':/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
     if sys.platform=='linux':result['PPTX_RENDER_TIMEOUT_SECONDS']='210'
     if sys.platform=='linux':
@@ -260,10 +261,10 @@ def prepare(cfg):
 def sandbox(cfg,job,command):
     return ['codex',*permission_args(cfg,job),'sandbox','-P','pptx_job','-C',str(job),'--',*command]
 
-def render_requests(job,trajectory=None,tick=None):
+def render_requests(job,trajectory=None,tick=None,prefer_powerpoint=False):
     queue=job/'render-requests'
     qfd=os.open(queue,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    try: _render_requests_fd(job,qfd,trajectory=trajectory,tick=tick)
+    try: _render_requests_fd(job,qfd,trajectory=trajectory,tick=tick,prefer_powerpoint=prefer_powerpoint)
     finally: os.close(qfd)
 
 def _publish_render_reply(qfd,reply,result):
@@ -306,7 +307,7 @@ def _release_render_staging_memory():
             trim.argtypes=[ctypes.c_size_t];trim.restype=ctypes.c_int
             trim(0)
 
-def _render_requests_fd(job,qfd,trajectory=None,tick=None):
+def _render_requests_fd(job,qfd,trajectory=None,tick=None,prefer_powerpoint=False):
     from trajectory import record as capture
     names=set(os.listdir(qfd))
     for name in sorted(names)[:1000]:
@@ -335,11 +336,14 @@ def _render_requests_fd(job,qfd,trajectory=None,tick=None):
             from render_inputs import render_input,publish_pdf
             from progress import read_scoped
             frozen_bytes,render_environment=render_input(job,source)
-            if selected_page is not None:
+            use_powerpoint=(sys.platform=='darwin' and prefer_powerpoint and selected_page is None
+                            and os.environ.get('PPTX_MACOS_POWERPOINT_RENDER')!='0')
+            if selected_page is not None or use_powerpoint:
                 import io,zipfile,xml.etree.ElementTree as ET
                 with zipfile.ZipFile(io.BytesIO(frozen_bytes)) as archive:
                     presentation=ET.fromstring(archive.read('ppt/presentation.xml'))
-                count=len(presentation.findall('.//{http://schemas.openxmlformats.org/presentationml/2006/main}sldId'))
+                count=len(presentation.findall('./{*}sldIdLst/{*}sldId'))
+            if selected_page is not None:
                 if selected_page>count:raise ValueError('Requested PDF page is outside the presentation')
                 render_environment['exported_pages']=[selected_page]
             input_stage=tempfile.TemporaryDirectory(prefix='pptx-render-input-')
@@ -350,8 +354,8 @@ def _render_requests_fd(job,qfd,trajectory=None,tick=None):
             (font_dir/'fonts.conf').write_text('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include>/etc/fonts/fonts.conf</include><dir>/fonts</dir><cachedir>/tmp/font-cache</cachedir></fontconfig>')
             render_environment['font_files']=actual_font_records
             render_environment['measurement_environment']='Task-local verified font files shared with production renderer; geometry remains an estimate'
-            frozen_source=input_dir/source.name;frozen_source.write_bytes(frozen_bytes)
             if sys.platform=='linux':
+                frozen_source=input_dir/source.name;frozen_source.write_bytes(frozen_bytes)
                 from linux_render import render,renderer_version
                 _release_render_staging_memory()
                 capture(trajectory,'artifact',frozen_bytes,source.name,'render-input',{'request_id':identifier,**render_environment})
@@ -374,6 +378,36 @@ def _render_requests_fd(job,qfd,trajectory=None,tick=None):
                 result={'returncode':converted.returncode,'stdout':converted.stdout[-2000:],'stderr':converted.stderr[-2000:],'environment':render_environment,'timings':timings}
                 _publish_render_reply(qfd,reply,result)
                 continue
+            if use_powerpoint:
+                import macos_powerpoint_render
+                try:
+                    pdf,metadata=macos_powerpoint_render.render_pdf(
+                        frozen_bytes,stem=source.stem,expected_pages=count,
+                        requested_fonts=render_environment.get('requested_fonts',()),
+                        job_font_records=actual_font_records,tick=tick)
+                except BaseException:
+                    input_stage.cleanup()
+                    raise
+                if pdf is not None:
+                    input_stage.cleanup()
+                    timings={'powerpoint_pdf_seconds':metadata['powerpoint_pdf_seconds']}
+                    render_environment.update({key:metadata[key] for key in
+                                               ('renderer_image','renderer_version','font_diagnostics')})
+                    request_ref={'request_id':identifier}
+                    capture(trajectory,'emit','render.input',{**request_ref,'name':source.name,'source_sha256':render_environment['source_sha256']})
+                    capture(trajectory,'artifact',frozen_bytes,source.name,'render-input',{**request_ref,**render_environment})
+                    publish_pdf(job,destination,source.stem+'.pdf',pdf)
+                    result={'returncode':0,'stdout':'','stderr':''}
+                    capture(trajectory,'emit','render.result',{**request_ref,**result})
+                    capture(trajectory,'emit','render.environment',render_environment)
+                    capture(trajectory,'emit','render.output',{**request_ref,'name':source.stem+'.pdf','size':len(pdf)})
+                    capture(trajectory,'artifact',pdf,source.stem+'.pdf','render-output',request_ref)
+                    capture(trajectory,'emit','render.timing',{**request_ref,**timings})
+                    result.update(environment=render_environment,timings=timings)
+                    _publish_render_reply(qfd,reply,result)
+                    continue
+                capture(trajectory,'emit','render.powerpoint_fallback',{'request_id':identifier,'reason':metadata})
+            frozen_source=input_dir/source.name;frozen_source.write_bytes(frozen_bytes)
             source_arg='/input/'+source.name
             output_arg='/output'
             command=['/usr/local/bin/docker','run','--rm','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','2g','--cpus','2','--user',f'{os.getuid()}:{os.getgid()}','--tmpfs','/tmp:rw,nosuid,nodev,size=512m',
@@ -436,7 +470,8 @@ def run_with_renderer(cfg,job,command,timeout=150,tick=None,media_broker=None,tr
                 if tick:tick()
                 media_broker.poll()
                 font_broker.poll()
-                render_requests(job,trajectory=trajectory,tick=tick)
+                render_requests(job,trajectory=trajectory,tick=tick,
+                                prefer_powerpoint=sys.platform=='darwin' and cfg.get('macos_powerpoint_render',True) is not False)
                 from trajectory import record as capture
                 capture(trajectory,'sample',job);time.sleep(.2)
             if tick:tick()
