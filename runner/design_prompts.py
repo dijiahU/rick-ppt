@@ -51,6 +51,7 @@ DIRECTOR_SCHEMA = {
             'required': [
                 'register',
                 'core_concept',
+                'blind_genre_test',
                 'allow_warm_ground',
                 'warm_ground_reason',
                 'rejected_palettes',
@@ -67,6 +68,7 @@ DIRECTOR_SCHEMA = {
                     'enum': ['restrained', 'standard', 'expressive', 'celebratory'],
                 },
                 'core_concept': {'type': 'string', 'maxLength': 480},
+                'blind_genre_test': {'type': 'string', 'maxLength': 320},
                 'allow_warm_ground': {'type': 'boolean'},
                 'warm_ground_reason': {'type': 'string', 'maxLength': 240},
                 'rejected_palettes': {
@@ -237,30 +239,33 @@ User request:
 {req_json}
 {attachments}{vault_block}
 Creative mandate & guardrails:
-1. **Invent an unmistakable `core_concept` & visual world FIRST**:
-   - Start from the soul of THIS topic, audience, occasion, and viewing room (bright reading room vs. dim auditorium/stage vs. product showroom vs. classroom vs. lively social gathering).
-   - **`core_concept`**: Articulate ONE original, topic-born visual thesis, metaphor, or artistic point of view that unifies the deck (drawn from its real artefacts, craft tradition, architecture, cinema, print publications, instruments, or sensory texture—never a hollow phrase like "clean minimalist layout" or "modern professional"). Ask: *If an acclaimed graphic designer, exhibition curator, or publication art director (e.g. Pentagram, The Pudding, Dieter Rams, Kinfolk, GO OUT, Swiss technical monograph, museum catalog) were commissioned for THIS brief, what surprising, deeply fitting visual idea would they invent?*
-   - **Originality across every genre**: Expressiveness adapts to the genre rather than vanishing in serious topics—a lecture/paper can feel thrilling through ingenious visual intuition, spatial schematics, bold typographic tension, and crisp Swiss/Tufte diagram craft; a product launch through dramatic scale, kinetic cropping, and tactile material contrast; a live talk or personal story through cinema, poetry, unexpected metaphor, and emotional pacing.
-   - `feeling` names genuine human emotion/atmosphere (e.g. 烟火暖意、敬畏、惊奇、屏息、顿悟、笃定、松弛愉悦), never generic style adjectives.
-   - `wrong_looks` names both AI-template clichés AND the "competent-but-boring" safe version that would drain life from this topic.
-2. **Dedicated Color Workflow — REJECT cliché/AI palettes BEFORE deriving (`visual_direction`)**:
-   - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly—do not artificially downgrade lively, narrative, cultural, or showcase topics to timid conservatism.
-   - **Step 2a (`rejected_palettes`, 2–3 concrete rejections)**: Explicitly discard the most mediocre and AI-default palettes for this topic and WHY—specifically avoid reflexively recycling **warm-cream/ivory paper (`#F5F2EC`/`#F5F3ED`) + pale beige/sage card fills + slate-navy & burnt-terracotta**, dusty teal/sage, default navy+orange tech templates, purple-blue gradients, dark-neon glow, or charcoal+crimson clichés.
-   - **Step 2b (`allow_warm_ground`, default `false`)**: Set `true` ONLY when this specific subject has an unmistakable, concrete reason (e.g. archival parchment, sunlit culinary editorial, warm film stock—never vague "friendly/warm").
-   - **Step 2c (`palette_hex` + `palette_rationale` + `surface_and_palette`)**: Derive a brave, cohesive, high-contrast palette from THIS subject's real world (light, objects, materials, photography), to be refined once real external visuals are curated.
-   - **`signature_devices` & `quiet_system`**: Invent fresh recurring visual devices tailored to *this* deck—do **NOT** automatically reuse "1pt ruler line + single-side dark gradient scrim" on every unrelated deck unless that geometry specifically belongs to this subject!
-3. **Design memorable peak pages, bold visual variety & per-page dual rejection (`page_blueprint`)**:
+1. **One topic, one yardstick — decode THIS subject's own nature FIRST (`core_concept` + `blind_genre_test`)**:
+   - **Never force a topic into a rigid preset bucket** (e.g. "TED/live talk = dark blue-black", "lifestyle = must be warm", "serious = must be dry"). Not all talks, stories, courses, or arts share one mood! Instead, derive this specific deck's coordinates fresh from its **subject matter, speaker voice, sensory world, audience, and occasion**:
+     - *Sensory & emotional spectrum*: Should this deck feel warm or cool, bright or deep, appetizing/inviting or crisp/solemn, breezy/intimate or structured/ceremonial, playful or grave? **Let the subject's genuine emotional truth outrank generic room assumptions or fear of warm/light grounds.** (For instance, warm everyday food should never feel like a cold blue-black thriller or memorial; whereas a solemn legal/historical inquiry *can* legitimately call for restraint, darkness, or documentary monochrome.)
+     - *What earns closeness & belief (carrier balance)*: Decide honestly what pulls *this* audience in—real-world authenticity & tangible anchors (vivid true-color photographs, real people/stills, physical artefacts like menus/tickets/notes/maps/screenshots), precise quantitative/technical diagrams, bold abstract/typographic/artistic expression (for conceptual, mathematical, philosophical, or avant-garde topics), or a deliberate mix (naming which slides stay real vs. abstract).
+   - **`core_concept`**: Articulate ONE original, topic-born visual thesis or artistic point of view that feels genuinely pleasing and unmistakably made for THIS brief (never hollow labels like "clean minimalist layout" or "modern professional"). Ask: *Will a real viewer in the target audience both immediately feel the right emotional atmosphere AND genuinely think it looks good?*
+   - **`blind_genre_test`**: Complete this exact gut-check: *"If a viewer blurs out every word and sees only the background polarity, color temperature, and hero imagery, what subject and feeling will they guess first?"* That guess MUST match THIS topic—never settle for "consistent dark mood" if the mood evokes the wrong world.
+   - `feeling` names genuine human emotion/atmosphere, never empty style labels.
+   - `wrong_looks` names BOTH recycled AI defaults AND topic-specific misfits (including the "technically tidy/clever yet emotionally cold, depressing, over-worked, or awkward" mistake for *this* subject).
+2. **Dedicated Color Workflow — REJECT formulaic recycling BEFORE deriving (`visual_direction`)**:
+   - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly to this topic's energy and audience.
+   - **Step 2a (`rejected_palettes`, 2–3 concrete rejections)**: What reads as "AI slop" is **recycling one formula across unrelated topics**—guard against **BOTH** extremes: (a) reflexively dumping **warm-cream `#F5F2EC`/`#F5F3ED` + pale beige/sage card boxes + slate-navy & burnt-terracotta**, AND (b) reflexively slapping **cold ink blue-black `#0F1419`/`#0E1520` + amber/red** onto every unrelated talk to look "cinematic" (even when the topic is warm, appetizing, bright, or cheerful!), plus dusty teal/sage, default navy+orange tech templates, purple-blue gradients, and dark-neon glow.
+   - **Step 2b (`allow_warm_ground`)**: **Warmth, brightness, richness, darkness, and monochrome are ALL legitimate when genuinely earned by THIS topic.** Do NOT avoid a warm or bright ground merely out of fear of AI clichés—set `allow_warm_ground: true` with a concrete subject reason whenever warm paper, daylight, culinary warmth, wood, fabric, or tactile intimacy truly serves the subject (just never pair it with cookie-cutter pale-beige card grids + navy/terracotta!). Set `false` when cool/crisp/neutral/deep grounds genuinely fit better.
+   - **Step 2c (`palette_hex` + `palette_rationale` + `surface_and_palette`)**: Derive a genuinely appealing, high-contrast palette from THIS subject's real world (light, objects, ingredients, materials, photography), noting colors—and even overall light↔dark / cool↔warm polarity—will be recalibrated once real visuals are curated.
+   - **`signature_devices` & `quiet_system`**: Invent fitting recurring visual touches tailored to *this* deck—keep them tasteful and genuinely attractive (never force gimmicky notched/clipped photo corners, heavy box-in-box nesting, or the same "1pt ruler + side dark gradient" skin across unrelated topics).
+3. **Design memorable peak pages, honest simplicity & per-page dual rejection (`page_blueprint`)**:
    - {page_rule}
-   - **1–3 unforgettable `peak` showcase pages** (scale to deck length—1 peak on a 1–3 slide deck, 2–3 on fuller decks): Give your peak pages genuine artistic ambition and visual surprise—unexpected scale contrast, typographic drama, figure-ground tension, tactile artefact composition, layered photographic framing, conceptual visual metaphors, or ingenious bespoke diagrams (your engineer can drop to raw native DrawingML / OOXML whenever helper primitives aren't expressive enough!). Do NOT settle for uniform "left text + right photo" or "top title + 3 thin hairline rows" across the whole deck.
-   - **Rhythm & polarity**: Vary composition, focal scale, density, and visual energy across consecutive slides (`peak` / `working` / `rest`). Keep cover-to-body mood and lighting cohesive (never open with a moody cinematic cover and abruptly snap into bright pastel/beige consulting matrices).
+   - **1–3 unforgettable `peak` showcase pages** (scale to deck length—1 peak on a 1–3 slide deck, 2–3 on fuller decks): Give your peak pages genuine appeal, artistic fit, and visual surprise—remember that *"inventive"* means deeply right and moving, **NOT** awkward or over-engineered! When a subject is human, sensory, or documentary, letting a vivid real photograph breathe at generous scale beats shrinking it into a tiny dark-boxed stamp or forcing a dry 2D quadrant / Venn diagram / matrix onto a story. When a subject is technical, quantitative, or abstract, ingenious schematics, typographic tension, and custom DrawingML / OOXML craft shine.
+   - **Rhythm & polarity**: Vary composition, focal scale, density, and visual energy across consecutive slides (`peak` / `working` / `rest`). Keep cover-to-body mood cohesive—never open with one emotional world and jarringly snap into an unrelated corporate template.
    - **Per-page dual rejection (REQUIRED on EVERY page row)**:
-     - `rejected_layout`: name the mediocre / typical AI layout you reject for this page (e.g. 3 equal pale-tinted cards, plain title + 01/02/03 hairline list, safe symmetric 50/50 split, bare single-sentence slide).
-     - `rejected_palette`: name the mediocre / typical AI color/surface habit you reject on this page (e.g. pale beige cards on cream, muted dusty-teal pills, glowing neon borders, dark cover flipping to pastel body).
+     - `rejected_layout`: name the mediocre / typical AI layout you reject for this page (e.g. 3 equal pale-tinted cards, plain title + 01/02/03 hairline list, safe symmetric 50/50 split, forced quadrant/Venn diagram on a narrative story, shrunk photos inside nested boxes, bare single-sentence slide).
+     - `rejected_palette`: name the mediocre / typical AI color/surface habit you reject on this page (e.g. pale beige cards on cream, cold blue-black slapped onto a warm subject, arbitrary desaturation to mourning monochrome, glowing neon borders).
      - `color_plan`: concrete ground, ink, and accent assignment for this page.
-   - **One cohesive visual world & active art-direction for imagery (`image_prompt_seed`)**:
+   - **Real-world authenticity, visual cohesion & active art-direction (`image_prompt_seed`)**:
      - Give every slide purposeful visual craft—no flat solid-color slides holding only an isolated sentence (`bare_slide`).
-     - Keep visual medium and lighting cohesive (never mash real documentary photography directly next to clashing oversaturated warm-yellow AI storybook drawings, waxy AI faces, glass prisms, or crude primitive-shape pictograms).
-     - **Use `image_prompt_seed` actively when it elevates art direction**: Don't force yourself to settle for mundane stock photos when a slide calls for an evocative bespoke visual! Whenever a cohesive studio still-life, macro sensory shot, conceptual photographic metaphor, editorial collage, architectural lighting study, technical cutaway, or unified art medium (e.g. printmaking, paper-cut, gouache, risograph—consistent across its role in the deck) will make the page extraordinary, write a crisp, art-directed `image_prompt_seed` (lighting, lens/texture, framing, negative space for type, palette alignment). Leave empty only for slides driven by authentic supplied/real-world evidence photos or pure native vector/data craft.
+     - **Put authentic grounding front and center when the topic calls for real life**: On topics rooted in people, food, places, travel, history, products, or lived experience, anchor **cover (P01), key emotional moments, and closing** with real, specific, vivid photographs, authentic portraits/stills, or tangible real-world artefacts—keep their natural, appetizing/true color and give them generous room! Do **NOT** desaturate lively subjects to cold black-and-white or swap them for anonymous dark silhouettes unless solemnity/archival history genuinely warrants monochrome.
+     - Keep visual medium cohesive (never mash real documentary photography next to clashing oversaturated warm-yellow AI storybook drawings, waxy AI faces, glass prisms, or crude primitive-shape pictograms).
+     - **Use `image_prompt_seed` purposefully**: Leave empty when authentic real-world photos, supplied evidence, or pure native vector/data craft serve best; write a vivid, palette-aligned `image_prompt_seed` when a conceptual, atmospheric, surreal, or unified custom art visual genuinely elevates the story beyond available real photography.
      - Non-commercial personal use: prefer the strongest clean fitting imagery (skip only visible stock watermarks); do not waste turns hunting CC badges or stamping redundant `"AI 生成 / 生成示意"` captions on slides.
    - `research_needs`: Specify exact verified facts/numbers, real examples, and distinct photography/visual leads (never invent unverified facts—flag what needs verification).
 4. **Live outside reference search directions (`outside_reference_directions`)**:
@@ -425,18 +430,20 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         '`some_tells`, or `obviously_generated`) and list concrete visible tells in `realism_tells` (empty list if '
         'convincing). Use `realism_verdict: "not_applicable"` and `realism_tells: []` for posters, templates, or '
         'scientific schematics.\n'
-        '4. **Derive `refined_palette` from the topic and REAL selected visuals (anti-AI color gate)**: Choose confident, '
-        'high-contrast, subject-authentic 6-digit hex codes (`background`, `text`, `muted`, `primary`, `accent`) and confirm '
-        'they do **NOT** slip back into `visual_direction.rejected_palettes` or generic AI defaults (unmotivated warm-cream '
-        '`#F5F2EC` + navy & terracotta, dusty teal/sage, purple-blue gradients, muddy low-contrast schemes). Keep '
-        'cover-to-body lighting and temperature unified with the ACTUAL selected hero photo. Keep `muted` legible at '
-        '4-meter projection distance, and reject any image whose visual medium clashes with the deck.\n'
+        '4. **Derive `refined_palette` — LET REAL MATERIALS OVERRIDE BLIND TURN-1 GUESSES**: Your Turn-1 palette was '
+        'chosen *before* seeing real imagery. If the strongest authentic photos, stills, or external references naturally '
+        'carry a brighter, warmer, richer, or starker tone that fits this subject better than Turn-1\'s initial guess, '
+        '**do NOT reject great bright/warm references or shrink/desaturate real photos to defend a wrong Turn-1 background!** '
+        'Explicitly flip or recalibrate `refined_palette` (light↔dark, cool↔warm) to honor the real topic and selected '
+        'visuals, and state the adjustment in `rationale`. Avoid formulaic AI recycling in BOTH directions (neither '
+        'unmotivated `#F5F2EC` cream + pale beige card boxes + navy/terracotta, nor indiscriminate cold ink blue-black '
+        '`#0F1419`/`#0E1520` on warm/lively topics). Keep `muted` legible at 4-meter projection distance and keep medium cohesive.\n'
         '5. **Design with your eyes open (`blueprint_upgrades`, 0–6 entries)**: Your Turn-1 `design-brief.json` was written '
         '*blind* before seeing these real references and photographs. Now that the actual visual sparks are in front of you, '
-        'sharpen and **elevate** up to 6 key/peak pages (or skip with `[]` if none add value on a tiny/strictly scoped deck) '
-        'whose initial idea now looks too safe or generic—cite selected `#id`(s) from `selected` (`inspired_by`) and describe '
-        'the exact upgraded composition, typographic tension, artefact craft, or bespoke visual concept (`upgraded_idea`) the '
-        'engineer should build instead!\n'
+        'sharpen and **elevate** up to 6 key/peak pages (or skip with `[]` if none add value on a tiny/strictly scoped deck)—'
+        'cite selected `#id`(s) from `selected` (`inspired_by`) and replace any safe, cramped, awkward, or tone-mismatched '
+        'sketch (e.g. shrunk photos trapped in boxes, gimmicky clipped corners, cold monochrome on lively topics, or dry '
+        'quadrants/Venn diagrams forced onto a human story) with genuinely appealing, topic-authentic `upgraded_idea` direction!\n'
         'Use the exact `id` and `file` strings from the candidate manifest above. Return ONLY the JSON object.'
     )
 
@@ -492,13 +499,17 @@ def build_persistent_critique_prompt(
         '`7` = clean, usable, error-free, but predictable/forgettable; `8` = genuinely authored craft with real visual '
         'invention, tension, emotional resonance, and memorable peak presence; `9+` = award-caliber).\n'
         'Check these four essentials:\n'
-        '- **Idea fidelity & anti-mediocrity (CRITICAL)**: Did the engineer actually realize the bold `visual_idea`, '
-        '`signature_devices`, borrowed reference principle, or `blueprint_upgrades` planned for this page—OR did they chicken '
-        'out and flatten it into a plain rectangular box, safe 50/50 split, or generic thin-line bullet list? If a peak page '
-        'feels timid or watered down, issue a concrete `FIX_NOW` showing ONE daring compositional, typographic, visual, or '
-        'native-OOXML upgrade (they can use raw DrawingML `op: "xml"` / `lxml` or bespoke art whenever helpers fall short).\n'
-        '- **Style, imagination & empathy fit**: Does the palette, imagery, craft depth, and voice feel unmistakably invented '
-        'for THIS audience and viewing room—never slick AI-default templates, recycled house skins, or cold stock flatness?\n'
+        '- **Topic-native mood, real beauty & authenticity FIRST (challenge even your own Turn-1 premise!)**: Blur the text '
+        'mentally—do the background color, warmth/coolness, brightness, and imagery **immediately feel like THIS topic**? '
+        'Never rubber-stamp a mood merely because it is "consistent" or followed Turn-1\'s brief: if the ground feels '
+        'depressing, overly cold (e.g. generic ink blue-black `#0F1419` on warm/appetizing topics), overly frivolous on a '
+        'solemn topic, or simply **unattractive / awkward** to a real viewer (shrunk great photos trapped inside dark boxes, '
+        'gimmicky notched/clipped corners, nested box frames, lifeless monochrome/anonymous silhouettes replacing vibrant '
+        'real subjects, or dry 2D quadrants/Venn diagrams forced onto human stories), call for a bold course-correction now!\n'
+        '- **Idea fidelity & anti-mediocrity**: Where the planned concept truly fits and elevates the page, check whether '
+        'the engineer actually brought it to life—OR flattened it into a plain rectangular table, timid 50/50 split, or '
+        'generic thin-line bullet list. Give concrete `FIX_NOW` upgrades (they can use raw DrawingML `op: "xml"` / `lxml` '
+        'or generous clean imagery whenever helpers fall short).\n'
         '- **Visual hierarchy, rhythm & real visuals**: Flag walls of dense text, bare empty single-sentence slides, tiny crude '
         'primitive-shape icons acting as the sole focal point, synthetic-looking AI people, or consecutive slides wearing the '
         'same layout skeleton when their jobs differ.\n'
@@ -586,7 +597,7 @@ You are a demanding art director inspecting rendered slides ({pages}). Judge onl
 The deck: {brief}
 
 {references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
-- **Creative ambition, idea fidelity & anti-AI originality**: Judge whether the deck shows **genuine imagination, conceptual ingenuity, and artistic craft**—not merely safe, error-free tidiness—for restrained genres and expressive genres alike. Check whether rendered pixels honored the deck's `core_concept`, `blueprint_upgrades`, and each page's `page_plan` rejections (`average` layout AND `rejected_palette` colors). **Catch flattened ideas**: if a planned peak page or inventive device was watered down into a plain rectangular table, timid 50/50 split, or generic thin-line bullet list, call it out and give a concrete bolder move! Flag AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted card boxes + slate-navy/terracotta or dusty sage/teal, purple-blue gradients, muddy low-contrast palettes), abrupt **cover-to-body mood/brightness whiplash**, or conflicting mixed media (real documentary photo + clashing warm-yellow AI storybook drawings). Reserve `8+` for genuinely memorable, authored craft (`7` = tidy & error-free but forgettable).
+- **Topic-native fit, real appeal & anti-formula originality**: Derive your standard dynamically from THIS specific topic—never assume one preset mood fits all talks, stories, or technical decks—for restrained genres and expressive genres alike. Run the **blur-the-text gut-check**: do ground brightness, color temperature, and imagery genuinely evoke THIS topic's world and look **genuinely attractive and inviting to its real audience**—not merely "non-formulaic" or "consistent"? Flag BOTH timid AI defaults (unmotivated `#F5F2EC` warm-cream + pale tinted card boxes + navy/terracotta, indiscriminate cold ink blue-black `#0F1419`/`#0E1520` slapped onto warm/lively topics, purple-blue gradients) AND over-worked awkwardness (good real photos shrunk into dark nested boxes, gimmicky notched/clipped corners, arbitrary monochrome/anonymous silhouettes draining real warmth, or dry quadrants/Venn diagrams forced onto human stories). Check whether rendered pixels honored fitting `core_concept` / `blueprint_upgrades` (catching flattened plain boxy tables/lists) and each page's `page_plan` rejections (`average` AND `rejected_palette`). Flag abrupt **cover-to-body mood/brightness whiplash** or conflicting mixed media. Reserve `8+` for genuinely appealing, memorable, topic-true craft (`7` = tidy & error-free but forgettable).
 - **No AI slop, bare slides, dead voids, formatting breaks, or ugly arrows**: Flag **bare/empty slides** (`bare_slide`: flat solid-color canvas holding only an isolated sentence or two, with or without a tiny accent dash), generic consulting/SaaS template flatness on emotional/live talks (3-column summary grids, uniform flat pale-tinted text rectangles impersonating diagrams, identical card grids, repeated split skeletons), unrelated abstract props (glass prisms, glowing wires), waxy AI portraits, primitive-shape pictograms, visible stock watermarks, redundant `"AI 生成 / 生成示意"` caption stamps or forced CC-license footers, **objective formatting breaks** (column header misaligned with its data column, accidental inconsistent indentation, chart label colliding with axis ticks or placed on the wrong side of a reference line, footer baseline drift), unfinished half-width diagrams leaving a dead empty side (`lopsided_band`), and thin (`< 2pt`) slanted converging straight arrows (`diagonal_thin_connector` → orthogonal `elbow` bends or bold `>= 2pt` clear arrows).
 - **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. If APPLIED BORROWING PRINCIPLES are listed, verify whether the structural relation actually transferred (`transferred` / `partial` / `generic`). Check contrast of all footers/labels over photos.
 - **Hard constraints**: Font choice is open ({fonts}; script must match language—e.g. Japanese needs a Japanese face, never SimSun). Tinted or warm grounds are fine when set as the deck's declared background in `deck-style.json`. Slides stay native and editable. Do not invent factual content changes.
@@ -648,17 +659,33 @@ def build_visual_review_addon(
 ):
     """Supplemental visual-review craft lens for Neon visual review."""
     parts = [
-        '\nINDEPENDENT VISUAL REVIEW LENS: First infer from `request.json` what style, viewing room (bright reading room '
-        'vs. dim stage/salon vs. product keynote vs. casual daytime gathering), polarity, palette, and visual medium '
-        'genuinely **fit** this specific task and audience. Check actual pixels (and any provided `surface_audit` '
-        'warnings) for **AI-default taste**: flag unmotivated recycled warm-cream/beige '
-        '`#F5F2EC` grounds + pale tinted card boxes + slate-navy & burnt-terracotta (or muted dusty teal/sage), '
+        '\nINDEPENDENT VISUAL REVIEW LENS — DYNAMIC TOPIC-NATIVE GUT-CHECK (FIRST, for new decks): '
+        'Before accepting the author\'s design choices, independently derive from `request.json` alone what emotional '
+        'temperature (warm vs. cool), brightness (light vs. deep), visual appeal, and primary immersion/evidence carrier '
+        '(real-world photographs/portraits/tangible anchors vs. analytical schematics vs. abstract/artistic craft vs. blend) '
+        'THIS specific subject deserves—never force every talk into dark mode or every topic into one fixed bucket. '
+        'Then run THREE fresh-eyes audience checks on the actual pixels: '
+        '(1) **Blur-the-text topic fit**: looking only at ground polarity, color temperature, and imagery, what subject and '
+        'emotion does the deck evoke? If it evokes the WRONG world (e.g. depressing cold ink blue-black `#0F1419` or mourning '
+        'monochrome on warm/appetizing/joyful stories; frivolous candy tones on solemn legal/historical inquiry; heavy dark '
+        'slabs on bright technical study), issue a **deck-level `needs_revision` (`visual_expression <= 6`)** even if every '
+        'slide is tidy, aligned, and internally consistent! '
+        '(2) **Genuine appeal ("does it actually look good?")**: stepping back as a real viewer in the target audience, is '
+        'the deck actually attractive and effortless to take in—not merely "non-AI" or "clever on paper"? Flag awkward '
+        'over-working (strong real photos shrunk into tiny stamps inside dark/grey nested boxes, gimmicky notched/clipped '
+        'photo corners, or dry 2D quadrants/Venn diagrams forced onto emotional/narrative points). '
+        '(3) **Proportional authenticity & grounding**: do the slides—especially cover, key pages, and closing—give full '
+        'presence to the carrier that makes *this* topic believable and relatable (vivid true-color real photos & real-world '
+        'anchors when rooted in life/people/food/places/products, honest diagrams when technical, expressive form when '
+        'conceptual/abstract)? Check pixels (and any provided `surface_audit` warnings) for **recycled formulaic taste** '
+        'in BOTH directions: unmotivated warm-cream `#F5F2EC` + pale tinted card boxes + slate-navy & burnt-terracotta '
+        '(note: warm/bright grounds themselves are fine when earned by the subject WITHOUT cookie-cutter card boxes!), '
+        'indiscriminate **cold ink blue-black `#0F1419`/`#0E1520` applied across unrelated talks**, dusty teal/sage, '
         'purple-blue gradients, dark-neon glow, or muddy low-contrast themes; flag **cover-to-body mood/brightness '
-        'whiplash** (e.g. dark moody cover snapping straight into bright beige/pastel consulting matrices); flag '
-        'consulting/SaaS template flatness on emotional live talks (3-column summary grids, uniform flat tinted text '
-        'rectangles impersonating diagrams); and flag conflicting mixed media (real documentary photo + oversaturated '
-        'warm-yellow AI storybook drawings), waxy AI faces, glass prisms/glowing wires, primitive-shape pictograms, '
-        'visible stock watermarks, and repeated photos across slides (incl. cover→closing). Classify plain text boxes '
+        'whiplash**; flag consulting/SaaS template flatness on emotional/narrative talks (3-column summary grids, uniform '
+        'flat tinted text rectangles impersonating diagrams); and flag conflicting mixed media (real documentary photo + '
+        'oversaturated warm-yellow AI storybook drawings), waxy AI faces, glass prisms/glowing wires, primitive-shape '
+        'pictograms, visible stock watermarks, and repeated photos across slides (incl. cover→closing). Classify plain text boxes '
         'and multi-column text lists honestly as `text_only`, NEVER `native_schematic: sufficient`. Do NOT demand '
         'CC-license footers or `"AI 生成 / 生成示意"` captions (non-commercial clean canvases; flag repetitive small-text '
         'AI/attribution stamps as a tell). Inspect every deterministic `layout_clues` flag against the pixels and treat '
