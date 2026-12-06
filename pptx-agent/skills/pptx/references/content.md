@@ -10,7 +10,8 @@ Produce verified `source-notes.md`, ordered `outline.json`, and v4 `decision-pla
 - **Keep precision intact**: preserve periods, units, denominators, conditions, and example labels (`"example"`, `"e.g."`).
 - **Respect scope**: honor supplied-only, offline, and scoped-edit limits. Keep private attachments and credentials out of public web queries.
 - **No production notes on slides**: never print `"待补"`, `"pending"`, or `"No entry for this day"`.
-- **Non-commercial personal use — no license-hunting OCD**: when a real public web/library image fits the mood and is clean (no visible Getty/Shutterstock/Alamy watermark, no paywall/login bypass), import and use it directly. Do **not** reject a great photo solely because its page lacks a CC license badge, do **not** spend extra turns verifying license legalese, and do **not** require forced CC-byline footers on slides.
+- **Copyrighted inspiration library — NEVER embed reference images**: captures and thumbnails saved under `references/pinterest/`, `references/design-web/`, and `references/browse/` (from `pptx_inspiration` or `pptx_browse`), plus V&A items marked `embeddable: false`, are strictly for extracting **palette, lighting, framing, negative space, and typography principles**. Never copy or embed them into final slides (`candidate_save.py` checks SHA-256 hashes and rejects delivery!).
+- **Non-commercial personal topic photos — clean canvases**: for actual slide visuals, prioritize CC0 / open-access collections (`pptx_open_images` items with `embeddable: true`), or clean watermark-free public web topic photos (no Getty/Shutterstock/Alamy watermarks, no paywall/login bypass). Do **not** clutter non-commercial slides with forced CC-byline footers.
 - **No redundant AI-generated captions**: never stamp `"AI 生成 / 生成示意 / 摄影式插画 / 概念插画"` small text under decorative/editorial images or bloat slides with disclaimers. Only preserve factual truth (never pass off a generated image as a real benchmark screenshot, real person's news photo, or historical evidence).
 </hard_boundaries>
 
@@ -24,7 +25,7 @@ Produce verified `source-notes.md`, ordered `outline.json`, and v4 `decision-pla
 
 | Need | Preferred Route |
 | :--- | :--- |
-| Real place, street, object, artwork, map, specimen, documentary scene/person | **Real photo first**: `pptx_open_images` (`openverse`, `wikimedia`, `met`, `artic`, plus `pexels`/`unsplash` when configured) or built-in web image search → import direct image URL via `web-media-proxy.py`. Skip watermarked previews. |
+| Real place, street, object, artwork, map, specimen, documentary scene/person | **Real photo first**: `pptx_open_images` (`openverse`, `wikimedia` CC BY-SA, `met` CC0, `cleveland` CC0 paintings/photos, `vam` design/posters—import **only** `embeddable: true` items! Plus `pexels`/`unsplash` when configured) or built-in web image search → import direct image URL via `web-media-proxy.py`. Skip watermarked previews. |
 | Original conceptual artwork / texture / mood plate when no fitting photo exists | Built-in image generation (`imagegen-skill.md`). Match the deck's chosen visual medium and lighting—never mix gritty documentary photos with oversaturated warm-yellow painterly AI storybook illustrations, and avoid generic buzzwords (`cinematic`, `golden hour`, `stock`) that produce synthetic AI sameness. |
 | Small semantic signposts | `pptx_icons` (one consistent vector set; never build pictograms from raw primitives). |
 | Processes, comparisons, quantitative data | Native editable diagrams (`connector`/`path`/`xml`), tables (`table`), and data-bound charts (`chart`). |
@@ -32,10 +33,17 @@ Produce verified `source-notes.md`, ordered `outline.json`, and v4 `decision-pla
 4. **User-owned subjects**: never generate a user's unprovided real product, shop, staff, or event as if real—use supplied photos, or a clean placeholder (`替换为实拍：…`) listed in the completion summary.
 5. **Preserve narrative voice**: for first-person talks, keynotes, or personal stories, preserve vivid verbatim lines and the speaker's authentic perspective in `source-notes.md` instead of flattening them into dry third-person summaries.
 
-## Pinterest & Visual Reference Discovery
-- Search the subject plus the visual relationship (e.g. `site:pinterest.com/pin/ documentary essay layout`), avoiding `"PPT template"` filler. A search grid is a lead, not an inspected work—open actual image pixels.
-- If `capabilities.json` exposes `pptx_browse`, use it once for authorized visual archives (`save_images` saves to `references/`). Do **not** retry login walls, CAPTCHAs, or blocked pages; do not guess `originals/` URLs or scrape whole boards.
-- Use `web-media-proxy.py` with the observed direct image URL + `--source-page` + `--purpose`, then inspect the downloaded local file through the image channel.
+## Curated Inspiration Library (`pptx_inspiration` & `pptx_browse`) — Reference Only
+Pick **2–4 topic-matched sources** (do NOT wander blindly through the full catalog; all non-CC0 specimens are **reference-only**):
+- **Fast JSON APIs (`pptx_inspiration`, 1–3 s, no browser lock)**: `bpando` (brand/print/type critiques), `filmgrab` (16:9 cinema stills, lighting & grading), `pixls` (Play Raw before/after photography; check per-thread CC), `drawpaint` (painting composition & color temperature), `brightcarbon` (PPT tips & makeovers). Use `save_refs` to store specimens in `references/design-web/`.
+- **Edge browser (`pptx_browse`, pure-frontend & editorial archives)**:
+  - *Cinema 16:9 & grading*: `film-grab.com`, `shot.cafe`, `studiobinder.com`, `blog.frame.io`
+  - *Documentary & art photography*: `worldpressphoto.org`, `1x.com`, `discuss.pixls.us`
+  - *Brand, print, typography & magazines*: `bpando.org`, `the-brandidentity.com`, `fontsinuse.com`, `itsnicethat.com`, `mindsparklemag.com`, `eyeondesign.aiga.org`
+  - *Minimal still-life, architecture & serene web*: `minimalissimo.com`, `dezeen.com`, `minimal.gallery`, `siteinspire.com`
+  - *Data stories & PPT/chart/UI makeovers*: `pudding.cool`, `informationisbeautifulawards.com`, `bestpitchdeck.com`, `storytellingwithdata.com`, `brightcarbon.com`, `ghostranch.com`, `learnui.design`, `refactoringui.com`, `growth.design`, `goodui.org`
+  - *Moodboards & visual curation (browser-only)*: `pinterest.com` (avoid `"PPT template"` filler), `cosmos.so`, `savee.com`, `are.na`, `designspiration.com`, `sessa.me`
+- Do **not** retry login walls, CAPTCHAs, or blocked pages; do not guess `originals/` URLs or scrape whole boards. Record source URLs in `source-notes.md`. Use `web-media-proxy.py` only for embeddable topic assets (`embeddable: true` open-access libraries or clean public topic photos)—never to bypass reference-only isolation.
 
 ## Templates & Thin Briefs
 - **Templates** (`pptx_reference_library` `action=templates` or user-supplied): choose `base` (fill slots in place, verify diagram meaning), `new` (master/theme only, compose natively), or `structure` (borrow relation via `pptx_study_reference`). Start from `blank.pptx` when no template fits.

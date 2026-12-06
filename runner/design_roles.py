@@ -54,19 +54,36 @@ def research_breadth_instruction(cfg):
         text += ('Send independent research questions together through pptx_search_sources; compare what comes back '
                  'before settling the outline. ')
     from browser_sources import capability, direct, configured_sites, mode
+    import browser_sources as _bs
+    try:
+        from inspiration_sources import enabled as inspiration_enabled
+    except ImportError:
+        inspiration_enabled = lambda _c: False
+    if inspiration_enabled(cfg):
+        text += ('Fast reference-only JSON inspiration library `pptx_inspiration` (1–3 s, no browser lock): '
+                 '`bpando` (brand/editorial/type/packaging critiques), `filmgrab` (16:9 cinema stills, lighting & grading), '
+                 '`pixls` (Play Raw photography before/after; check per-thread CC), `drawpaint` (painting composition, '
+                 'color temperature & limited palettes), `brightcarbon` (PPT layout/makeover guides). '
+                 'Use `save_refs` (0–4) to save study specimens into `references/design-web/`. '
+                 'STRICT COPYRIGHT BOUNDARY: saved specimens are inspiration ONLY (extract palette, framing, lighting & '
+                 'typography)—NEVER embed them into final slides (`candidate_save.py` hard-blocks reference-folder hashes). ')
     browser = capability(cfg)
     if mode(cfg) == 'cdp':
-        text += ('`pptx_browse` opens one page in the authorized Edge browser (text, links, screenshot) for: '
-                 + ', '.join(configured_sites(cfg)) + '. Actively visit 2–4 distinct sites matching this deck’s '
-                 '`outside_reference_directions`, genre, and mood '
-                 '(e.g. `https://www.pinterest.com/search/pins/?q=...`, `https://pudding.cool/`, '
-                 '`https://www.informationisbeautifulawards.com/showcase?type=awards`, '
-                 '`https://www.designspiration.com/search/saves/?q=...`, `https://fontsinuse.com/search?terms=...`, '
-                 'editorial/design archives). Pass `save_images: 4` (up to 6) to capture high-craft specimens under '
-                 '`references/pinterest/` or `references/design-web/`, and prioritize putting those REAL outside specimens '
-                 '(plus strong `references/browse/` page screenshots) into your `pptx_study_reference(curate=...)` contact '
-                 'sheet ahead of generic built-in templates so the Art Director upgrades the deck with fresh eyes. '
-                 'Screenshots and saved pins are design references, not slide assets. ')
+        sites = configured_sites(cfg)
+        fmt_groups = getattr(_bs, 'grouped_site_summary', None)
+        site_catalog_text = fmt_groups(sites) if callable(fmt_groups) else ', '.join(sites)
+        text += ('`pptx_browse` opens one page in the authorized Edge browser (text, links, screenshot) across the '
+                 'curated inspiration library: ' + site_catalog_text + '. '
+                 'Do NOT wander randomly across all sites—pick ONLY 2–4 distinct sites that genuinely match this deck’s '
+                 '`outside_reference_directions`, genre, and emotional tone (e.g. `https://www.pinterest.com/search/pins/?q=...`, '
+                 'film-grab / shot.cafe / worldpressphoto / 1x / cosmos.so / savee.com / are.na for cinema, photography, lifestyle & editorial art; '
+                 'bpando / the-brandidentity / fontsinuse / itsnicethat for print & brand craft; minimalissimo / dezeen / '
+                 'minimal.gallery / siteinspire for calm spatial/web elegance; pudding.cool / informationisbeautifulawards / '
+                 'storytellingwithdata for data stories & makeovers). Pass `save_images: 4` (up to 6) to save reference '
+                 'specimens under `references/pinterest/` or `references/design-web/`, and prioritize those REAL outside '
+                 'specimens (plus `references/browse/` page captures) in `pptx_study_reference(curate=...)` ahead of generic '
+                 'built-in templates. STRICT COPYRIGHT BOUNDARY: screenshots and saved pins from inspiration sites are '
+                 'design references ONLY, NEVER slide assets (`candidate_save.py` rejects embedding them). ')
     elif direct(cfg):
         try:
             from browser_runtime import installed_runtime
@@ -133,12 +150,15 @@ def visual_presence_instruction(cfg, stage):
     if libraries_enabled(cfg):
         text += {
             'research': ('Image routes: prefer real photographs for real places, artefacts, artworks, maps, historical subjects, '
-                         'and real-world scenes—use pptx_open_images (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago, '
-                         'plus Pexels/Unsplash when keyed) with short core queries, `page`, `orientation`, `min_px=1200`, and '
-                         '`photo_only`, or `image_query` for web photographs. Gather enough cohesive images to support the visual '
-                         'pages you plan (skip only visible stock watermarks; non-commercial use does NOT require hunting CC license '
-                         'badges). Use built-in image generation when original illustration or a bespoke visual genuinely fits better, '
-                         'keeping the deck\'s visual medium cohesive. Icons come from pptx_icons. '),
+                         'and real-world scenes—use `pptx_open_images` (`openverse`, `wikimedia` CC BY-SA, `met` CC0, '
+                         '`cleveland` CC0 paintings/photos, `vam` design/posters—embed ONLY items with `embeddable: true`; '
+                         'treat `embeddable: false` contemporary V&A items as reference-only! Plus `pexels`/`unsplash` when keyed) '
+                         'with short core queries, `page`, `orientation`, `min_px=1200`, and `photo_only`, or `image_query` for '
+                         'clean public web topic photos. Gather enough cohesive images to support the visual pages you plan '
+                         '(skip visible stock watermarks; for non-commercial personal decks do NOT paste forced CC footers, '
+                         'and NEVER paste copyrighted design-reference captures from `references/` into slides). Use built-in '
+                         'image generation when original illustration or a bespoke visual genuinely fits better, keeping the '
+                         'deck\'s visual medium cohesive. Icons come from `pptx_icons`. '),
             'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '

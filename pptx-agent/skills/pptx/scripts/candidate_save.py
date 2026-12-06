@@ -4,6 +4,9 @@ Reuses native export/render and the existing authored decision check. This is a
 candidate checkpoint, not independent review, aesthetic approval or delivery.
 """
 import argparse
+from contextlib import contextmanager
+import errno
+import hashlib
 try:
     from pptx_core import portable_lock as fcntl
 except ImportError:
@@ -12,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import uuid
 import zipfile
 
@@ -339,8 +343,131 @@ def _slide_order(archive):
     rels = etree.fromstring(archive.read('ppt/_rels/presentation.xml.rels'))
     targets = {r.get('Id'): r.get('Target') for r in rels}
     rid = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
-    return ['ppt/' + targets[s.get(rid)].lstrip('/').replace('ppt/', '', 1)
+    return [resolve_target('ppt/presentation.xml', targets[s.get(rid)])
             for s in tree.findall('p:sldIdLst/p:sldId', NS)]
+
+
+REFERENCE_FOLDERS = ('pinterest', 'design-web', 'browse')
+MAX_REFERENCE_BYTES = 30 * 1024 * 1024
+_HAS_POSIX_DIR_FD = all(hasattr(os, name) for name in ('fwalk', 'O_DIRECTORY', 'O_NOFOLLOW', 'O_NONBLOCK'))
+DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+
+
+@contextmanager
+def _task_directory(root, parts):
+    fd = os.open(root, DIRECTORY_FLAGS)
+    try:
+        for name in parts:
+            child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _reference_tree_error(error):
+    if error.errno not in (errno.ENOENT, errno.ENOTDIR, getattr(errno, 'ELOOP', errno.ENOENT)):
+        raise error
+
+
+def _reference_digest_path(file_path):
+    try:
+        info = os.lstat(file_path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REFERENCE_BYTES:
+            return None
+        with open(file_path, 'rb') as stream:
+            finfo = os.fstat(stream.fileno())
+            if not stat.S_ISREG(finfo.st_mode) or finfo.st_size > MAX_REFERENCE_BYTES:
+                return None
+            data = stream.read(MAX_REFERENCE_BYTES + 1)
+    except OSError as error:
+        _reference_tree_error(error)
+        return None
+    return hashlib.sha256(data).hexdigest() if len(data) <= MAX_REFERENCE_BYTES else None
+
+
+def _reference_digest(fd, name):
+    try:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REFERENCE_BYTES:
+            return None
+        child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError as error:
+        _reference_tree_error(error)
+        return None
+    with os.fdopen(child, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REFERENCE_BYTES:
+            return None
+        data = stream.read(MAX_REFERENCE_BYTES + 1)
+    return hashlib.sha256(data).hexdigest() if len(data) <= MAX_REFERENCE_BYTES else None
+
+
+def reference_digests(root):
+    """Map SHA-256 hex digest -> relative paths for all regular non-symlink reference-only files."""
+    references = {}
+    root_path = Path(root)
+    for sub in REFERENCE_FOLDERS:
+        if _HAS_POSIX_DIR_FD:
+            try:
+                with _task_directory(root, ('references', sub)) as folder:
+                    for directory, _, files, fd in os.fwalk('.', dir_fd=folder, follow_symlinks=False,
+                                                            onerror=_reference_tree_error):
+                        for name in files:
+                            digest = _reference_digest(fd, name)
+                            if digest is not None:
+                                path = (Path('references') / sub / directory / name).as_posix()
+                                references.setdefault(digest, []).append(path)
+            except OSError as error:
+                _reference_tree_error(error)
+        else:
+            refs_root = root_path / 'references'
+            sub_root = refs_root / sub
+            if refs_root.is_symlink() or not refs_root.is_dir() or sub_root.is_symlink() or not sub_root.is_dir():
+                continue
+            for directory, dirnames, files in os.walk(sub_root, followlinks=False):
+                dir_p = Path(directory)
+                dirnames[:] = [d for d in dirnames if not (dir_p / d).is_symlink()]
+                rel_dir = dir_p.relative_to(sub_root)
+                for name in files:
+                    digest = _reference_digest_path(dir_p / name)
+                    if digest is not None:
+                        path = (Path('references') / sub / rel_dir / name).as_posix()
+                        references.setdefault(digest, []).append(path)
+    return {digest: sorted(paths) for digest, paths in references.items()}
+
+
+def find_embedded_references(root, archive):
+    """Find any binary package part (including ppt/media/ and non-standard paths like ppt/images/) matching a reference-only file."""
+    references = reference_digests(root)
+    if not references:
+        return []
+
+    matches = {}
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        low = info.filename.lower()
+        if low.endswith(('.xml', '.rels')):
+            continue
+        with archive.open(info) as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest in references:
+            matches[info.filename] = {'media': info.filename, 'pages': [], 'references': sorted(references[digest])}
+    if not matches:
+        return []
+
+    names = set(archive.namelist())
+    for page, slide in enumerate(_slide_order(archive), 1):
+        part = rels_part(slide)
+        if part not in names:
+            continue
+        targets = {resolve_target(slide, rel.get('Target')) for rel in etree.fromstring(archive.read(part))
+                   if rel.get('Target') and rel.get('TargetMode') != 'External'}
+        for media in targets & matches.keys():
+            matches[media]['pages'].append(page)
+    return [matches[media] for media in sorted(matches)]
 
 
 def skeleton_report(artifact):
@@ -606,6 +733,26 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
             deck_style.load(root, require_quiet=True)
         # A new path is created by native export; existing exports are immutable.
         artifact = export(ws, destination)
+        with artifact.open('rb') as stream, zipfile.ZipFile(stream) as archive:
+            embedded_refs = find_embedded_references(root, archive)
+            artifact_stat = os.fstat(stream.fileno())
+        if embedded_refs:
+            try:
+                if _HAS_POSIX_DIR_FD:
+                    with _task_directory(root, artifact.parent.relative_to(root).parts) as folder:
+                        current = os.stat(artifact.name, dir_fd=folder, follow_symlinks=False)
+                        if os.path.samestat(artifact_stat, current):
+                            os.unlink(artifact.name, dir_fd=folder)
+                else:
+                    current = os.lstat(artifact)
+                    if os.path.samestat(artifact_stat, current):
+                        artifact.unlink()
+            except OSError as error:
+                _reference_tree_error(error)
+            violations = '; '.join(f"pages {item['pages']}, {item['media']} matches {item['references']}"
+                                   for item in embedded_refs)
+            raise ValueError('Reference-only media embedded in candidate: ' + violations + '. '
+                             'Use pptx_open_images with embeddable=true, user attachments, or original topic photos.')
         plain = []
         with zipfile.ZipFile(artifact) as archive:
             tree = etree.fromstring(archive.read('ppt/presentation.xml'))

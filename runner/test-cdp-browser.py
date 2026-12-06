@@ -13,7 +13,7 @@ import cdp_browser as cb
 import web_media
 from browser_sources import (SITE, X, BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
                              IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN,
-                             SITE_HOSTS, configured_sites, source_url)
+                             DESIGN_SITES, SITE_HOSTS, configured_sites, source_url)
 
 
 class PublicHostTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class PublicHostTests(unittest.TestCase):
         self.lookup.return_value = [(None, cb.socket.SOCK_STREAM, 6, '', (ip, 0)) for ip in ips]
 
     def test_fake_ip_and_mapped_fake_ip_use_public_dns(self):
-        self.addresses('198.18.0.28', '::ffff:198.19.0.29')
+        self.addresses('198.18.0.28', '::ffff:198.19.0.29', '2001:2::18')
         self.proxy.return_value = self.proxy_url
         self.assertTrue(cb._host_resolves_public(' WWW.PINTEREST.COM '))
         self.lookup.assert_called_once_with(self.host, None, type=cb.socket.SOCK_STREAM)
@@ -58,9 +58,12 @@ class PublicHostTests(unittest.TestCase):
     def test_local_hosts_and_nonpublic_literals_never_resolve(self):
         for host in ('', 'localhost', 'foo.localhost', 'foo.local', 'foo.internal', 'foo.local.',
                      '198.18.0.28', '127.0.0.1', '169.254.169.254', '10.0.0.2',
-                     '[::1]', '[::ffff:198.18.0.28]', '[::ffff:127.0.0.1]'):
+                     '[::1]', '[fec0::1]', '[64:ff9b::1]', '[2001:2::18]', '[::ffff:198.18.0.28]', '[::ffff:127.0.0.1]'):
             with self.subTest(host=host):
                 self.assertFalse(cb._host_resolves_public(host))
+        self.assertFalse(web_media.is_public_ip('fec0::1'))
+        self.assertFalse(web_media.is_public_ip('64:ff9b::1'))
+        self.assertTrue(web_media.is_public_ip('2606:2800:220:1:248:1893:25c8:1946'))
         self.assertTrue(cb._host_resolves_public('[::ffff:93.184.216.34]'))
         self.proxy.assert_not_called()
         self.lookup.assert_not_called()
@@ -68,7 +71,7 @@ class PublicHostTests(unittest.TestCase):
 
     def test_other_nonpublic_answers_never_use_public_dns(self):
         self.proxy.return_value = self.proxy_url
-        for addresses in (('10.0.0.2',), ('198.18.0.28', '127.0.0.1'),
+        for addresses in (('10.0.0.2',), ('fec0::1',), ('64:ff9b::1',), ('198.18.0.28', '127.0.0.1'),
                           ('198.18.0.28', '::ffff:169.254.169.254'), ('198.18.0.28', '93.184.216.34')):
             with self.subTest(addresses=addresses):
                 cb._DNS_PUBLIC_CACHE.clear()
@@ -191,6 +194,32 @@ class Tests(unittest.TestCase):
                             origin + '/?X-Amz-Signature=', origin + '.example.org/'):
                     self.assertIsNone(source_url(url, site), url)
                     self.assertFalse(cb.allowed(url, [site]), url)
+
+    def test_expanded_design_whitelist_aliases_and_blocked_hosts(self):
+        hosts = ('www.itsnicethat.com', 'mindsparklemag.com', 'www.dezeen.com', 'minimal.gallery',
+                 'www.storytellingwithdata.com', 'www.brightcarbon.com', 'www.ghostranch.com',
+                 'www.learnui.design', 'www.refactoringui.com', 'growth.design', 'goodui.org',
+                 'film-grab.com', 'shot.cafe', 'www.studiobinder.com', 'blog.frame.io',
+                 'www.worldpressphoto.org', '1x.com', 'drawpaintacademy.com', 'discuss.pixls.us', 'www.cosmos.so',
+                 'savee.com', 'www.are.na', 'sessa.me')
+        self.assertEqual(len(set(DESIGN_SITES)), 33)
+        self.assertEqual(len(SITE_HOSTS), 36)
+        sites = ['https://' + host for host in hosts]
+        self.assertEqual(configured_sites({'browser_research': {'sites': sites}}), sites)
+        for site, host in zip(sites, hosts):
+            with self.subTest(site=site):
+                alias = host.removeprefix('www.') if host.startswith('www.') else 'www.' + host
+                self.assertIn(site, DESIGN_SITES)
+                self.assertTrue(cb.allowed(site + '/work', [site]))
+                self.assertEqual(cb.allowed(f'https://{alias}/work', [site]), host not in ('blog.frame.io', 'discuss.pixls.us'))
+                self.assertFalse(cb.allowed(site + '/work', [SITE, X]))
+        self.assertTrue(cb.allowed('https://savee.it/work', ['https://savee.com']))
+        blocked = ('lensculture.com', 'smarthistory.org', 'muddycolors.com', 'deck.gallery', 'artic.edu', 'reddit.com',
+                   'magnumphotos.com', '24slides.com', 'godly.website', 'makeovermonday.co.uk')
+        for host in {host for allowed in SITE_HOSTS.values() for host in allowed}:
+            self.assertFalse(any(host == domain or host.endswith('.' + domain) for domain in blocked), host)
+        for domain in (*blocked, 'api.artic.edu', 'www.artic.edu'):
+            self.assertFalse(cb.allowed(f'https://{domain}/work', sites))
 
     def test_read_page_image_thresholds_on_each_origin(self):
         fixture = """

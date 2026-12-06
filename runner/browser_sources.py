@@ -42,8 +42,36 @@ PUDDING = 'https://pudding.cool'
 DESIGNSPIRATION = 'https://www.designspiration.com'
 MINIMALISSIMO = 'https://minimalissimo.com'
 EYEONDESIGN = 'https://eyeondesign.aiga.org'
+ITSNICETHAT = 'https://www.itsnicethat.com'
+MINDSPARKLE = 'https://mindsparklemag.com'
+DEZEEN = 'https://www.dezeen.com'
+MINIMALGALLERY = 'https://minimal.gallery'
+STORYTELLINGWITHDATA = 'https://www.storytellingwithdata.com'
+BRIGHTCARBON = 'https://www.brightcarbon.com'
+GHOSTRANCH = 'https://www.ghostranch.com'
+LEARNUI = 'https://www.learnui.design'
+REFACTORINGUI = 'https://www.refactoringui.com'
+GROWTHDESIGN = 'https://growth.design'
+GOODUI = 'https://goodui.org'
+FILMGRAB = 'https://film-grab.com'
+SHOTCAFE = 'https://shot.cafe'
+STUDIOBINDER = 'https://www.studiobinder.com'
+FRAMEIO = 'https://blog.frame.io'
+WORLDPRESSPHOTO = 'https://www.worldpressphoto.org'
+ONEX = 'https://1x.com'
+DRAWPAINT = 'https://drawpaintacademy.com'
+PIXLS = 'https://discuss.pixls.us'
+COSMOS = 'https://www.cosmos.so'
+SAVEE = 'https://savee.com'
+ARENA = 'https://www.are.na'
+SESSA = 'https://sessa.me'
 DESIGN_SITES = (BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
-                IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN)
+                IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN,
+                ITSNICETHAT, MINDSPARKLE, DEZEEN, MINIMALGALLERY,
+                STORYTELLINGWITHDATA, BRIGHTCARBON, GHOSTRANCH,
+                LEARNUI, REFACTORINGUI, GROWTHDESIGN, GOODUI,
+                FILMGRAB, SHOTCAFE, STUDIOBINDER, FRAMEIO, WORLDPRESSPHOTO, ONEX,
+                DRAWPAINT, PIXLS, COSMOS, SAVEE, ARENA, SESSA)
 X_RECENT_DAYS = 90
 BROWSER_TURN_SECONDS = 200
 # One request per enabled site fits a single concurrent first round.
@@ -70,7 +98,63 @@ SITE_HOSTS = {
     DESIGNSPIRATION: ('www.designspiration.com', 'designspiration.com'),
     MINIMALISSIMO: ('minimalissimo.com', 'www.minimalissimo.com'),
     EYEONDESIGN: ('eyeondesign.aiga.org',),
+    ITSNICETHAT: ('www.itsnicethat.com', 'itsnicethat.com'),
+    MINDSPARKLE: ('mindsparklemag.com', 'www.mindsparklemag.com'),
+    DEZEEN: ('www.dezeen.com', 'dezeen.com'),
+    MINIMALGALLERY: ('minimal.gallery', 'www.minimal.gallery'),
+    STORYTELLINGWITHDATA: ('www.storytellingwithdata.com', 'storytellingwithdata.com'),
+    BRIGHTCARBON: ('www.brightcarbon.com', 'brightcarbon.com'),
+    GHOSTRANCH: ('www.ghostranch.com', 'ghostranch.com'),
+    LEARNUI: ('www.learnui.design', 'learnui.design'),
+    REFACTORINGUI: ('www.refactoringui.com', 'refactoringui.com'),
+    GROWTHDESIGN: ('growth.design', 'www.growth.design'),
+    GOODUI: ('goodui.org', 'www.goodui.org'),
+    FILMGRAB: ('film-grab.com', 'www.film-grab.com'),
+    SHOTCAFE: ('shot.cafe', 'www.shot.cafe'),
+    STUDIOBINDER: ('www.studiobinder.com', 'studiobinder.com'),
+    FRAMEIO: ('blog.frame.io',),
+    WORLDPRESSPHOTO: ('www.worldpressphoto.org', 'worldpressphoto.org'),
+    ONEX: ('1x.com', 'www.1x.com'),
+    DRAWPAINT: ('drawpaintacademy.com', 'www.drawpaintacademy.com'),
+    PIXLS: ('discuss.pixls.us',),
+    COSMOS: ('www.cosmos.so', 'cosmos.so'),
+    SAVEE: ('savee.com', 'www.savee.com', 'savee.it', 'www.savee.it'),
+    ARENA: ('www.are.na', 'are.na'),
+    SESSA: ('sessa.me', 'www.sessa.me'),
 }
+_SITE_GROUPS = {
+    'Brand, graphic and web design': ((BPANDO, 'BP&O'), (BRANDIDENTITY, 'The Brand Identity'),
+        (FONTSINUSE, 'Fonts In Use'), (SITEINSPIRE, 'Siteinspire'), (MINIMALISSIMO, 'Minimalissimo'),
+        (EYEONDESIGN, 'Eye on Design'), (ITSNICETHAT, "It's Nice That"),
+        (MINDSPARKLE, 'Mindsparkle Mag'), (DEZEEN, 'Dezeen'), (MINIMALGALLERY, 'Minimal Gallery')),
+    'Presentations, charts and UI makeovers': ((BESTPITCH, 'Best Pitch Deck'), (IIBAWARDS, 'Information is Beautiful Awards'),
+        (PUDDING, 'The Pudding'), (STORYTELLINGWITHDATA, 'Storytelling with Data'), (BRIGHTCARBON, 'BrightCarbon'),
+        (GHOSTRANCH, 'GhostRanch'), (LEARNUI, 'Learn UI Design'),
+        (REFACTORINGUI, 'Refactoring UI'), (GROWTHDESIGN, 'Growth.Design'), (GOODUI, 'GoodUI')),
+    'Film, photography and color grading': ((FILMGRAB, 'FilmGrab'), (SHOTCAFE, 'Shot Café'), (STUDIOBINDER, 'StudioBinder'),
+        (FRAMEIO, 'Frame.io Blog'), (WORLDPRESSPHOTO, 'World Press Photo'), (ONEX, '1x')),
+    'Painting and photo editing': ((DRAWPAINT, 'Draw Paint Academy'), (PIXLS, 'PIXLS.US Play Raw')),
+    'Visual discovery': ((PINTEREST, 'Pinterest'), (DESIGNSPIRATION, 'Designspiration'), (COSMOS, 'Cosmos'),
+        (SAVEE, 'Savee'), (ARENA, 'Are.na'), (SESSA, 'Sessa')),
+    'Search and reporting': ((GOOGLE, 'Google'), (X, 'X')),
+}
+SITE_CATALOG = tuple(
+    {'site': site, 'category': category, 'label': label,
+     'mode': 'api+browser' if site in (BPANDO, FILMGRAB, PIXLS, DRAWPAINT, BRIGHTCARBON) else 'browser',
+     'copyright': 'search_discovery' if site in (GOOGLE, X) else 'reference_only'}
+    for category, entries in _SITE_GROUPS.items() for site, label in entries
+)
+
+
+def grouped_site_summary(sites):
+    enabled_sites = set(sites)
+    groups = {}
+    for entry in SITE_CATALOG:
+        if entry['site'] in enabled_sites:
+            groups.setdefault(entry['category'], []).append(f"{entry['label']} ({entry['site']})")
+    return '; '.join(f'{category}: {", ".join(labels)}' for category, labels in groups.items())
+
+
 SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['status', 'summary', 'sources', 'limitations'],
     'properties': {
         'status': {'type': 'string', 'enum': ['results', 'no_results', 'blocked', 'unavailable']},
@@ -163,7 +247,8 @@ def source_url(value, site=SITE):
                     or re.search(r'(?:^|[&#/?;,=:\s])(?:access_?token|id_?token|refresh_?token|auth(?:orization)?|api[_-]?key|secret|password|passwd|session|jwt|signature|credential|x-amz-|x-goog-)(?:[=:]|$)', frag, re.I)):
                 return None
             valid = True
-            keys = ('q', 's', 'search', 'query', 'terms', 'page', 'p', 'id', 'type', 'category', 'categories', 'pcategory')
+            keys = ('q', 's', 'search', 'query', 'terms', 'page', 'p', 'id', 'type', 'category',
+                    'categories', 'pcategory', 'tag', 'tags', 'sort', 'filter')
         else: return None
         if not valid: return None
         query = urlencode([(k,v) for k,v in parse_qsl(url.query) if k in keys])

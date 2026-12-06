@@ -653,10 +653,14 @@ class Execution:
                 and not chat_ids and not getattr(self,'review_role',None) else None)
         browse_specs=browse.specs() if browse else []
         from asset_libraries import AssetLibraries, TOOLS as LIBRARY_TOOLS
+        from inspiration_sources import InspirationSources, TOOL as INSPIRATION_TOOL
+        library_stage=(stage_role(name) in ('research','author') and root==self.job
+                       and not chat_ids and not getattr(self,'review_role',None))
         libraries=(AssetLibraries(self.cfg,root,trajectory=self.trajectory,reporter=self.reporter if public else None)
-                   if stage_role(name) in ('research','author') and root==self.job
-                   and not chat_ids and not getattr(self,'review_role',None) else None)
+                   if library_stage else None)
         library_specs=libraries.specs() if libraries else []
+        inspiration=InspirationSources(self.cfg,root) if library_stage else None
+        inspiration_specs=inspiration.specs() if inspiration else []
         from reference_library import ReferenceLibrary, TOOL as LIBRARY_REF_TOOL, enabled as reflib_enabled
         reflib=(ReferenceLibrary(self.cfg,root,trajectory=self.trajectory)
                 if stage_role(name) in ('research','author') and root==self.job and not chat_ids
@@ -680,7 +684,7 @@ class Execution:
             if name.startswith('repair-'):
                 critique.grant_repair_call()
         critique_specs=critique.specs() if critique else []
-        specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+critique_specs+reflib_specs
+        specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+inspiration_specs+critique_specs+reflib_specs
         tool_options={'dynamic_tools':specs} if specs else {}
         def with_critique_feedback(response):
             ready = critique.deliver() if critique is not None else ''
@@ -713,6 +717,8 @@ class Execution:
                 return _run_pumping_renders(lambda: browser_sources.handle(params))
             if library_specs and params.get('tool') in LIBRARY_TOOLS:
                 return _run_pumping_renders(lambda: libraries.handle(params))
+            if inspiration_specs and params.get('tool')==INSPIRATION_TOOL:
+                return _run_pumping_renders(lambda: inspiration.handle(params))
             if critique_specs and params.get('tool')==CRITIQUE_TOOL:
                 return _run_pumping_renders(lambda: critique.handle(params))
             if browse_specs and params.get('tool')==BROWSE_TOOL:
@@ -1047,6 +1053,38 @@ class Execution:
             self.trace.flush(force=True)
             raise
 
+    def _verify_no_embedded_references(self,artifact):
+        import importlib.util, io, zipfile
+        candidates=[]
+        if self.cfg.get('plugin'):
+            candidates.append(Path(self.cfg['plugin'])/'skills/pptx/scripts/candidate_save.py')
+        candidates.append(Path(__file__).resolve().parent.parent/'pptx-agent/skills/pptx/scripts/candidate_save.py')
+        for script in candidates:
+            if not script.is_file():
+                continue
+            scripts_dir=str(script.parent)
+            added=scripts_dir not in sys.path
+            if added:
+                sys.path.append(scripts_dir)
+            try:
+                spec=importlib.util.spec_from_file_location('_pptx_candidate_save_guard',script)
+                if spec is None or spec.loader is None:
+                    continue
+                mod=importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            finally:
+                if added and scripts_dir in sys.path:
+                    sys.path.remove(scripts_dir)
+            checker=getattr(mod,'find_embedded_references',None)
+            if callable(checker):
+                with zipfile.ZipFile(io.BytesIO(artifact)) as archive:
+                    hits=checker(self.job,archive)
+                if hits:
+                    violations='; '.join(f"pages {h['pages']}, {h['media']} matches {h['references']}" for h in hits)
+                    raise ValueError('Reference-only media embedded in delivery: '+violations+'. '
+                                     'Use pptx_open_images with embeddable=true, user attachments, or original topic photos.')
+                return
+
     def delivery(self):
         from recovery_workspace import resolve_delivery
         recoveries=self.journal.state['recoveries'].values() if self.journal else ()
@@ -1064,6 +1102,7 @@ class Execution:
         record(self.trajectory,'artifact',artifact,Path(delivery['path']).name,'review-input',{'delivery_path':delivery['path']})
         from office_policy import validate_delivery
         validate_delivery(artifact,single_file=self.cfg.get('single_file_pptx',False))
+        self._verify_no_embedded_references(artifact)
         frozen=self.bridge.prepare({**self.cfg,'_task_font_source':str(self.job)});snapshot=frozen/'result.pptx';snapshot.write_bytes(artifact)
         from font_assets import copy_fonts
         copy_fonts(self.job,frozen)
@@ -2067,6 +2106,7 @@ def reviewed_delivery(run,job):
         if any(f['severity']=='required' for kind in ('content','visual') for f in receipt[kind]['findings']):return None
         from office_policy import validate_delivery
         validate_delivery(artifact,single_file=run.cfg.get('single_file_pptx',False))
+        run._verify_no_embedded_references(artifact)
         return saved,receipt,artifact
     except (OSError,ValueError,KeyError,JournalError):return None
 

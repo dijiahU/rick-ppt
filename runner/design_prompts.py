@@ -255,8 +255,10 @@ Creative mandate & guardrails:
    - **`signature_devices` & `quiet_system`**: Invent fitting recurring visual touches tailored to *this* deck—keep them tasteful and genuinely attractive (never force gimmicky notched/clipped photo corners, heavy box-in-box nesting, or the same "1pt ruler + side dark gradient" skin across unrelated topics).
 3. **Design memorable peak pages, honest simplicity & per-page dual rejection (`page_blueprint`)**:
    - {page_rule}
-   - **1–3 unforgettable `peak` showcase pages** (scale to deck length—1 peak on a 1–3 slide deck, 2–3 on fuller decks): Give your peak pages genuine appeal, artistic fit, and visual surprise—remember that *"inventive"* means deeply right and moving, **NOT** awkward or over-engineered! When a subject is human, sensory, or documentary, letting a vivid real photograph breathe at generous scale beats shrinking it into a tiny dark-boxed stamp or forcing a dry 2D quadrant / Venn diagram / matrix onto a story. When a subject is technical, quantitative, or abstract, ingenious schematics, typographic tension, and custom DrawingML / OOXML craft shine.
-   - **Rhythm & polarity**: Vary composition, focal scale, density, and visual energy across consecutive slides (`peak` / `working` / `rest`). Keep cover-to-body mood cohesive—never open with one emotional world and jarringly snap into an unrelated corporate template.
+   - **1–3 unforgettable `peak` showcase pages** (scale to deck length—1 peak on a 1–3 slide deck, 2–3 on fuller decks): Give your peak pages genuine appeal, artistic fit, and visual surprise—remember that *"inventive"* means deeply right and moving, **NOT** awkward or over-engineered!
+     - **Artistic & expressive freedom when the topic invites humanity, culture, lifestyle, or story**: Shed the uniform corporate-report shell (`— eyebrow + left-aligned top title + body + thin bottom grey footer rule` stamped onto every slide)! Treat lived, culinary, travel, cultural, artistic, or keynote topics like an **independent magazine spread, cinema still, photography monograph, or gallery exhibition**: full-bleed 16:9 photos carrying one crisp subtitle-scale line, cross-time photo diptychs/montages, poster-scale typographic openers, and deliberate asymmetric quiet spreads—leaving prose detail in speaker notes rather than turning stories into explanatory diagrams!
+     - **No sparse floating arrows / matching-quiz diagrams on human stories**: NEVER force a dry 2D quadrant, Venn diagram, default blocky arrow (`A ━━▶ B`), tiny lone circle+square placeholder, or sparse Bezier curve connecting 2–4 short phrases across blank white space onto an emotional/narrative point. When a subject is technical, quantitative, or abstract, ingenious schematics, precise visual hierarchy, and custom DrawingML / OOXML craft shine.
+   - **One slide, one cohesive job (rhythm & polarity)**: Vary composition, focal scale, density, and visual energy across consecutive slides (`peak` / `working` / `rest`). Avoid extreme density whiplash—never cram two unrelated topics or eras onto one overloaded slide right beside tiny 40-char slides. Keep cover-to-body mood cohesive—never open with one emotional world and jarringly snap into an unrelated corporate template.
    - **Per-page dual rejection (REQUIRED on EVERY page row)**:
      - `rejected_layout`: name the mediocre / typical AI layout you reject for this page (e.g. 3 equal pale-tinted cards, plain title + 01/02/03 hairline list, safe symmetric 50/50 split, forced quadrant/Venn diagram on a narrative story, shrunk photos inside nested boxes, bare single-sentence slide).
      - `rejected_palette`: name the mediocre / typical AI color/surface habit you reject on this page (e.g. pale beige cards on cream, cold blue-black slapped onto a warm subject, arbitrary desaturation to mourning monochrome, glowing neon borders).
@@ -270,7 +272,16 @@ Creative mandate & guardrails:
    - `research_needs`: Specify exact verified facts/numbers, real examples, and distinct photography/visual leads (never invent unverified facts—flag what needs verification).
 4. **Live outside reference search directions (`outside_reference_directions`)**:
    - Remember: you are writing this initial blueprint *before* seeing external reference images—and in Turn 2 curation you will inspect real captured pages/pins and **upgrade** these ideas with your eyes open!
-   - Propose 2–4 sharp, non-generic search directions across real design archives (`Pinterest`, `Fonts In Use`, `The Pudding`, `Information is Beautiful Awards`, `Designspiration`, `BP&O`, `The Brand Identity`, `Minimalissimo`, `AIGA Eye on Design`, `Siteinspire`, `BestPitchDeck`, plus domain-authentic publications/exhibitions)—naming exact styles, eras, or graphic movements and which target pages each will inspire.
+   - Propose 2–4 sharp, non-generic search directions targeted to the **best-fit lane** of our curated inspiration library (pick only what genuinely suits *this* topic—do NOT list everything!):
+     - *Cinema 16:9 stills, lighting & color grading*: `Film-Grab` (`film-grab.com`, JSON API), `Shot.cafe`, `StudioBinder`, `Frame.io Blog`
+     - *Documentary, fine-art photography & color processing*: `World Press Photo`, `1x.com`, `PIXLS.US Play Raw` (JSON API)
+     - *Editorial, print, typography & brand systems*: `BP&O` (JSON API), `The Brand Identity`, `Fonts In Use`, `It's Nice That`, `Mindsparkle Mag`, `AIGA Eye on Design`
+     - *Minimal still-life, architecture & serene web layouts*: `Minimalissimo`, `Dezeen`, `Minimal Gallery`, `Siteinspire`
+     - *Painting composition & color temperature*: `Draw Paint Academy` (JSON API)
+     - *Data stories & PPT/chart/UI makeovers*: `The Pudding`, `Information is Beautiful Awards`, `Storytelling with Data`, `BrightCarbon` (JSON API), `BestPitchDeck`, `GhostRanch`, `Learn UI Design`, `Refactoring UI`, `Growth.Design`, `GoodUI`
+     - *Visual moodboards & curation (browser-only)*: `Pinterest`, `Cosmos.so`, `Savee.com`, `Are.na`, `Designspiration`, `Sessa.me`
+     - *Open-access museum collections (embeddable CC0/high-res only)*: `Cleveland Museum of Art` (CC0), `The Met` (CC0), `V&A Museum` (open high-res), `Wikimedia Commons`
+   - Name exact styles, eras, directors/publications, or graphic movements and which target pages each will inspire. Remind that third-party inspiration images are strictly **reference-only** (never pasted directly into slides).
 5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
    - Minimize round-trip overhead while gating both **creative ambition** and **craft accuracy** early:
      - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after last page).
@@ -442,8 +453,11 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         '*blind* before seeing these real references and photographs. Now that the actual visual sparks are in front of you, '
         'sharpen and **elevate** up to 6 key/peak pages (or skip with `[]` if none add value on a tiny/strictly scoped deck)—'
         'cite selected `#id`(s) from `selected` (`inspired_by`) and replace any safe, cramped, awkward, or tone-mismatched '
-        'sketch (e.g. shrunk photos trapped in boxes, gimmicky clipped corners, cold monochrome on lively topics, or dry '
-        'quadrants/Venn diagrams forced onto a human story) with genuinely appealing, topic-authentic `upgraded_idea` direction!\n'
+        'sketch (e.g. shrunk photos trapped in boxes, gimmicky clipped corners, cold monochrome on lively topics, rigid '
+        'report-header shells on expressive/editorial stories, sparse floating Bezier arrows on 2–4 short words, or dry '
+        'quadrants/Venn diagrams forced onto a human story) with genuinely appealing, artistic, topic-authentic '
+        '`upgraded_idea` direction! **Match reference density to real content**: never apply a dense multi-strand line-art '
+        'diagram to only 2–4 short phrases. Never embed copyrighted `reference_design` captures as slide assets.\n'
         'Use the exact `id` and `file` strings from the candidate manifest above. Return ONLY the JSON object.'
     )
 
@@ -510,9 +524,14 @@ def build_persistent_critique_prompt(
         'the engineer actually brought it to life—OR flattened it into a plain rectangular table, timid 50/50 split, or '
         'generic thin-line bullet list. Give concrete `FIX_NOW` upgrades (they can use raw DrawingML `op: "xml"` / `lxml` '
         'or generous clean imagery whenever helpers fall short).\n'
-        '- **Visual hierarchy, rhythm & real visuals**: Flag walls of dense text, bare empty single-sentence slides, tiny crude '
-        'primitive-shape icons acting as the sole focal point, synthetic-looking AI people, or consecutive slides wearing the '
-        'same layout skeleton when their jobs differ.\n'
+        '- **Visual hierarchy, ink balance & real visuals**: Flag walls of dense text, two unrelated topics jammed onto one '
+        'slide, bare empty single-sentence slides, **default blocky arrows (`rightArrow`)**, **sparse floating curves / '
+        'matching-quiz lines connecting 2–4 short words across blank white voids**, **tiny lone flat geometric primitives** '
+        '(e.g. an isolated circle & square next to a photograph), **dropped photo anchors** that `blueprint_upgrades` had '
+        'planned, synthetic AI people, loud clashing full-color commercial street photos inside a monochrome/restrained deck, '
+        'accidental cross-slide hero photo reuse, or repetitive `eyebrow + left title + bottom rule` report shells on '
+        'lifestyle/humanities talks that should breathe like magazine spreads or cinema stills. **Judge horizontal balance '
+        'by ACTUAL rendered ink pixels, NOT wide left-aligned textboxes that wrap early leaving a dead 30–40% right void!**\n'
         '- **Data fidelity, geometry & contrast**: Flag any metaphor/scale contradicting actual numbers, thin slanted pinching '
         'arrows, label-vs-tick collisions, misaligned headers/footers, or low-contrast text floating over busy photos.\n'
         'Verify actual rendered pixels against saved `page_plan` rejections (`average` layout AND `rejected_palette` colors).\n\n'
@@ -670,14 +689,25 @@ def build_visual_review_addon(
         'monochrome on warm/appetizing/joyful stories; frivolous candy tones on solemn legal/historical inquiry; heavy dark '
         'slabs on bright technical study), issue a **deck-level `needs_revision` (`visual_expression <= 6`)** even if every '
         'slide is tidy, aligned, and internally consistent! '
-        '(2) **Genuine appeal ("does it actually look good?")**: stepping back as a real viewer in the target audience, is '
-        'the deck actually attractive and effortless to take in—not merely "non-AI" or "clever on paper"? Flag awkward '
-        'over-working (strong real photos shrunk into tiny stamps inside dark/grey nested boxes, gimmicky notched/clipped '
-        'photo corners, or dry 2D quadrants/Venn diagrams forced onto emotional/narrative points). '
-        '(3) **Proportional authenticity & grounding**: do the slides—especially cover, key pages, and closing—give full '
-        'presence to the carrier that makes *this* topic believable and relatable (vivid true-color real photos & real-world '
-        'anchors when rooted in life/people/food/places/products, honest diagrams when technical, expressive form when '
-        'conceptual/abstract)? Check pixels (and any provided `surface_audit` warnings) for **recycled formulaic taste** '
+        '(2) **Genuine appeal, artistic bravery & ink balance ("does it actually look good?")**: stepping back as a real '
+        'viewer in the target audience, is the deck actually attractive, expressive, and effortless to take in—not merely '
+        '"non-AI" or "clever on paper"? Flag awkward over-working **AND** sparse floating wire diagrams: strong real photos '
+        'shrunk into tiny stamps inside dark/grey nested boxes, gimmicky notched/clipped photo corners, dry 2D quadrants/Venn '
+        'diagrams forced onto emotional/narrative points, **dense curve-diagram references awkwardly reduced to 2–4 words '
+        'with floating smiley/S-curve arrows or "school matching-quiz" wires across blank white space**, **stray curved-line '
+        'hooks poking into labels**, **default blocky PowerPoint arrows (`rightArrow`)**, **tiny lone flat geometric shapes** '
+        '(e.g. a lone grey circle + brown square beside a refined photograph), **two unrelated topics/eras crammed onto one '
+        'overloaded slide** beside airy 40-char slides, and **left-heavy actual-ink imbalance** (judge where visible glyphs '
+        'actually stop, NOT invisible textbox width—flag wide textboxes wrapping early to leave a dead 30–40% right void!). '
+        'For lifestyle, travel, culinary, cultural, or storytelling topics, reward shedding the repetitive `— eyebrow + '
+        'top-left title + bottom grey footer rule` report uniform in favor of editorial/cinematic breathing room (full-bleed '
+        'imagery + crisp subtitle line, photo diptychs, poster-scale display type). '
+        '(3) **Proportional authenticity, photo-tone unity & grounding**: do the slides—especially cover, key pages, and '
+        'closing—give full presence to the carrier that makes *this* topic believable and relatable (vivid true-color real '
+        'photos & real-world anchors when rooted in life/people/food/places/products, honest diagrams when technical, '
+        'expressive form when conceptual/abstract)? Flag a **single jarring full-color/noisy-signage snapshot** breaking an '
+        'otherwise cohesive monochrome or low-saturation documentary deck, and flag **dropped photo anchors** where the author '
+        'abandoned a planned image in `blueprint_upgrades` for bare arrows. Check pixels (and any provided `surface_audit` warnings) for **recycled formulaic taste** '
         'in BOTH directions: unmotivated warm-cream `#F5F2EC` + pale tinted card boxes + slate-navy & burnt-terracotta '
         '(note: warm/bright grounds themselves are fine when earned by the subject WITHOUT cookie-cutter card boxes!), '
         'indiscriminate **cold ink blue-black `#0F1419`/`#0E1520` applied across unrelated talks**, dusty teal/sage, '

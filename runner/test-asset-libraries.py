@@ -163,9 +163,11 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(item['media_url'], 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Map.jpg/1920px-Map.jpg')
         self.assertEqual(item['source_page'], 'https://commons.wikimedia.org/wiki/File:Map.jpg')
         self.assertNotIn('thumb', item)
+        self.assertIs(item['embeddable'], True)
         self.assertIs(item['low_resolution'], False)  # 3000x2000 fixture
         _, met = self.call('pptx_open_images', query='pipa', source='met', limit=3)
         self.assertEqual([c['title'] for c in met['candidates']], ['Pipa'])
+        self.assertIs(met['candidates'][0]['embeddable'], True)
 
     def test_openverse_candidates_carry_licence_size_and_exclude_no_derivatives(self):
         _, value = self.call('pptx_open_images', query='mogao', source='openverse', limit=4)
@@ -173,6 +175,7 @@ class LibraryTests(unittest.TestCase):
         item = value['candidates'][0]
         self.assertEqual((item['license'], item['size'], item['low_resolution']), ('CC BY 2.0', [800, 600], True))
         self.assertEqual(item['source_page'], 'https://www.flickr.com/photos/1/1')
+        self.assertIs(item['embeddable'], True)
 
     def test_documentary_search_filters_then_ranks_and_paginates(self):
         def result(title, w, h, ext='jpg'):
@@ -199,7 +202,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_page_maps_to_each_free_providers_paging_model(self):
         self.tool.fetch = Mock(return_value={})
-        for source, key, value in [('wikimedia','gsroffset','6'),('artic','page','3')]:
+        for source, key, value in [('wikimedia','gsroffset','6'),('cleveland','skip','6'),('vam','page','3')]:
             self.call('pptx_open_images',source=source,query='harbor',page=3,limit=3)
             params = parse_qs(urlsplit(self.tool.fetch.call_args.args[0]).query)
             self.assertEqual(params[key],[value])
@@ -217,7 +220,7 @@ class LibraryTests(unittest.TestCase):
         self.tool.fetch.assert_not_called()
 
     def test_optional_sources_are_enabled_independently_by_cfg_or_environment(self):
-        defaults = ('openverse','wikimedia','met','artic')
+        defaults = ('openverse','wikimedia','met','cleveland','vam')
         for cfg,env,extra in [({}, {}, ()), ({'pexels_api_key':'fixture1'}, {}, ('pexels',)),
                               ({},{'UNSPLASH_API_KEY':'fixture2'},('unsplash',)),
                               ({'unsplash_api_key':'fixture3'},{'PEXELS_API_KEY':'fixture4'},('pexels','unsplash'))]:
@@ -226,10 +229,95 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(libraries.IMAGE_SOURCES,defaults)
                 spec = next(s for s in self.tool.specs() if s['name']=='pptx_open_images')
                 self.assertEqual(spec['inputSchema']['properties']['source']['enum'],list(defaults+extra))
-                for source in {'pexels','unsplash'}-set(extra):
+                for source in {'pexels','unsplash','artic'}-set(extra):
                     _, value = self.call('pptx_open_images',source=source,query='harbor')
                     self.assertEqual(value['status'],'invalid')
                 self.tool.fetch.assert_not_called()
+
+    def test_cleveland_checks_cc0_and_uses_the_best_permitted_image(self):
+        cdn = 'https://openaccess-cdn.clevelandart.org/'
+        photo = {'title': 'Harbor', 'share_license_status': 'CC0', 'creation_date': '1880',
+                 'url': 'https://www.clevelandart.org/art/1', 'creators': [{'description': 'A Lee'}, {}, {'description': 'B Lin'}],
+                 'images': {'print': {'url': cdn + 'print.jpg', 'width': '1536', 'height': '1024'},
+                            'web': {'url': cdn + 'web.jpg', 'width': '512', 'height': 'invalid'}}}
+        fallback = {**photo, 'title': 'Harbor fallback', 'url': 'https://outside.invalid/art/1',
+                    'images': {**photo['images'], 'print': {'url': 'http://openaccess-cdn.clevelandart.org/no.jpg'}}}
+        self.tool.fetch = Mock(return_value={'data': [photo, fallback, {**photo, 'share_license_status': 'cc0'},
+                                                      {**photo, 'share_license_status': 'Copyrighted'}]})
+        rows = self.tool.search_cleveland('harbor', 4, page=2)
+        self.assertEqual(self.tool.fetch.call_args.args[0],
+                         'https://openaccess-api.clevelandart.org/api/artworks/?cc0=1&has_image=1&q=harbor&limit=4&skip=4')
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['size'], [1536, 1024])
+        self.assertEqual(rows[0]['creator'], 'A Lee, B Lin')
+        self.assertEqual(rows[0]['source_page'], photo['url'])
+        self.assertEqual(rows[0]['license'], 'CC0 (Cleveland Museum of Art Open Access)')
+        self.assertEqual(rows[0]['license_url'], 'https://creativecommons.org/publicdomain/zero/1.0/')
+        self.assertEqual([row['media_url'] for row in rows], [cdn + 'print.jpg', cdn + 'web.jpg'])
+        self.assertEqual([row['thumb'] for row in rows], [cdn + 'web.jpg'] * 2)
+        self.assertEqual(rows[1]['size'], [512, None])
+        self.assertIsNone(rows[1]['source_page'])
+        self.assertTrue(all(row['embeddable'] is True for row in rows))
+        self.assertFalse({'api.artic.edu', 'www.artic.edu'} & (libraries.API_HOSTS | libraries.THUMB_HOSTS))
+
+    def test_vam_verifies_high_resolution_and_copyright_per_object(self):
+        def row(ident, resolution='high', image='img-01'):
+            return {'systemNumber': ident, '_primaryTitle': 'Harbor ' + ident, '_primaryMaker': {'name': 'A Lee'},
+                    '_primaryDate': '1850', '_primaryImageId': image, '_images': {'imageResolution': resolution}}
+
+        def detail(copyright, resolution='high', image_meta=None):
+            images = {'imageResolution': resolution}
+            if image_meta is not None:
+                images['_images_meta'] = image_meta
+            return {'meta': {'images': images}, 'record': {'copyright': copyright}}
+
+        own_meta = [{'assetRef': 'img-01', 'copyright': '© Victoria and Albert Museum, London'}]
+        nospace_meta = [{'assetRef': 'img-01', 'copyright': '©Victoria and Albert Museum, London'}]
+        records = [row('open'), row('blank'), row('low', 'low'), row('copyright'), row('meta_third_party'),
+                   row('meta_missing'), row('meta_missing_key'), row('meta_wrong_ref'), row('downgraded'), row('failed'),
+                   row('malformed'), row('../invalid'), row('badimg', image='bad/image'), row('beyond_limit')]
+        response_by_id = {
+            'open': detail(None, image_meta=own_meta),
+            'blank': detail(' \t', image_meta=nospace_meta),
+            'copyright': detail('Third party', image_meta=own_meta),
+            'meta_third_party': detail(None, image_meta=[{'assetRef': 'img-01', 'copyright': '© Estate of Artist / DACS'}]),
+            'meta_missing': detail(None, image_meta=None),
+            'meta_missing_key': detail(None, image_meta=[{'assetRef': 'img-01'}]),
+            'meta_wrong_ref': detail(None, image_meta=[{'assetRef': 'other-img', 'copyright': '© Victoria and Albert Museum, London'}]),
+            'downgraded': detail(None, 'low', image_meta=own_meta),
+            'failed': OSError('fixture unavailable'),
+            'malformed': {'record': {}},
+        }
+
+        def fetch(url):
+            if '/objects/search?' in url:
+                return {'records': records}
+            data = response_by_id[url.rsplit('/', 1)[1]]
+            if isinstance(data, Exception):
+                raise data
+            return data
+
+        self.tool.fetch = Mock(side_effect=fetch)
+        _, result = self.call('pptx_open_images', source='vam', query='harbor', limit=12, page=2, photo_only=True)
+        self.assertEqual(self.tool.fetch.call_args_list[0].args[0],
+                         'https://api.vam.ac.uk/v2/objects/search?images_exist=1&q=harbor&page=2&page_size=12')
+        self.assertEqual([call.args[0] for call in self.tool.fetch.call_args_list[1:]],
+                         [f'https://api.vam.ac.uk/v2/museumobject/{ident}' for ident in response_by_id])
+        candidates = result['candidates']
+        self.assertEqual([row['embeddable'] for row in candidates],
+                         [True, True, False, False, False, False, False, False, False, False, False])
+        self.assertEqual(candidates[0]['creator'], 'A Lee')
+        self.assertEqual(candidates[0]['source_page'], 'https://collections.vam.ac.uk/item/open/')
+        self.assertEqual(candidates[0]['media_url'], 'https://framemark.vam.ac.uk/collections/img-01/full/!1600,1600/0/default.jpg')
+        self.assertEqual(candidates[0]['license'], libraries.VAM_OPEN_LICENSE)
+        self.assertTrue(all(row['media_url'] is None and row['license'] == libraries.VAM_RESTRICTED_LICENSE for row in candidates[2:]))
+        self.assertIn('embeddable: false', result['rights'])
+        self.tool.fetch = Mock(return_value={'records': [row('low', 'low')]})
+        self.tool.image_sheet = Mock(return_value=None)
+        _, restricted = self.call('pptx_open_images', source='vam', query='harbor')
+        self.assertNotIn('import', restricted)
+        self.assertEqual(self.tool.fetch.call_count, 1)
+        self.assertEqual(self.tool.image_sheet.call_args.args[0][0]['source_page'], 'https://collections.vam.ac.uk/item/low/')
 
     def test_photo_api_auth_metadata_and_media_allowlist(self):
         key = 'private-test-credential-25'
@@ -261,6 +349,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(fetch.call_args.kwargs['headers'],{'Authorization':auth})
                 self.assertEqual(len(value['candidates']),1)
                 row = value['candidates'][0]
+                self.assertIs(row['embeddable'], True)
                 self.assertEqual((row['creator'],str(row['creator_id']),row['creator_url'],row['source_page'],row['media_url']),
                                  ('A Lee','42',site+'/A',site+'/photos/1',media))
 

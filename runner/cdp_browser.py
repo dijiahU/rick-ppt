@@ -707,7 +707,10 @@ def _is_browser_error_page(url):
     return url == 'about:blank' or url.startswith(('about:blank#', 'about:blank?', 'chrome-error://', 'edge://'))
 
 
-_FAKE_IP_NET = ipaddress.ip_network('198.18.0.0/15')
+_FAKE_IP_NETS = (
+    ipaddress.ip_network('198.18.0.0/15'),  # RFC 2544 IPv4 benchmarking (VPN fake-IP)
+    ipaddress.ip_network('2001:2::/48'),    # RFC 5180 IPv6 benchmarking (VPN dual-stack fake-IP)
+)
 _DNS_PUBLIC_CACHE = {}
 _DNS_PUBLIC_CACHE_LOCK = threading.Lock()
 
@@ -734,7 +737,7 @@ def _resolve_public_ip(host, *, timeout=5.0):
         return None
     try:
         literal = _unmapped_ip(host)
-        return str(literal) if literal.is_global else None
+        return str(literal) if web_media.is_public_ip(literal) else None
     except ValueError:
         if '.' not in domain:
             return None
@@ -756,13 +759,14 @@ def _resolve_public_ip(host, *, timeout=5.0):
         except OSError:
             infos = ()
         ips = {_unmapped_ip(info[4][0].split('%')[0]) for info in infos}
-        if ips and all(ip.is_global for ip in ips):
+        if ips and all(web_media.is_public_ip(ip) for ip in ips):
             pinned = _pick_preferred_ip(ips)
-        # The VPN fallback requires an all-fake answer set (never bypasses real private IPs).
-        elif all(ip in _FAKE_IP_NET for ip in ips) if ips else proxy is not None:
+        # VPN fake-IP fallback requires an all-fake answer set (never bypasses real private/site-local IPs);
+        # empty/failed local DNS may query DoH only when a proxy is configured, and every DoH IP is verified public.
+        elif all(any(ip in net for net in _FAKE_IP_NETS) for ip in ips) if ips else proxy is not None:
             addresses = web_media.dns_addresses(host, proxy, timeout=timeout)
             parsed = {_unmapped_ip(address) for address in addresses}
-            if parsed and all(ip.is_global for ip in parsed):
+            if parsed and all(web_media.is_public_ip(ip) for ip in parsed):
                 pinned = _pick_preferred_ip(parsed)
     except (OSError, ValueError):  # MediaError is a ValueError.
         pinned = None

@@ -6,9 +6,9 @@ return candidates with licences plus a preview sheet the model can see:
 * pptx_icons: Iconify search over curated, permissively licensed sets. Chosen
   icons are converted to native editable path layers (assets/icons/*.json) for
   native_canvas.add_icon -- recolourable vectors, not raster stand-ins.
-* pptx_open_images: Wikimedia Commons, The Met and the Art Institute of Chicago
-  open-access search. Candidates carry direct media URLs, source pages and
-  licences; the author imports a chosen one through web-media-proxy.py.
+* pptx_open_images: Openverse, Wikimedia Commons, The Met, Cleveland Museum of
+  Art and V&A Museum image search. Candidates carry source pages and licences;
+  embeddable candidates may be imported through web-media-proxy.py.
 
 API responses and thumbnails are untrusted data. Only fixed HTTPS hosts are
 contacted; nothing here grants the task network access.
@@ -31,16 +31,26 @@ ICON_TOOL = 'pptx_icons'
 IMAGE_TOOL = 'pptx_open_images'
 TOOLS = (ICON_TOOL, IMAGE_TOOL)
 USER_AGENT = 'RickPPT-asset-search/1.0 (presentation authoring tool)'
-API_HOSTS = {'api.pexels.com', 'api.unsplash.com', 'api.iconify.design', 'commons.wikimedia.org', 'collectionapi.metmuseum.org', 'api.artic.edu', 'api.openverse.org'}
+API_HOSTS = {'api.pexels.com', 'api.unsplash.com', 'api.iconify.design', 'commons.wikimedia.org',
+             'collectionapi.metmuseum.org', 'api.openverse.org', 'openaccess-api.clevelandart.org', 'api.vam.ac.uk'}
 WIKIMEDIA_MEDIA = {'upload.wikimedia.org', 'thumb.wikimedia.org'}
-THUMB_HOSTS = WIKIMEDIA_MEDIA | {'images.pexels.com', 'images.unsplash.com', 'images.metmuseum.org', 'www.artic.edu', 'api.openverse.org'}
+CLEVELAND_MEDIA = {'openaccess-cdn.clevelandart.org'}
+THUMB_HOSTS = WIKIMEDIA_MEDIA | CLEVELAND_MEDIA | {'images.pexels.com', 'images.unsplash.com',
+              'images.metmuseum.org', 'api.openverse.org', 'framemark.vam.ac.uk'}
 # Consistent, actively maintained sets. Licences are still checked live.
 ICON_SETS = ('material-symbols', 'tabler', 'lucide', 'ph', 'fluent', 'carbon', 'mdi', 'ri', 'heroicons',
              'iconoir', 'mingcute', 'solar')
 ICON_LICENSES = {'MIT', 'Apache-2.0', 'ISC', 'CC0-1.0', 'CC-BY-4.0'}
 ICON_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*')
 MAX_FETCH = 12
-IMAGE_SOURCES = ('openverse', 'wikimedia', 'met', 'artic')
+IMAGE_SOURCES = ('openverse', 'wikimedia', 'met', 'cleveland', 'vam')
+IMAGE_RIGHTS = ('Only embeddable: true candidates may be imported with web-media-proxy.py. '
+                'Candidates marked embeddable: false are visual references only and must never be embedded in the final PPTX. '
+                'Keep creator/licence/source and the supplied attribution metadata with the asset.')
+VAM_ID = re.compile(r'[A-Za-z0-9_-]+')
+VAM_OWN_COPYRIGHT = re.compile(r'©?\s*victoria\s+and\s+albert\s+museum(?:,\s*london)?\.?', re.I)
+VAM_OPEN_LICENSE = 'V&A Open High-Res (no listed third-party copyright; verify terms for commercial reuse)'
+VAM_RESTRICTED_LICENSE = 'V&A Restricted / Contemporary (reference only — do not embed into PPTX)'
 # Creative Commons licences that allow adaptation (cropping, overlays); ND is excluded.
 OPENVERSE_LICENSES = 'by,by-sa,by-nc,by-nc-sa,cc0,pdm'
 
@@ -130,6 +140,17 @@ def _provider_url(value, hosts):
     return None
 
 
+def _dimension(value):
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, str) and re.fullmatch(r'[0-9]+', value):
+        try:
+            return int(value) or None
+        except ValueError:
+            pass
+    return None
+
+
 class AssetLibraries:
     def __init__(self, cfg, job, *, trajectory=None, reporter=None, fetch=None):
         self.cfg, self.job = cfg, Path(job).resolve(strict=True)
@@ -163,9 +184,10 @@ class AssetLibraries:
                              'photos from Flickr, Wikimedia and museums; best first choice for real places, objects and scenes), '
                              'wikimedia (Wikimedia Commons: history, places, '
                              'science, maps, artefacts, people), met (The Met open access, public domain artworks/objects), '
-                             'artic (Art Institute of Chicago, public domain). Returns numbered candidates with title, creator, '
-                             'licence, source page and a direct media_url, plus a preview sheet you can see. Import a chosen '
-                             'image with web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ... and inspect it.'),
+                             'cleveland (Cleveland Museum of Art, CC0), vam (V&A Museum). Returns numbered candidates with title, '
+                             'creator, licence, source page, embeddable flag and preview sheet. Only embeddable: true candidates '
+                             'may be imported with web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ... . '
+                             'Candidates marked embeddable: false are visual references only and must never be embedded in the final PPTX.'),
              'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
                  'query': {'type': 'string', 'minLength': 1, 'maxLength': 150},
                  'source': {'type': 'string', 'enum': list(self.image_sources)},
@@ -358,7 +380,8 @@ class AssetLibraries:
         record(self.trajectory, 'emit', 'asset_library.image_search', {'source': source, 'query': query, 'returned': len(candidates)})
         if not candidates:
             return self.reply(True, {'status': 'no_results', 'source': source, 'query': query,
-                                     'meaning': 'Nothing open-licensed matched. Try other keywords (English works best) or another source.'})
+                                     'meaning': 'No images matched. Try other keywords (English works best) or another source.',
+                                     'rights': IMAGE_RIGHTS})
         for item in candidates:
             size = item.get('size') or []
             if len(size) == 2 and all(type(v) is int for v in size):
@@ -370,11 +393,13 @@ class AssetLibraries:
         for n, item in enumerate(candidates):
             item['n'] = n + 1
             item.pop('thumb', None)
-        return self.reply(True, {'status': 'results', 'source': source, 'query': query, 'candidates': candidates,
-            'preview': 'The attached sheet numbers candidate thumbnails with pixel size (red = low resolution, only for small placements); inspect the imported file before use.' if sheet else 'Previews unavailable; import a candidate to inspect it.',
-            'import': 'python web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose "..."',
-            'rights': 'Licence data comes from the library. Keep creator/licence/source with the asset; retain the supplied attribution metadata.'},
-            images)
+        result = {'status': 'results', 'source': source, 'query': query, 'candidates': candidates,
+                  'preview': ('The attached sheet numbers candidate thumbnails with pixel size (red = low resolution, only for small placements).'
+                              if sheet else 'Previews unavailable.'),
+                  'rights': IMAGE_RIGHTS}
+        if any(item['embeddable'] for item in candidates):
+            result['import'] = 'python web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose "..."'
+        return self.reply(True, result, images)
 
     def search_wikimedia(self, query, limit, page=1):
         data = self.fetch('https://commons.wikimedia.org/w/api.php?' + urlencode({
@@ -406,7 +431,7 @@ class AssetLibraries:
                         'description': _text(value('ImageDescription'), 160),
                         'size': [info.get('width'), info.get('height')],
                         'source_page': 'https://commons.wikimedia.org/wiki/' + quote(page.get('title', '').replace(' ', '_'), safe=':/'),
-                        'media_url': media, 'thumb': thumb})
+                        'media_url': media, 'thumb': thumb, 'embeddable': True})
         return out
 
     def search_openverse(self, query, limit, page=1):
@@ -425,7 +450,7 @@ class AssetLibraries:
                         'size': [item.get('width'), item.get('height')], 'provider': item.get('source'),
                         '_image_type': ' '.join(str(item.get(k) or '') for k in ('filetype','category','tags')),
                         'source_page': item.get('foreign_landing_url'), 'media_url': media,
-                        'thumb': _https(item.get('thumbnail'), {'api.openverse.org'})})
+                        'thumb': _https(item.get('thumbnail'), {'api.openverse.org'}), 'embeddable': True})
         return out
 
     def search_met(self, query, limit, page=1):
@@ -447,29 +472,90 @@ class AssetLibraries:
                         'date': _text(item.get('objectDate'), 80), 'license': 'CC0 (Met Open Access, public domain)',
                         'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/',
                         'source_page': _https(item.get('objectURL'), {'www.metmuseum.org'}),
-                        'media_url': media, 'thumb': _https(item.get('primaryImageSmall'), {'images.metmuseum.org'}) or media})
+                        'media_url': media, 'thumb': _https(item.get('primaryImageSmall'), {'images.metmuseum.org'}) or media,
+                        'embeddable': True})
             if len(out) >= limit:
                 break
         return out
 
-    def search_artic(self, query, limit, page=1):
-        data = self.fetch('https://api.artic.edu/api/v1/artworks/search?' + urlencode({
-            'q': query, 'page': page, 'query[term][is_public_domain]': 'true', 'limit': limit,
-            'fields': 'id,title,artist_display,image_id,date_display,thumbnail'}))
+    def search_cleveland(self, query, limit, page=1):
+        data = self.fetch('https://openaccess-api.clevelandart.org/api/artworks/?' + urlencode({
+            'cc0': '1', 'has_image': '1', 'q': query, 'limit': limit, 'skip': (page - 1) * limit}))
         out = []
-        for item in data.get('data') or []:
-            image = item.get('image_id')
-            if not isinstance(image, str) or not re.fullmatch(r'[0-9a-f-]{36}', image) or type(item.get('id')) is not int:
+        for item in (data.get('data') or [])[:limit]:
+            if item.get('share_license_status') != 'CC0':
                 continue
-            thumb = item.get('thumbnail') or {}
-            out.append({'title': _text(item.get('title'), 200), 'creator': _text(item.get('artist_display'), 200),
-                        'size': [thumb.get('width'), thumb.get('height')],
-                        'date': _text(item.get('date_display'), 80), 'license': 'CC0 (Art Institute of Chicago, public domain)',
+            images = item.get('images') or {}
+            print_image, web_image = images.get('print') or {}, images.get('web') or {}
+            thumb = _provider_url(web_image.get('url'), CLEVELAND_MEDIA)
+            media = _provider_url(print_image.get('url'), CLEVELAND_MEDIA)
+            image = print_image if media else web_image
+            if not (media or thumb):
+                continue
+            creator = ', '.join(c['description'] for c in item.get('creators') or []
+                                if isinstance(c, dict) and isinstance(c.get('description'), str) and c['description'])
+            out.append({'title': _text(item.get('title'), 200), 'creator': _text(creator, 200),
+                        'size': [_dimension(image.get('width')), _dimension(image.get('height'))],
+                        'date': _text(item.get('creation_date'), 80), 'license': 'CC0 (Cleveland Museum of Art Open Access)',
                         'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/',
-                        'source_page': f'https://www.artic.edu/artworks/{item["id"]}',
-                        'media_url': f'https://www.artic.edu/iiif/2/{image}/full/1686,/0/default.jpg',
-                        'thumb': f'https://www.artic.edu/iiif/2/{image}/full/240,/0/default.jpg'})
+                        'source_page': _provider_url(item.get('url'), {'clevelandart.org', 'www.clevelandart.org'}),
+                        'media_url': media or thumb, 'thumb': thumb, 'embeddable': True})
         return out
+
+    def search_vam(self, query, limit, page=1):
+        data = self.fetch('https://api.vam.ac.uk/v2/objects/search?' + urlencode({
+            'images_exist': '1', 'q': query, 'page': page, 'page_size': limit}))
+        out = []
+        for item in (data.get('records') or [])[:limit]:
+            ident, image_id = item.get('systemNumber'), item.get('_primaryImageId')
+            if not all(isinstance(value, str) and VAM_ID.fullmatch(value) for value in (ident, image_id)):
+                continue
+            base = f'https://framemark.vam.ac.uk/collections/{image_id}/full'
+            maker = item.get('_primaryMaker')
+            images = item.get('_images')
+            embeddable = (isinstance(images, dict) and images.get('imageResolution') == 'high'
+                          and self._vam_open_image(ident, image_id))
+            out.append({'title': _text(item.get('_primaryTitle'), 200),
+                        'creator': _text(maker.get('name') if isinstance(maker, dict) else maker, 200),
+                        'date': _text(item.get('_primaryDate'), 80),
+                        'license': VAM_OPEN_LICENSE if embeddable else VAM_RESTRICTED_LICENSE,
+                        'source_page': f'https://collections.vam.ac.uk/item/{ident}/',
+                        'media_url': f'{base}/!1600,1600/0/default.jpg' if embeddable else None,
+                        'thumb': f'{base}/!300,300/0/default.jpg', 'embeddable': embeddable})
+        return out
+
+    def _vam_open_image(self, ident, image_id):
+        try:
+            detail = self.fetch(f'https://api.vam.ac.uk/v2/museumobject/{ident}')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        if not isinstance(detail, dict):
+            return False
+        meta, item = detail.get('meta'), detail.get('record')
+        images = meta.get('images') if isinstance(meta, dict) else None
+        if not isinstance(item, dict) or not isinstance(images, dict) or images.get('imageResolution') != 'high':
+            return False
+        record_cr = item.get('copyright')
+        if record_cr is not None and not (isinstance(record_cr, str) and not record_cr.strip()):
+            return False
+        images_meta = images.get('_images_meta')
+        if not isinstance(images_meta, list):
+            return False
+        matched = [entry for entry in images_meta if isinstance(entry, dict) and entry.get('assetRef') == image_id]
+        if not matched:
+            return False
+        for entry in matched:
+            if 'copyright' not in entry:
+                return False
+            cr = entry['copyright']
+            if cr is None:
+                continue
+            if not isinstance(cr, str):
+                return False
+            stripped = cr.strip()
+            if stripped and not VAM_OWN_COPYRIGHT.fullmatch(stripped):
+                return False
+        return True
 
     def _photo_api(self, source, endpoint, params):
         key = self._keys[source]
@@ -497,7 +583,7 @@ class AssetLibraries:
                              'creator_id': photo.get('photographer_id'), 'source_page': source, 'media_url': media,
                              'thumb': _provider_url(sizes.get('small') or sizes.get('medium'), {'images.pexels.com'}),
                              'license': 'Pexels License', 'license_url': 'https://www.pexels.com/license/',
-                             'size': [photo.get('width'), photo.get('height')]})
+                             'size': [photo.get('width'), photo.get('height')], 'embeddable': True})
         return rows
 
     def search_unsplash(self, query, limit, page=1):
@@ -514,7 +600,7 @@ class AssetLibraries:
                              'creator_url': _provider_url((user.get('links') or {}).get('html'), {'unsplash.com','www.unsplash.com'}),
                              'source_page': source, 'media_url': media, 'thumb': _provider_url(urls.get('thumb'), {'images.unsplash.com'}),
                              'license': 'Unsplash License', 'license_url': 'https://unsplash.com/license',
-                             'size': [photo.get('width'), photo.get('height')]})
+                             'size': [photo.get('width'), photo.get('height')], 'embeddable': True})
         return rows
 
     def image_sheet(self, candidates, tile=200, columns=4):

@@ -77,7 +77,7 @@ def dns_addresses(host,proxy,timeout=8):
         if answer.get('Status',0)!=0:raise ValueError()
         records=[a for a in answer.get('Answer',[]) if a.get('type')==1]
         addresses=[a['data'] for a in records]
-        if addresses and all(ipaddress.ip_address(a).is_global for a in addresses):
+        if addresses and all(is_public_ip(a) for a in addresses):
             ttl=min(60,max(1,min(float(a.get('TTL',15)) for a in records)))
             with DNS_LOCK:
                 if len(DNS_CACHE)>=512:DNS_CACHE.pop(next(iter(DNS_CACHE)))
@@ -85,6 +85,18 @@ def dns_addresses(host,proxy,timeout=8):
         return addresses
     except (ValueError,KeyError,TypeError,AttributeError):
         raise MediaError('dns_response','Public DNS returned an invalid response',host=host) from None
+
+def is_public_ip(address):
+    """True only for globally routable unicast public IPs (rejects Python 3.11 fec0::/10 site-local & NAT64 reserved)."""
+    try:
+        ip = address if isinstance(address, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    return (ip.is_global and not ip.is_private and not ip.is_loopback and not ip.is_link_local
+            and not ip.is_multicast and not ip.is_reserved and not ip.is_unspecified
+            and not getattr(ip, 'is_site_local', False))
+
 
 def resolve_url(value,proxy=None,timeout=8):
     if not isinstance(value,str) or len(value)>3000 or any(ord(c)<33 for c in value):raise ValueError('Invalid URL')
@@ -94,18 +106,18 @@ def resolve_url(value,proxy=None,timeout=8):
     if '.' not in host or host.endswith(('.localhost','.local','.internal')):raise ValueError('Local host forbidden')
     try:literal=ipaddress.ip_address(host)
     except ValueError:literal=None
-    if literal and not literal.is_global:raise MediaError('non_public_address','Non-public address forbidden',host=host)
+    if literal and not is_public_ip(literal):raise MediaError('non_public_address','Non-public address forbidden',host=host)
     if literal:addresses=[str(literal)]
     elif proxy:addresses=dns_addresses(host,proxy,timeout)
     else:
         try:addresses=sorted({x[4][0] for x in socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)})
         except socket.gaierror:addresses=[]
-    if not proxy and (not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses)):
-        # Some VPN DNS proxies return 198.18/15 fake IPs. Never allow those as
+    if not proxy and (not addresses or any(not is_public_ip(a) for a in addresses)):
+        # Some VPN DNS proxies return 198.18/15 or 2001:2::/48 fake IPs. Never allow those as
         # media targets. Ask a fixed HTTPS resolver and still pin the real IP.
         addresses=dns_addresses(host,None,timeout)
     if not addresses:raise MediaError('dns_no_address','Public DNS returned no usable A records',host=host)
-    if any(not ipaddress.ip_address(a).is_global for a in addresses):raise MediaError('non_public_address','Non-public address forbidden',host=host)
+    if any(not is_public_ip(a) for a in addresses):raise MediaError('non_public_address','Non-public address forbidden',host=host)
     # Prefer IPv4 when both are valid. curl keeps TLS hostname verification.
     ip=next((a for a in addresses if ':' not in a),addresses[0])
     pinned=f'[{ip}]' if ':' in ip else ip

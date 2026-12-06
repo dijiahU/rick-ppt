@@ -373,6 +373,145 @@ def test_failed_save_keeps_prior_declared_bytes_and_immutable_candidate(task, fa
     assert not list(root.glob('.delivery-*.json'))
 
 
+def picture_task(root, mode):
+    image = root / 'source.png'
+    Image.new('RGB', (144, 96), 'blue').save(image)
+    pres = Presentation()
+    for page in range(1, 4):
+        slide = pres.slides.add_slide(pres.slide_layouts[6])
+        if page in (1, 3):
+            slide.shapes.add_picture(str(image), Inches(1), Inches(1))
+    source = root / 'source.pptx'
+    pres.save(source)
+    ws = unpack(source, base=root / 'projects')
+    (root / 'request.json').write_text(json.dumps({'mode': mode, 'pages': 3}))
+    if mode == 'create':
+        (root / 'deck-style.json').write_text(json.dumps(STYLE))
+        for page in range(1, 4):
+            set_notes(ws.root, page, ENGLISH_SPEECH)
+    return ws, image.read_bytes()
+
+
+@pytest.mark.parametrize('mode', ['create', 'edit'])
+def test_embedded_reference_is_rejected_without_changing_prior_candidate(tmp_path, mode):
+    root = tmp_path.resolve()
+    workspace, image = picture_task(root, mode)
+    task = root, workspace
+    first = Path(save(task)['candidate']['path'])
+    previous_artifact = first.read_bytes()
+    declaration = (root / 'delivery.json').read_bytes()
+    paths = ('references/pinterest/pin.jpg', 'references/design-web/topic/reference.png', 'references/browse/capture')
+    for file in paths:
+        path = root / file
+        path.parent.mkdir(parents=True)
+        path.write_bytes(image)
+    with pytest.raises(ValueError, match=r'pages \[1, 3\], ppt/media/image1\.png') as error:
+        save(task)
+    assert all(path in str(error.value) for path in paths)
+    assert 'pptx_open_images with embeddable=true' in str(error.value)
+    assert (root / 'delivery.json').read_bytes() == declaration
+    assert first.read_bytes() == previous_artifact
+    assert list(first.parent.glob('*.pptx')) == [first]
+
+
+def test_user_media_is_allowed_and_reference_walk_does_not_follow_symlinks(tmp_path):
+    root = tmp_path.resolve()
+    workspace, image = picture_task(root, 'edit')
+    for file in ('references/upload.png', 'references/templates/picture.png', 'references/library/picture.png', 'assets/picture.png'):
+        path = root / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(image)
+    reference_tree = root / 'references/design-web'
+    reference_tree.mkdir()
+    (reference_tree / 'file_link.png').symlink_to(root / 'references/upload.png')
+    (reference_tree / 'dir_link').symlink_to(root / 'assets', target_is_directory=True)
+    (root / 'references/browse').symlink_to(root / 'assets', target_is_directory=True)
+    assert save((root, workspace))['ok']
+    (root / 'references').rename(root / 'original_refs')
+    (root / 'references').symlink_to(root / 'original_refs', target_is_directory=True)
+    (root / 'original_refs/design-web/real.png').write_bytes(image)
+    assert save((root, workspace))['ok']
+
+
+def test_reference_guard_reports_presentation_order_and_unreferenced_media(tmp_path):
+    root = tmp_path.resolve()
+    workspace, image = picture_task(root, 'edit')
+    first = Path(save((root, workspace))['candidate']['path'])
+    file = root / 'references/browse/original.png'
+    file.parent.mkdir(parents=True)
+    file.write_bytes(image)
+    reordered = root / 'reordered.pptx'
+    with zipfile.ZipFile(first) as original, zipfile.ZipFile(reordered, 'w') as changed:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == 'ppt/presentation.xml':
+                xml = etree.fromstring(data)
+                order = xml.find('p:sldIdLst', tool.NS)
+                order.insert(0, order[1])
+                data = etree.tostring(xml)
+            if name == 'ppt/slides/_rels/slide3.xml.rels':
+                data = data.replace(b'../media/image1.png', b'/ppt/media/./image1.png')
+            changed.writestr(name, data)
+        changed.writestr('ppt/media/orphan.png', image)
+    with zipfile.ZipFile(reordered) as archive:
+        assert tool.find_embedded_references(root, archive) == [
+            {'media': 'ppt/media/image1.png', 'pages': [2, 3], 'references': ['references/browse/original.png']},
+            {'media': 'ppt/media/orphan.png', 'pages': [], 'references': ['references/browse/original.png']},
+        ]
+
+
+def test_native_canvas_blocks_reference_png_before_jpeg_compression(tmp_path):
+    import native_canvas, os
+    root = tmp_path.resolve()
+    workspace, _ = picture_task(root, 'create')
+    # Create an >600 KiB noisy opaque PNG that triggers _compressed_png() -> JPEG under compress=True.
+    ref_dir = root / 'references/design-web'
+    ref_dir.mkdir(parents=True)
+    ref_png = ref_dir / 'api-bpando-1-sample.png'
+    raw = os.urandom(900 * 600 * 3)
+    Image.frombytes('RGB', (900, 600), raw).save(ref_png, format='PNG', compress_level=1)
+    assert ref_png.stat().st_size > 600 * 1024
+    copied = root / 'assets/renamed-copy.png'
+    copied.parent.mkdir(parents=True, exist_ok=True)
+    copied.write_bytes(ref_png.read_bytes())
+    with pytest.raises(ValueError, match='Reference-only image cannot be embedded'):
+        native_canvas.add_image(workspace.root, 1, ref_png, (0, 0, 4, 3), fit='cover', layer='front', task_root=root, compress=True)
+    with pytest.raises(ValueError, match='Reference-only image cannot be embedded'):
+        native_canvas.add_image(workspace.root, 1, copied, (0, 0, 4, 3), fit='cover', layer='front', task_root=root, compress=True)
+    # Distinct asset PNG of the same size is allowed cleanly.
+    clean = root / 'assets/clean-cc0.png'
+    Image.new('RGB', (900, 600), '#204060').save(clean, format='PNG')
+    added = native_canvas.add_image(workspace.root, 1, clean, (0, 0, 4, 3), fit='cover', layer='front', task_root=root, compress=True)
+    assert added['media'].startswith('ppt/media/canvas-')
+
+
+def test_reference_guard_catches_nonstandard_zip_paths_and_supports_fallback_walk(tmp_path, monkeypatch):
+    import io
+    root = tmp_path.resolve()
+    ref = root / 'references/design-web/ref.jpg'
+    ref.parent.mkdir(parents=True)
+    ref.write_bytes(b'nonstandard-dir-reference-bytes')
+    # Also ensure symlink inside reference tree is ignored in fallback os.walk mode.
+    outside = root / 'assets/legit.jpg'
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b'legit-user-asset-bytes')
+    (root / 'references/design-web/link.jpg').symlink_to(outside)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as zf:
+        zf.writestr('ppt/presentation.xml', '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>')
+        zf.writestr('ppt/_rels/presentation.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>')
+        zf.writestr('ppt/slides/_rels/slide1.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../images/hidden.jpg"/></Relationships>')
+        zf.writestr('ppt/images/hidden.jpg', b'nonstandard-dir-reference-bytes')
+        zf.writestr('ppt/media/ok.jpg', b'legit-user-asset-bytes')
+    for posix_mode in (True, False):
+        monkeypatch.setattr(tool, '_HAS_POSIX_DIR_FD', posix_mode)
+        buf.seek(0)
+        with zipfile.ZipFile(buf) as archive:
+            assert tool.find_embedded_references(root, archive) == [
+                {'media': 'ppt/images/hidden.jpg', 'pages': [1], 'references': ['references/design-web/ref.jpg']}
+            ]
+
+
 @pytest.mark.parametrize('where', ['output', 'workspace', 'declaration'])
 def test_task_paths_cannot_follow_symlinks_or_escape(task, where):
     root, ws = task

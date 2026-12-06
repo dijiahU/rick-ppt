@@ -8,7 +8,7 @@ Prioritize source fidelity and the authorized change. Keep inherited source ambi
 ## Pass 1 — Audience Reading (Blind First View)
 Read every rendered page in order and match expectations to **delivery mode & narrative voice**:
 - **Read-ahead report / lesson**: stands on its own on screen (premises, definitions, units, evidence, conclusions).
-- **Live keynote / storytelling talk (`viewing=live`)**: intentionally leaner on screen with punchy lines or photography while carrying nuance in speaker notes. Do **not** push a first-person story into a dense third-person report, and do **not** demand per-slide `"据演讲稿 / according to the talk"` stamps.
+- **Live keynote / storytelling talk (`viewing=live`)**: intentionally leaner, more cinematic/editorial on screen (e.g. full-bleed photograph + one crisp line, or poster-scale display typography) while carrying nuance in speaker notes. Do **not** push a first-person story into a dense third-person report, do **not** demand cramming two separate sub-topics onto one crowded slide just to fit details on screen, and do **not** demand repetitive per-slide `"据演讲稿"` or `"交流方向示意 / 回顾示意"` boilerplate footers unless a specific visual would genuinely mislead without a qualifier.
 
 Check: unexplained terms, continuity & causal logic, real substance/depth (not paraphrased headings), concrete examples, cognitive load, nuance/conditions, and closing payoff.
 

@@ -217,12 +217,19 @@ def prepare(cfg):
         capabilities['browser_research']=browser
         (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
     from asset_libraries import enabled as libraries_enabled
+    from inspiration_sources import enabled as inspiration_enabled, TOOL as INSPIRATION_TOOL, SOURCES as INSPIRATION_SOURCES
     if libraries_enabled(cfg):
         capabilities=json.loads((job/'capabilities.json').read_text())
         capabilities['icon_library']={'mode':'host-tool','tool':'pptx_icons','optional':True,
             'use':'Consistent open-licence icon sets (Material Symbols, Tabler, Lucide, Phosphor, Fluent, Carbon and others) as native editable vectors via native_canvas.add_icon / batch op "icon". Prefer them over hand-drawn pictograms when an icon is the right expression; keep one set and the deck palette.'}
         capabilities['open_images']={'mode':'host-tool','tool':'pptx_open_images','optional':True,
-            'use':'Direct public image library search (Openverse, Wikimedia Commons, The Met, Art Institute of Chicago, plus Pexels/Unsplash when keyed) returning media URLs, source pages and a preview sheet. Import chosen clean photos with web-media-proxy.py; non-commercial use does not require on-slide credit footers.'}
+            'use':'Direct public image library search (Openverse, Wikimedia Commons, The Met, Cleveland Museum of Art (CC0), V&A Museum, plus Pexels/Unsplash when keyed) returning source pages and a preview sheet. Import only embeddable: true candidates with web-media-proxy.py. Candidates marked embeddable: false are visual references only. Non-commercial use does not require on-slide credit footers.'}
+        (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
+    if inspiration_enabled(cfg):
+        capabilities=json.loads((job/'capabilities.json').read_text())
+        capabilities['inspiration_library']={'mode':'host-tool','tool':INSPIRATION_TOOL,'optional':True,
+            'sources':list(INSPIRATION_SOURCES),'reference_only':True,
+            'use':'Browse or search design inspiration and save up to four reference-only covers in references/design-web/ for visual study.'}
         (job/'capabilities.json').write_text(json.dumps(capabilities,indent=2))
     catalog=Path(cfg['plugin'])/'skills/pptx/assets/workflow-choices.json'
     if catalog.is_file():

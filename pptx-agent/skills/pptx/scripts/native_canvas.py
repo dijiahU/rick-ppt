@@ -341,6 +341,24 @@ def add_image(workspace,number,source,box,*,fit,layer,task_root=None,crop=None,f
         raise ValueError('Invalid crop fractions')
     source=Path(source).resolve(strict=True);task_root=Path(task_root or Path.cwd()).resolve()
     if not source.is_relative_to(task_root):raise ValueError('Image must be task-scoped')
+    # Reject copyrighted reference-only captures BEFORE any PNG->JPEG auto-compression changes bytes.
+    if __package__:
+        from .candidate_save import REFERENCE_FOLDERS, reference_digests
+    else:
+        from candidate_save import REFERENCE_FOLDERS, reference_digests
+    rel_parts = source.relative_to(task_root).parts
+    if len(rel_parts) >= 2 and rel_parts[0] == 'references' and rel_parts[1] in REFERENCE_FOLDERS:
+        raise ValueError(f'Reference-only image cannot be embedded: {source.relative_to(task_root).as_posix()}. '
+                         'Use pptx_open_images with embeddable=true, user attachments, or original topic photos.')
+    ref_map = reference_digests(task_root)
+    if ref_map:
+        import hashlib
+        with source.open('rb') as stream:
+            src_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if src_digest in ref_map:
+            raise ValueError(f'Reference-only image cannot be embedded ({source.relative_to(task_root).as_posix()} '
+                             f'matches {ref_map[src_digest]}). Use pptx_open_images with embeddable=true, '
+                             'user attachments, or original topic photos.')
     with Image.open(source) as image:
         iw, ih = image.size
         fmt = image.format

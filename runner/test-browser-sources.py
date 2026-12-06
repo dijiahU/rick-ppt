@@ -18,6 +18,29 @@ import browser_sources as b
 
 
 class Tests(unittest.TestCase):
+    def test_catalog_and_summary_cover_only_enabled_sites(self):
+        catalog = {entry['site']: entry for entry in b.SITE_CATALOG}
+        self.assertEqual(len(b.SITE_CATALOG), 36)
+        self.assertEqual(set(catalog), set(b.SITE_HOSTS))
+        self.assertTrue(all(set(entry) == {'site', 'category', 'label', 'mode', 'copyright'} for entry in catalog.values()))
+        self.assertEqual({site for site, entry in catalog.items() if entry['mode'] == 'api+browser'},
+                         {b.BPANDO, b.FILMGRAB, b.PIXLS, b.DRAWPAINT, b.BRIGHTCARBON})
+        self.assertEqual({site for site, entry in catalog.items() if entry['copyright'] == 'search_discovery'}, {b.GOOGLE, b.X})
+        summary = b.grouped_site_summary([b.BPANDO, b.FILMGRAB, b.SESSA, b.BPANDO])
+        self.assertIn('Brand, graphic and web design: BP&O (https://bpando.org)', summary)
+        self.assertIn('Film, photography and color grading: FilmGrab (https://film-grab.com)', summary)
+        self.assertIn('Sessa (https://sessa.me)', summary)
+        self.assertNotIn(b.PIXLS, summary)
+        self.assertEqual(summary.count(b.BPANDO), 1)
+        self.assertEqual(b.grouped_site_summary([]), '')
+
+    def test_design_filters_preserve_extended_safe_query_parameters(self):
+        for site in (b.BPANDO, b.SESSA):
+            url = site + '/work?tag=type&tags=layout&sort=latest&filter=photo'
+            self.assertEqual(b.source_url(url + '&utm_source=tracking#section', site), url)
+            self.assertIsNone(b.source_url(url + '&access_token=private', site))
+            self.assertIsNone(b.source_url(url + '#session=private', site))
+
     def setUp(self):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name).resolve();self.job=self.root/'job';self.job.mkdir()
