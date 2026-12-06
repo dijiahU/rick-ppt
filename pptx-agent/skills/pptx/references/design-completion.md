@@ -9,9 +9,10 @@ Shared criteria for author and independent reviewers. Technical validity, design
 <!-- shared-aesthetics/v1 -->
 **把内容组织成设计完整、精致耐看、贴合真实场景的作品。** 明确的用户要求、事实真相与受保护模板优先。
 
-- **风格贴合场景，不套固定模板**：由主题、受众、观演环境与内容性质自主决定明暗、配色、密度与表现形式，不预设单一风格偏好。
-- **整套媒介与情绪统一**：封面定下的明暗、色调与视觉媒介应贯通全套；避免封面与正文情绪/画风割裂，也避免在同一套内混搭互不兼容的视觉媒介。
-- **禁止空页与裸字偷懒**：每一页都应有完整、用心的视觉设计与实质信息承载，不得出现纯平底色上只孤零零放一两句话（或加一条小短线）的空页。
+- **风格贴合场景与观演环境，拒绝 AI 默认套路**：由主题、受众、观演环境（如亮场阅读/分析 vs 暗场情绪/现场演讲 vs 产品发布/户外轻快）自主决定最真实的表现形式；开干前必须走专门配色流程，先列出并否定平庸与 AI 高频配色（如不分题材套用暖米/奶油纸底 `#F5F2EC` + 浅米/浅灰绿底框 + 深蓝陶土红、莫兰迪青灰、蓝紫渐变、黑底霓虹等），再从真实题材与画面导出色卡。
+- **逐页双否定（排版 + 配色）**：每一页在绘制前都先明确写出并舍弃平庸/AI 排版（`average`）与平庸/AI 配色（`rejected_palette`），渲染后对照像素确认未滑回被否定的套路。
+- **整套媒介与情绪统一**：封面定下的明暗、色调与视觉媒介应贯通全套；**禁止风格撕裂或画风混搭**（如暗调纪实封面突变亮米白粉彩咨询框正文，或真实摄影旁硬贴暖黄绘本风 AI 插画、蜡质 AI 人脸、玻璃棱镜/发光线条）。
+- **禁止空页与裸字偷懒**：氛围与克制不等于空洞。每一页都应有完整、用心的视觉设计与实质信息承载，不得出现纯平底色上只孤零零放一两句话（或加一条小短线）的空页。
 - **事实真实，画面干净（非商用）**：严禁伪造外部事实、数据、历史照片或真实产品截图。**不要**强塞 CC 版权页脚，也**不要**在氛围图/插画下方贴多余的“AI 生成 / 生成示意 / 概念插画”小字。
 - **格式与图形准确严谨**：对齐统一（表头与数据列、同列左边线、同行页脚基线）、数据标签不撞刻度且不跨刻度线误导、无溢出裁切；连线采用直角折线（`elbow`）或粗线清晰箭头（禁止细斜线扎尖），版面保持平衡（避免无故单侧死空）。
 - **借鉴参考的真实结构关系**（比例、视线、字图关系），而非机械抄色或套模板。
@@ -40,7 +41,7 @@ Emit `design_assessment.visual_coverage` — one row per page in order: `page`, 
 
 Emit `design_assessment.visual_craft` (`score` 1–10 or `null`, `pages`, `evidence`, `finding_ids`):
 - **`composition`**: focal structure, scale, proportion, grid alignment, spacing, and frame balance (penalize bare empty slides, unfinished half-width diagrams leaving a dead empty side, header/column alignment breaks, and footer baseline drift).
-- **`visual_expression`**: genre/occasion fit, design craft & richness (neither sterile generic templates nor barebones under-designed austerity), cover-to-body mood & medium unity, image authenticity, and clean connector/diagram craft.
+- **`visual_expression`**: genre/room fit, design craft & richness (neither recycled AI-editorial/consulting templates nor barebones empty austerity), anti-AI palette originality (did not default to cliché warm-cream/beige + navy+terracotta / dusty-sage cards without genuine reason), cover-to-body mood & medium unity, image authenticity (zero jarring AI-storybook mix-ins), and clean connector/diagram craft. A tidy deck that feels generic/AI-templated, clashes cover-to-body, or mixes conflicting visual media **cannot earn 8** (`<= 6` if deck-wide mismatch).
 - **`typography`**: hierarchy, reading rhythm, wrapping, inline alignment (flag clumsy gaps from split single-sentence boxes), label-to-axis clearance (no tick collisions or cross-line label misplacement), and notation.
 - **`sequence`**: coherent visual language across the deck with natural variation in focus, scale, layout structure, and density. Judge ground polarity by task fit without forcing arbitrary dark or light switches.
 

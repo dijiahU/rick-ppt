@@ -140,9 +140,11 @@ def visual_presence_instruction(cfg, stage):
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
                        'pixels and free of leftover foreign labels. Non-commercial clean canvases: do NOT paste forced CC-license '
                        'footers or redundant "AI 生成 / 生成示意 / 概念插画" small-text labels onto slides. Do NOT leave bare single-sentence '
-                       'empty slides. Tool balance: compose from existing `native_batch` primitives (including `table` and `chart`) '
-                       'whenever they can cleanly express the design; when a design exceeds those primitives, write native OOXML via '
-                       '`op="xml"` or `lxml`—never downgrade design aesthetics to fit a helper. '),
+                       'empty slides, and do NOT slide into generic AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted cards + '
+                       'navy/terracotta or dusty-sage palettes, waxy AI faces, glass prisms/glowing wires, or conflicting mixed media). '
+                       'Tool balance: compose from existing `native_batch` '
+                       'primitives (including `table` and `chart`) whenever they can cleanly express the design; when a design exceeds '
+                       'those primitives, write native OOXML via `op="xml"` or `lxml`—never downgrade design aesthetics to fit a helper. '),
             'render': ('Pictograms or objects assembled from primitive shapes, or a big generic icon as the main visual, should become a '
                        'library icon, a real photograph or a cohesive illustration. '),
         }[stage]
@@ -237,7 +239,7 @@ def role_instruction(cfg,stage):
         lines.append('- ' + CURATION_INSTRUCTION.strip())
         lines.append('- For any uncurated applied reference, call `pptx_study_reference` (`migrate`) and apply one distance (`near`/`middle`/`far`). Inspect key assets at placement crop via `asset_check` (`realism=true` for generated photos).')
     if page_tools and cfg.get('_harness_transport') != 'dsh-sdk':
-        lines.append('- Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for each slide (for cover, key, and closing pages, submit the design sheet with page_plan before building).')
+        lines.append('- Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for each slide explicitly rejecting both mediocre/AI layout (`average`) and mediocre/AI palette/tints (`rejected_palette`) along with exact `page_colors` (for cover, key, and closing pages, submit the design sheet with page_plan before building).')
         lines.append('- ' + DETAIL_INSTRUCTION.strip())
     lines.append(
         '- After rendering each page, call `pptx_page_design_context` with `page_id` and `workspace` to inspect the pixels and fix real defects before moving on.'

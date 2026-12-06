@@ -6,13 +6,22 @@
 
 Read once before page 1. You own the whole visual sequence. For scoped edits keep the existing visual language and touch only requested scope.
 
-## 1. First Principle: Fit & Visual Coherence
-Decide style, polarity, palette, density, visual richness, and medium directly from this task's subject, audience, occasion, and viewing context. **Appropriate fit and accomplished craft beat both generic templates and artificial austerity.**
+## 1. First Principle: Fit, Room Reality & Anti-AI Visual Coherence
+Decide style, polarity, palette, density, visual richness, and medium directly from this task's subject, audience, occasion, and viewing room. **Appropriate fit and accomplished craft beat both generic AI templates and empty austerity.**
 
-- Match the visual world to the actual scenario (e.g. a dense analytical briefing, a classroom lesson, a product launch, a personal talk, and a celebration naturally call for different balances of light/dark ground, text density, data graphics, and imagery)—let the material decide rather than forcing any preset style.
-- **Keep one cohesive visual world from cover through closing**: maintain consistent palette logic, brightness discipline, and compatible visual media across the deck instead of mixing jarring, incompatible worlds on neighboring slides.
+- **Respect viewing room & occasion reality** (judge every scenario on its own terms—never default everything to one house style):
+  - *Bright-room analytical / reading decks* (academic paper orals, earnings briefings, technical audits): crisp, high-clarity light grounds (prefer clean pure/neutral light over muddy beige), sharp semantic contrast, authentic paper figures/tables/charts—not heavy dark pitch-deck slabs.
+  - *Dim-room live talks & emotional storytelling* (TED talks, evening salons, personal essays, keynotes): carry authentic human atmosphere and emotional weight from the actual topic—do **NOT** open with a moody cover photo and flip into bright pastel/beige consulting matrices (`3-column` summary grids, uniform flat pale-tinted text rectangles)!
+  - *Launches, products, lessons, outdoor/social & celebratory decks*: draw energy, brightness, surface texture, and chroma straight from the real-world subject (industrial hardware, crisp daylight, festival warmth, etc.)—not one recycled editorial skin.
+- **One cohesive visual world & medium from cover through closing**: keep brightness discipline, color temperature, and compatible visual media unified across P01–P(N). Never mix incompatible worlds inside one deck (e.g. gritty documentary photography alongside oversaturated warm-yellow painterly AI storybook drawings, or a dark moody cover followed by sunny pastel boxes).
 - **Cover/hero swap realignment**: if you replace a cover or hero image after curation, immediately re-align `deck-style.json` and body slides to match the actual chosen visual.
-- **No bare/empty slides**: every slide must show deliberate, finished design and meaningful substance—do not output flat solid-color slides holding only an isolated sentence or two (even with a short accent dash/rule).
+- **No bare/empty slides (`bare_slide`)**: immersion and restraint NEVER mean emptiness. Every slide—including narrative pause or transition slides—must show deliberate, finished visual design and meaningful substance (never a flat solid-color slide holding only an isolated sentence or two, even with a tiny accent dash/rule).
+
+## 2. Dedicated Color Workflow (Reject AI & Mediocre Palettes First)
+Before writing `deck-style.json`, run an explicit **reject-then-derive** color step:
+1. **List and explicitly negate cliché & AI-default palettes** for this topic (`rejected_palettes`): do **not** slide by default into warm-cream/ivory/beige paper (`#F5F2EC` / `#F5F3ED`) + pale beige/sage card fills + slate-navy & burnt-terracotta recycled across unrelated briefs, nor muted dusty teal/sage, default navy+orange tech templates, purple-blue gradients, dark-neon glow, or charcoal+crimson clichés.
+2. **Derive a fresh, subject-grounded palette** (`background`, `text`, `muted`, `primary`, `accent`) directly from the real topic, setting, and inspected photographs/references—with high legibility and clear semantic hierarchy. Treat `allow_warm_ground` as `false` by default; enable warm cream/ivory grounds only when the specific subject has an unmistakable concrete reason.
+3. **Verify after image curation**: when refining colors from actual selected images (`refined_palette`), confirm the palette has not drifted back into any rejected AI default and keeps cover-to-body tone consistent.
 
 ## 3. Delivery Voice, Speaker Notes & Clean Canvases
 - **Live first-person talks**: preserve authentic human voice and vivid verbatim quotes. Never flatten a speech into third-person report bullets or stamp per-slide `"据演讲稿"` labels.
@@ -36,9 +45,10 @@ Decide style, polarity, palette, density, visual richness, and medium directly f
 ## 5. Page Design Sheet (`page_plan`) & `pptx-handoff`
 In `source-notes.md`, write fenced `pptx-handoff` blocks for key pages (`page_id`, `question`, `evidence`, `materials`, `preserve`, `uncertainties`, `poster_move`, `visual_opportunity`). While authoring, query context via `pptx_page_design_context` (or `page_design.py context`) — it returns task evidence, material images, object index, `layout_checks` clues (incl. `lopsided_band` and `diagonal_thin_connector`), and current render.
 
-Submit `page_plan` before building:
-- **Cover, key, section, closing pages**: 1. `takeaway`, 2. `relationship`, 3. `steps` (click reveal), 4. `hero` (dominant element & share), 5. `reading_order` (①②③), 6. `cut`, 7. `visual_idea`, 8. `rejected`, plus `anchor` (concrete fact/quote/scene—never empty `"____"` blanks), `form`, `average` (the cliché you reject), and `poster_move` (one unmistakable viewer-visible visual move).
-- **Ordinary pages**: `takeaway`, `relationship`, `reading_order`, `quiet_system` device, `anchor`, `form`, `average`, and `reference` + `borrow_kind` if borrowing.
+Submit `page_plan` before building **every slide** (key AND ordinary)—explicitly listing and rejecting **both** mediocre/AI layout (`average`) and mediocre/AI color/card habits (`rejected_palette`), then locking this page's concrete colors (`page_colors`):
+- **Cover, key, section, closing pages (`kind="key"`)**: 1. `takeaway`, 2. `relationship`, 3. `steps` (click reveal), 4. `hero` (dominant element & share), 5. `reading_order` (①②③), 6. `cut`, 7. `visual_idea`, 8. `rejected`, plus `anchor` (concrete fact/quote/scene—never empty `"____"` blanks), `form`, **`average`** (mediocre & AI-default layout rejected on this page), **`rejected_palette`** (mediocre & AI-default palette/tinted-card habit rejected on this page), **`page_colors`** (this page's exact ground/ink/accent assignment), and `poster_move`.
+- **Ordinary pages (`kind="ordinary"`)**: `takeaway`, `relationship`, `reading_order`, `device` (`quiet_system`), `anchor`, `form`, **`average`** (mediocre/AI layout rejected), **`rejected_palette`** (mediocre/AI color habit rejected), **`page_colors`** (exact ground/ink/accent roles), and `reference` if borrowing.
+- After rendering, inspect the actual pixels to confirm the slide did **NOT** slide back into its rejected `average` layout or `rejected_palette` colors.
 
 ## 6. Reference Borrowing (`pptx_study_reference`)
 A borrowing transfers a **specific structural relation** (not template colors or generic platitudes like `"big image beside text"`):
@@ -52,9 +62,9 @@ A borrowing transfers a **specific structural relation** (not template colors or
 - **One picture, one job**: do not repeat the same photo or tight crop across slides (including cover→closing). Verify prominent photo-style generations at placement scale with `asset_check(realism=true)`.
 - **Loop**: render → inspect at reading scale (is the hierarchy clear, the visual craft rich and finished, the tone unified, and every alignment/label/axis/footer clean?) → fix genuine issues in batched `edit_objects` calls → keep passing pages intact. Close earlier critique `FIX_NOW` items before saving.
 
-## 8. Layout & Structural Hygiene (No Preset Templates)
-- Let each slide's relationship (comparison, process, change over time, evidence, story scene, closing) drive a distinct, well-crafted composition—do not fall into repeating the same page skeleton across slides.
-- Do not substitute flat bare text lists for genuine visual relationships, and do not strip away visual craft into empty single-sentence slides.
+## 8. Layout & Anti-AI Structural Hygiene (No Preset Templates)
+- Let each slide's relationship (comparison, process, change over time, evidence, story scene, closing) drive a distinct, well-crafted composition—reject generic AI defaults (uniform flat pale-tinted text rectangles, cookie-cutter 3-column summary grids, repeated identical split skeletons, unrelated glass prisms/glowing wires, primitive-shape pictograms).
+- Never mistake "minimalism" for leaving a bare single-sentence slide (`bare_slide`), and never mistake pale tinted boxes for a relational diagram.
 - Keep data encoding honest and readable: labels stay on the true side of reference/grid lines, aligned with their data points/columns, with clear clearance from axis ticks.
 - Stage multi-part ideas cleanly via `click_reveal` with labels/connectors bound to their objects; never leave `"____"` fill-in blanks on content slides.
 

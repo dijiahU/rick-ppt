@@ -77,7 +77,10 @@ class Tests(unittest.TestCase):
                 'takeaway':'注册转化率升至 4.6%', 'relationship':'比较缩减前后的注册流程', 'steps':'先看结果，再看原因',
                 'hero':'4.6% 占画面约 40%', 'reading_order':['4.6%', '缩短的流程', '省掉的步骤'], 'cut':'删掉注册术语',
                 'visual_idea':'让缩短的注册流程直接指向 4.6% 的终点数字',
-                'rejected':'用表格排列步骤会让读者来回寻找被删掉的步骤', 'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%', 'form':'手机注册页截图的步骤条', 'average':'标题加两列上线前后对照表', **overrides}
+                'rejected':'用表格排列步骤会让读者来回寻找被删掉的步骤', 'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%',
+                'form':'手机注册页截图的步骤条', 'average':'标题加两列上线前后对照表',
+                'rejected_palette':'避开深蓝底配橙色强调，也不用淡紫色卡片',
+                'page_colors':'底色用 background，正文用 text，仅用 accent 点亮 4.6%', **overrides}
 
     def deck_plan(self, **overrides):
         return {'action':'deck_plan', 'occasion':'婚宴开场，宴会厅大屏', 'audience':'来赴宴的亲友',
@@ -243,7 +246,10 @@ class Tests(unittest.TestCase):
 
     def test_ordinary_plan_requires_and_saves_a_quiet_system_device(self):
         args = {'page_id':'first', 'action':'page_plan', 'kind':'ordinary', 'reference':'craft-3',
-                'takeaway':'注册变快', 'relationship':'对照', 'reading_order':['注册结果'], 'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%', 'form':'手机注册页截图的步骤条', 'average':'标题加两列上线前后对照表'}
+                'takeaway':'注册变快', 'relationship':'对照', 'reading_order':['注册结果'],
+                'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%', 'form':'手机注册页截图的步骤条',
+                'average':'标题加两列上线前后对照表', 'rejected_palette':'不用淡蓝底的灰紫色卡片',
+                'page_colors':'底色用 background，正文用 text，页码红点用 accent'}
         for invalid in (args, {**args, 'device':'  红点。 '}, {**args, 'device':1234}):
             with self.subTest(device=invalid.get('device')):
                 ok, result = self.submit(invalid, wire=True)
@@ -259,6 +265,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(saved['reading_order'], ['注册结果'])
         self.assertEqual(saved['device'], '页码左边加红点')
         self.assertEqual(saved['reference'], 'craft-3')
+        for field in ('rejected_palette', 'page_colors'):
+            self.assertEqual(saved[field], args[field])
         self.assertTrue(self.submit({**args, 'hero':'流程', 'visual_idea':'留白', 'rejected':'不用'})[0])
         ok, result = self.submit({**args, 'takeaway':' ', 'relationship':'', 'reading_order':[' ']})
         self.assertFalse(ok)
@@ -287,7 +295,10 @@ class Tests(unittest.TestCase):
         ids = ['p1','p2','p3','p4']
         (self.job/'outline.json').write_text(json.dumps({'slides':[{'id':i,'title':i,'summary':i} for i in ids]}))
         plan = {'action':'page_plan', 'kind':'ordinary', 'takeaway':'注册变快', 'relationship':'对照',
-                'reading_order':['注册结果'], 'device':'左侧铺灰色带', 'reference':'craft-4', 'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%', 'form':'手机注册页截图的步骤条', 'average':'标题加两列上线前后对照表'}
+                'reading_order':['注册结果'], 'device':'左侧铺灰色带', 'reference':'craft-4',
+                'anchor':'示例：注册由 4 步减到 2 步，转化 3.1% 到 4.6%', 'form':'手机注册页截图的步骤条',
+                'average':'标题加两列上线前后对照表', 'rejected_palette':'不用同色系渐变卡片',
+                'page_colors':'底色用 background，正文用 text，关键数字用 accent'}
         notes = []
         for i in ids[:3]:
             ok, result = self.submit({**plan, 'page_id':i}, wire=True)
@@ -310,6 +321,32 @@ class Tests(unittest.TestCase):
             self.assertTrue(self.submit({**plan, 'form':'无：这页是纯引语'})[0])
             saved = json.loads((self.job/'page-plans.json').read_text())['first']
             self.assertEqual((saved['form'], saved['average']), ('无：这页是纯引语', '标题加两列上线前后对照表'))
+
+    def test_both_page_plan_kinds_reject_missing_or_short_palette_fields(self):
+        self.assertTrue(self.submit(self.deck_plan())[0])
+        for plan in (self.key_plan(), self.key_plan(kind='ordinary', device='左侧铺灰色带')):
+            for field in ('rejected_palette', 'page_colors'):
+                missing = {key: value for key, value in plan.items() if key != field}
+                short = {**plan, field: ' A1中-色,#2。 '}
+                for invalid in (missing, short):
+                    with self.subTest(kind=plan['kind'], field=field, value=invalid.get(field)):
+                        ok, result = self.submit(invalid)
+                        self.assertFalse(ok)
+                        self.assertEqual(result['status'], 'invalid')
+                        self.assertEqual([issue.split()[0] for issue in result['issues']], [field])
+                        self.assertFalse((self.job/'page-plans.json').exists())
+
+    def test_page_plan_schema_exposes_the_palette_fields(self):
+        schema = self.inputs.specs()[0]['inputSchema']
+        props = schema['properties']
+        self.assertIs(schema['additionalProperties'], False)
+        for field in ('rejected_palette', 'page_colors'):
+            self.assertEqual(props[field]['type'], 'string')
+            self.assertIn(field, props['action']['description'])
+            self.assertIn(field, design_inputs.ORDINARY_PLAN_MISSING)
+        for layout in ('平庸排版', '典型 AI 排版'):
+            self.assertIn(layout, props['average']['description'])
+            self.assertIn(layout, design_inputs.plan_issues(self.key_plan(average='A1中-色,#2'))[0])
 
     def test_page_plan_skips_reference_check_without_library(self):
         self.cfg['reference_library_root'] = str(self.root/'missing-library')
@@ -357,11 +394,29 @@ class Tests(unittest.TestCase):
         self.assertIn('plan_missing', json.loads(self.wire(params)['contentItems'][0]['text']))
         self.assertTrue(self.submit(self.deck_plan())[0])
         args = self.key_plan()
-        self.assertTrue(self.submit(args)[0])
+        self.assertTrue(self.submit(args, wire=True)[0])
+        saved = json.loads((self.job/'page-plans.json').read_text())['first']
+        for field in ('rejected_palette', 'page_colors'):
+            self.assertEqual(saved[field], args[field])
         context = json.loads(self.wire(params)['contentItems'][0]['text'])
         self.assertNotIn('plan_missing', context)
-        self.assertEqual(context['plan'], {k:args[k] for k in ('takeaway', 'hero', 'reading_order', 'visual_idea', 'anchor', 'form', 'average')})
-        self.assertIn('不要改写设计单去迁就现状', context['plan_check'])
+        fields = ('takeaway', 'hero', 'reading_order', 'visual_idea', 'anchor', 'form', 'average',
+                  'rejected_palette', 'page_colors')
+        self.assertEqual(context['plan'], {field: args[field] for field in fields})
+        self.assertEqual(context['plan_check'], design_inputs.PLAN_CHECK)
+        for check in ('没有落回 average 排除的排版', '避开 rejected_palette 排除的配色、底色或卡片染色',
+                      '底色、文字色和强调色符合 page_colors', '不要改写设计单去迁就现状'):
+            self.assertIn(check, context['plan_check'])
+
+    def test_legacy_saved_page_plan_keeps_its_existing_context_fields(self):
+        args = self.key_plan(detail_watch='数字与步骤条对齐')
+        fields = ('takeaway', 'hero', 'reading_order', 'visual_idea', 'anchor', 'form', 'average', 'detail_watch')
+        legacy = {field: args[field] for field in fields}
+        (self.job/'page-plans.json').write_text(json.dumps({'first': {'kind': 'key', **legacy}}))
+        context = self.inputs.plan_context({'page_id': 'first'}, {'page_number': 1})
+        self.assertNotIn('plan_missing', context)
+        self.assertEqual(context['plan'], legacy)
+        self.assertEqual(context['plan_check'], design_inputs.PLAN_CHECK)
 
     def test_closing_page_and_author_marked_key_pages_use_workspace_outline(self):
         path = self.job/'outline.json'

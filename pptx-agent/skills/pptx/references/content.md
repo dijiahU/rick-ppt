@@ -25,7 +25,7 @@ Produce verified `source-notes.md`, ordered `outline.json`, and v4 `decision-pla
 | Need | Preferred Route |
 | :--- | :--- |
 | Real place, street, object, artwork, map, specimen, documentary scene/person | **Real photo first**: `pptx_open_images` (`openverse`, `wikimedia`, `met`, `artic`, plus `pexels`/`unsplash` when configured) or built-in web image search → import direct image URL via `web-media-proxy.py`. Skip watermarked previews. |
-| Original conceptual artwork / texture / mood plate when no fitting photo exists | Built-in image generation (`imagegen-skill.md`). Keep generated visuals consistent with the deck's chosen visual medium and lighting, avoiding generic synthetic artifacts. |
+| Original conceptual artwork / texture / mood plate when no fitting photo exists | Built-in image generation (`imagegen-skill.md`). Match the deck's chosen visual medium and lighting—never mix gritty documentary photos with oversaturated warm-yellow painterly AI storybook illustrations, and avoid generic buzzwords (`cinematic`, `golden hour`, `stock`) that produce synthetic AI sameness. |
 | Small semantic signposts | `pptx_icons` (one consistent vector set; never build pictograms from raw primitives). |
 | Processes, comparisons, quantitative data | Native editable diagrams (`connector`/`path`/`xml`), tables (`table`), and data-bound charts (`chart`). |
 

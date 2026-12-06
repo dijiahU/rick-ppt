@@ -12,7 +12,7 @@ Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.p
 | File | Scope |
 | :--- | :--- |
 | `references/content.md` | Research, non-commercial media sourcing, Pinterest discovery, `planning_commit`, continuity |
-| `references/art-direction.md` | Fit-first direction, mood & medium unity, borrowing, page plans, layout reasoning |
+| `references/art-direction.md` | Fit-first direction, anti-AI color workflow, per-page dual rejection, room/medium unity, borrowing |
 | `references/native-batch.md` | Composable primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal/xml`), `native_pages`, `native_edit`, click reveals |
 | `references/ooxml.md` | Direct `lxml`/OOXML editing, relationships, masters, safe mutations, faithful diagram recreation, math formulas |
 | `references/fonts.md` | Open font policy, script matching, host/OFL install, theme pairing, connector sites, Windows/WPS compatibility |
@@ -24,7 +24,7 @@ Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.p
 ## Pipeline
 
 1. **Research** (`references/content.md`): verify facts, gather authentic photos/references matching the deck's real mood, write `source-notes.md`, `outline.json`, and v4 `decision-plan.json` via `planning_commit.py`.
-2. **Design** (`references/art-direction.md`): decide visual style, surface brightness, mood, and one cohesive visual medium from the task, room, and audience **before** building (`fit beats flashiness`). Write `deck-style.json` before page 1. If a cover/hero photo is swapped later, re-align `deck-style.json` and body slides to the actual chosen photo.
+2. **Design & Color Workflow** (`references/art-direction.md`): before building, run the dedicated color-selection step—first list and explicitly reject cliché/AI-default palettes and ground combos (e.g. unmotivated warm-cream/beige `#F5F2EC` + navy/terracotta or dusty-sage cards), then derive a subject-grounded cohesive palette & visual medium in `deck-style.json`. On **every page**, submit `page_plan` rejecting **both** mediocre/AI layout (`average`) and mediocre/AI palette (`rejected_palette`) before drawing. If a cover/hero photo is swapped later, re-align `deck-style.json` and body slides to the actual chosen photo.
 3. **Author** (`references/native-batch.md`, `references/ooxml.md`): build native pages in order from `assets/blank.pptx` or a template. Render and inspect every meaningful page before moving on.
 4. **Animate** (`references/native-batch.md`): use native click reveals (`reveal` / `native_builds.py`) for multi-step content; covers and single-message slides may stay static.
 5. **Save**: run `design_references.py --workspace PARTS_DIR`, then `scripts/candidate_save.py --task-root TASK_DIR --workspace PARTS_DIR --output exports/VERSION.pptx` (fresh filename per version; updates `delivery.json`).
@@ -35,6 +35,7 @@ Use `scripts/pptx.py` with the exact Python interpreter in `tool-manifest.json.p
 - **Compose with existing tools first; drop to OOXML before ever downgrading**: combine existing `native_batch` primitives (`text/shape/path/icon/image/connector/table/chart/group/reveal`) whenever they can cleanly realize the design—native `table` and `chart` avoid fragile manual coordinates. Whenever a design needs anything beyond existing primitives (complex geometry, gradients, masks, composite charts, Office Math, bespoke layouts), **write native DrawingML via `op: "xml"` or edit unpacked `slideN.xml` with `lxml`**. Never downgrade design aesthetics to fit a helper.
 - **No bare/empty slides**: every slide must carry complete, purposeful visual design and content—never leave a flat solid-color slide holding only an isolated sentence or two (with or without a tiny accent dash/rule).
 - **Clean connectors & objective geometry**: avoid thin (`< 2.0 pt`) slanted converging straight arrows (use orthogonal `elbow` bends or bold `>= 2.0 pt` lines with clear arrowheads); keep alignment, label/axis clearance, and footer baselines exact.
+- **No AI-template defaults**: reject overused AI color combos, pale tinted card boxes impersonating diagrams, cover-to-body mood/brightness whiplash, mixed incompatible visual media, waxy AI faces, generic unrelated props (glass prisms, glowing wires), and primitive-shape pictograms.
 - **Source truth**: keep facts, numbers, units, symbols, conditions, and quotes accurate. Never fabricate real-world evidence (studies, historical photographs of actual events, real app screenshots).
 - **Non-commercial media & clean canvases**: decks here are for **personal/non-commercial** use. Pick the best-fitting clean photograph (skip only visible stock watermarks and login/paywall walls)—do **not** reject a strong photo or spend extra turns hunting CC license badges, and do **not** clutter slides with CC-license footers or redundant `"AI 生成 / 生成示意 / 插画"` small-text labels.
 - **Fonts**: choice is open; match script to language (Japanese in a Japanese face, never SimSun), install actual files into the task, and list used families in the completion summary.

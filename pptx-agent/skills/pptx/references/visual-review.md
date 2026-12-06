@@ -7,8 +7,10 @@ Judge fidelity to the source and requested change only. Keep inherited issues an
 
 ## New Decks — Inspection Order
 
-1. **Occasion, fit, mood & medium unity (FIRST)**
-   - From `request.json` alone, infer who is watching, the setting, what they should understand or feel, and what visual style genuinely **fits**—without imposing a fixed aesthetic preference (light vs. dark, photography vs. diagram, etc.). Judge whether P01's lighting, tone, and visual medium carry cohesively through P02–P(N); abrupt cover-to-body mood/brightness whiplash or incompatible mixed visual media is a **deck-level `needs_revision` finding**.
+1. **Occasion, room reality, mood & anti-AI palette/medium unity (FIRST)**
+   - From `request.json` alone, infer who is watching, the actual viewing room (e.g. bright reading/conference room vs. dim auditorium/evening salon vs. product keynote vs. casual daytime gathering), what they should feel, and whether the palette, surface ground, and medium feel **authored for THIS topic** rather than an AI default.
+   - Check actual rendered pixels (and any provided `surface_audit` summary) for AI-default taste: flag unmotivated AI-default palettes (e.g. recycling warm-cream/beige `#F5F2EC` + pale tinted card rectangles + dusty sage/teal or navy+terracotta across unrelated topics, purple-blue gradients, dark-neon tech slop, or muddy low-contrast themes).
+   - Judge cover-to-body lighting, mood, and visual medium unity across P01–P(N): abrupt cover-to-body mood/brightness whiplash (e.g. dark moody cover snapping into bright sunny beige/pastel consulting matrices) or conflicting mixed media (real documentary photo next to oversaturated warm-yellow painterly AI storybook drawings) is a **deck-level `needs_revision` finding**.
 2. **Main expression, craft richness & deterministic `layout_clues`**
    - Every slide needs purposeful, finished visual design—**flag bare/empty slides (`bare_slide`: flat solid-color canvas holding only an isolated sentence or two, with or without a tiny accent dash/rule) as `required`**, not "breathing room".
    - Check every deterministic `layout_clues` flag from `review-index.json` directly against rendered pixels (`lopsided_band`, `diagonal_thin_connector`, `bare_slide`, `text_near_collision`, `footer_baseline_drift`). Distinguish intentional negative space inside a composed image/layout from an unfinished half-width diagram leaving a dead empty side.
@@ -42,12 +44,13 @@ Glance at each rendered content page for 3 seconds **before** consulting the aut
 Make one adversarial pass: *What visible details would make an experienced viewer suspect this deck is auto-generated or templated?* List concrete tells (or `[]`) with `pages`, `region`, `resembles`, `why_unjustified`, `direction`, `scope` (`page` | `deck`), and `finding_ids`.
 
 Typical tells:
-- Cover-to-body mood/brightness whiplash or incompatible mixed visual media within the same deck;
-- Repetitive templated slide skeletons or flat text lists impersonating relational diagrams;
-- Barebones empty slides (flat solid ground with only an isolated sentence and tiny accent dash);
-- Synthetic/stock visual artifacts (waxy faces, visible stock watermarks, unmotivated generic props, repeated photos across slides including cover→closing, primitive-shape pictograms);
+- **Recycled AI-default palettes & card surfaces**: unmotivated warm-cream/ivory/beige `#F5F2EC` paper + pale tinted rectangles + slate-navy & burnt-terracotta (or muted dusty sage/teal), default purple-blue gradients, dark-neon glow, or muddy low-contrast stock schemes;
+- **Cover-to-body mood/brightness whiplash** (e.g. dark moody documentary cover flipping straight into bright sunny beige/pastel consulting slides);
+- **Consulting/SaaS template flatness on emotional or live talks** (cookie-cutter 3-column summary grids, uniform flat pale-tinted text boxes impersonating relational diagrams, repetitive identical card grids or split skeletons);
+- **Conflicting mixed media & synthetic AI imagery** (oversaturated warm-ochre/yellow painterly AI storybook illustrations pasted beside real documentary photos, waxy AI faces, unrelated abstract props like glass prisms or glowing wires, visible stock watermarks, repeated photos incl. cover→closing, primitive-shape pictograms);
+- **Barebones empty slides** (flat solid ground with only an isolated sentence and tiny accent dash);
 - Redundant small-text AI/attribution stamps cluttering non-commercial slides;
-- Thin slanted converging arrows, unfinished half-width diagrams leaving a dead side void, misaligned headers/columns/footers, colliding chart labels, or empty `"____"` blanks.
+- Thin slanted converging arrows, unfinished half-width diagrams leaving a dead side void, misaligned headers/columns/footers, colliding/cross-gridline chart labels, or empty `"____"` blanks.
 
 Return `generated_look` (`clear` | `some_tells` | `pronounced`) and `generated_tells`. A `deck`-scope tell or `pronounced` level requires a primary finding (`native_repair`) and `readiness: "needs_revision"`; page-local tells may stay `suggestion`.
 

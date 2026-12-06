@@ -31,7 +31,9 @@ PLAN_TEXT = ('takeaway', 'relationship', 'steps', 'hero', 'cut', 'visual_idea', 
 ANCHOR_FIELDS = {
     'anchor': (4, 'anchor 写这页锚定在现实里的具体东西：真实数字、示例数据（标明示例）、一句原话、一个具体的人或场景，至少 4 个字。'),
     'form': (4, 'form 写这页借用的现实物件或现实版式（小票、豆袋标签、工牌、车票、会议纪要、日历……）；确实没有就写“无：”加原因。'),
-    'average': (6, 'average 写这页内容最常见、最平均的做法（例如“标题加三张等宽卡片”“标题加两行公式和填空线”），这一页不采用它，至少 6 个字。'),
+    'average': (6, 'average 写明这页拒绝的平庸排版和典型 AI 排版（例如“标题加两行公式和填空线”“标题加三张等宽卡片”），至少 6 个字母或数字字符。'),
+    'rejected_palette': (6, 'rejected_palette 写明这页拒绝的俗套或 AI 默认配色、底色或卡片染色做法，至少 6 个字母或数字字符。'),
+    'page_colors': (6, 'page_colors 分别写明这页实际使用的底色、文字色和强调色，引用 deck-style.json 的颜色 token，或注明用哪张照片作底，至少 6 个字母或数字字符。'),
 }
 PLAN_FIELDS = {*PLAN_TEXT, *ANCHOR_FIELDS, 'reading_order', 'reference', 'detail_watch'}
 CRAFT_REFERENCES = {f'craft-{move}' for move in reference_library.CRAFT_MOVES}
@@ -65,8 +67,11 @@ SUPPLIED_DESIGN = re.compile(
 FESTIVE_FEELING = re.compile(r'喜庆|欢乐|喜悦|热闹|庆祝|欢庆|欢快|开心|快乐|幸福|甜蜜|祝福|喜气|celebrat|joy|festive|happy', re.I)
 PEOPLE = re.compile(r'人|成员|社员|队员|同学|大家|团队|合影|群像|新郎|新娘|亲友|朋友|宾客|嘉宾|师生|学生|员工|观众')
 PLAN_MISSING = '这页是封面、收尾或关键页，先提交 page_plan，再判断渲染是否达到设计单，不合格就按设计单重做'
-ORDINARY_PLAN_MISSING = '这页还没有设计单。每一页（包括普通页）都先提交 kind=ordinary 的 page_plan（takeaway、relationship、reading_order、device、anchor、form、average），再按它检查这张渲染图。'
-PLAN_CHECK = ('对照这张图检查三件事——主角是否就是 hero、视线是否按 reading_order 走、visual_idea 是否真的做出来了；'
+ORDINARY_PLAN_MISSING = ('这页还没有设计单。每一页（包括普通页）都先提交 kind=ordinary 的 page_plan'
+                         '（takeaway、relationship、reading_order、device、anchor、form、average、rejected_palette、page_colors），再按它检查这张渲染图。')
+PLAN_CHECK = ('对照渲染图检查主角是否就是 hero、视线是否按 reading_order 走、visual_idea 是否真的做出来了。'
+              '确认画面没有落回 average 排除的排版。对照已填写的配色字段，确认画面避开 rejected_palette 排除的配色、底色或卡片染色，'
+              '且底色、文字色和强调色符合 page_colors。'
               '没有做到就改，不要改写设计单去迁就现状。')
 GENERIC_STYLE = re.compile(
     r'简洁|简约|高级|留白|对比|对照|大字|低饱和|高饱和|静物|风格|突出|主角|重点|形成|采用|使用|呈现|大标题|标题|文字|画面'
@@ -223,7 +228,7 @@ class PageDesignInputs:
                  'inputSchema': {'type': 'object', 'properties': {
                                   'page_id': {'type': 'string', 'description': 'Required for context and page_plan. Omit for deck_plan.'},
                                   'action': {'type': 'string', 'enum': ['context', 'deck_plan', 'page_plan'],
-                                             'description': 'Default context. For deck_plan provide occasion, audience, feeling, expectations, subject and wrong_looks, with optional references. Submit page_plan before building or editing each page. Key plans require all eight design fields. Ordinary plans require takeaway, relationship, reading_order and device. Both kinds require anchor, form and average.'},
+                                             'description': 'Default context. For deck_plan provide occasion, audience, feeling, expectations, subject and wrong_looks, with optional references. Submit page_plan before building or editing each page. Key plans require all eight design fields. Ordinary plans require takeaway, relationship, reading_order and device. Both kinds also require anchor, form, average (rejected layout), rejected_palette (rejected palette or tints) and page_colors (actual ground, text and accent).'},
                                   'occasion': {'type': 'string', 'description': 'Deck occasion and how the slides will be shown.'},
                                   'audience': {'type': 'string', 'description': 'Who is watching and their relationship to the speaker.'},
                                   'feeling': {'type': 'string', 'description': 'Two to four words for how the audience should feel. Social occasions cannot use 克制、冷静、极简 or 低调.'},
@@ -237,7 +242,9 @@ class PageDesignInputs:
                                   'reference': {'type': 'string', 'description': 'For page_plan, enter a library page ID, craft-1 through craft-6, or a reference listed in deck-plan.json. If this page needs no reference, use 无： with the reason.'},
                                   'anchor': {'type': 'string', 'description': 'For page_plan: the concrete real-world thing this page is anchored to — real numbers or labelled example data, an actual quote, a specific person or scene.'},
                                   'form': {'type': 'string', 'description': 'For page_plan: the real-world object or document whose form this page borrows (receipt, bag label, badge, ticket, minutes, calendar...), or 无： with the reason.'},
-                                  'average': {'type': 'string', 'description': 'For page_plan: the most common, average layout for this content, which this page will not use.'},
+                                  'average': {'type': 'string', 'description': 'For page_plan, name the mediocre layout (平庸排版) and the typical AI layout (典型 AI 排版) this page rejects. At least six alphanumeric characters.'},
+                                  'rejected_palette': {'type': 'string', 'description': 'For page_plan, name the cliché or AI-default palette, ground, or tinted-card treatment this page rejects. At least six alphanumeric characters.'},
+                                  'page_colors': {'type': 'string', 'description': 'For page_plan, assign the actual ground, text and accent using deck-style.json tokens. If the ground is a photo, name the photo. At least six alphanumeric characters.'},
                                   'device': {'type': 'string', 'description': 'For ordinary plans, describe in at least four characters how this page uses a second surface, display type or recurring mark from quiet_system.'},
                                   **{field: {'type': 'string'} for field in PLAN_TEXT},
                                   'detail_watch': {'type': 'string', 'description': 'Optional sentence naming one visible detail to verify on the render.'},
@@ -360,8 +367,8 @@ class PageDesignInputs:
         if plan:
             details['plan'] = {field: plan.get(field) for field in ('takeaway', 'hero', 'reading_order', 'visual_idea',
                                                                      'anchor', 'form', 'average')}
-            if 'detail_watch' in plan:
-                details['plan']['detail_watch'] = plan['detail_watch']
+            details['plan'].update({field: plan[field] for field in ('detail_watch', 'rejected_palette', 'page_colors')
+                                    if field in plan})
             details['plan_check'] = PLAN_CHECK
         return {**details, **context}
 

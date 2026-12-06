@@ -90,7 +90,7 @@ def read_director_brief(job):
     return brief if isinstance(brief, dict) else None
 
 
-def format_director_brief_for_prompt(job, *, max_chars=8000):
+def format_director_brief_for_prompt(job, *, max_chars=14000):
     brief = read_director_brief(job)
     if not brief or max_chars <= 0:
         return ''
@@ -113,6 +113,11 @@ def format_director_brief_for_prompt(job, *, max_chars=8000):
                         parts.append('ShotSeed: ' + str(page['image_prompt_seed']))
                     if page.get('research_needs'):
                         parts.append('Research: ' + str(page['research_needs']))
+                    for field, label in (('rejected_layout', 'RejectLayout'), ('rejected_palette', 'RejectPalette'),
+                                         ('color_plan', 'Colors')):
+                        note = page.get(field)
+                        if isinstance(note, str) and note:
+                            parts.append(f'{label}: {note}')
                     lines.append(f"  {page.get('page', '?')}. " + ' | '.join(parts))
         else:
             content = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

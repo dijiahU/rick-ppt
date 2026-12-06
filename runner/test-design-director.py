@@ -233,6 +233,29 @@ class DirectorTests(unittest.TestCase):
         self.assertNotIn(label, workflow_prompts.author_prompt(self.cfg, self.payload, skill, '', policy=None,
                                                                free_design=True, visual_requests=None))
 
+    def test_format_brief_includes_v12_palette_direction_and_page_fields(self):
+        brief = self.answer['structured']
+        direction = brief['visual_direction']
+        direction.update(rejected_palettes=['navy and orange', 'lavender cards'],
+                         palette_rationale='Match the ink and paper of the original survey.')
+        brief['page_blueprint'].extend([
+            {'page': 2, 'structural_device': 'survey margins', 'image_prompt_seed': 'Overhead survey photo',
+             'rejected_layout': 'Equal cards hide the scale change.', 'rejected_palette': 'Skip lavender cards.',
+             'color_plan': 'Photo ground, paper labels, red survey marks.'},
+            {'page': 3, 'role': 'closing', 'rejected_layout': [], 'rejected_palette': '', 'color_plan': 42},
+        ])
+        (self.job / director.FILE).write_text(json.dumps(brief))
+
+        lines = director.format_director_brief_for_prompt(self.job).splitlines()
+        visual_direction = next(line for line in lines if line.startswith('visual_direction: '))
+        self.assertEqual(json.loads(visual_direction.removeprefix('visual_direction: ')), direction)
+        self.assertEqual(lines[lines.index('page_blueprint:') + 1:], [
+            '  1. map bleed | Research: Find the original survey.',
+            '  2. survey margins | ShotSeed: Overhead survey photo | RejectLayout: Equal cards hide the scale change.'
+            ' | RejectPalette: Skip lavender cards. | Colors: Photo ground, paper labels, red survey marks.',
+            '  3. closing',
+        ])
+
     def test_workflow_runs_director_before_research_and_checkpoints_brief(self):
         run = Mock(conversation=None, journal=SimpleNamespace(state={'input_revision': 4, 'inbox': {}}),
                    correction_recovery=workflow.RecoveryRoute())
