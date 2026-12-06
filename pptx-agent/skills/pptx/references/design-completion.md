@@ -2,7 +2,7 @@
 
 Shared criteria for author and independent reviewers. Technical validity, design readiness, and round-over-round improvement are separate judgments; model scores are not human-calibrated.
 
-**核心共识：清楚可读、格式准确只是底线；由任务、受众与场景本身决定最合适的风格与设计精致度，保持整套情绪与媒介统一。能用已有基础工具组合实现的优先组合使用；工具组合不够时直接写原生 OOXML，绝不降级审美。**
+**核心共识：清楚可读、格式准确只是底线，绝非好作品的终点。每套作品都应有源自题材本身的原创视觉构思、真实巧思与令人记住的高光页表达，保持整套情绪与媒介统一。能用已有基础工具组合实现的优先组合使用；工具组合不够时直接写原生 OOXML 或统一画风的定制视觉，绝不为了求稳把大胆构思削平为平庸方框。**
 
 ## Shared Aesthetic Judgment
 
@@ -41,11 +41,11 @@ Emit `design_assessment.visual_coverage` — one row per page in order: `page`, 
 
 Emit `design_assessment.visual_craft` (`score` 1–10 or `null`, `pages`, `evidence`, `finding_ids`):
 - **`composition`**: focal structure, scale, proportion, grid alignment, spacing, and frame balance (penalize bare empty slides, unfinished half-width diagrams leaving a dead empty side, header/column alignment breaks, and footer baseline drift).
-- **`visual_expression`**: genre/room fit, design craft & richness (neither recycled AI-editorial/consulting templates nor barebones empty austerity), anti-AI palette originality (did not default to cliché warm-cream/beige + navy+terracotta / dusty-sage cards without genuine reason), cover-to-body mood & medium unity, image authenticity (zero jarring AI-storybook mix-ins), and clean connector/diagram craft. A tidy deck that feels generic/AI-templated, clashes cover-to-body, or mixes conflicting visual media **cannot earn 8** (`<= 6` if deck-wide mismatch).
+- **`visual_expression`**: genre/room fit, **original art direction & creative ingenuity** (unmistakable topic-born concept, memorable peak pages, real visual/artistic expression rather than safe, timid, forgettable tidiness), idea fidelity (did NOT flatten bold planned concepts into plain boxy tables/lists), anti-AI palette originality (did not default to cliché warm-cream/beige + navy+terracotta / dusty-sage cards without genuine reason), cover-to-body mood & medium unity, image authenticity (zero jarring AI-storybook mix-ins), and clean connector/diagram craft. Mere neatness with zero defects is **at most `7`**, never `8`. A deck that feels generic/AI-templated, timidly flattens its peak ideas into dull template pages, clashes cover-to-body, or mixes conflicting visual media scores **`<= 6` (`needs_revision`)**.
 - **`typography`**: hierarchy, reading rhythm, wrapping, inline alignment (flag clumsy gaps from split single-sentence boxes), label-to-axis clearance (no tick collisions or cross-line label misplacement), and notation.
 - **`sequence`**: coherent visual language across the deck with natural variation in focus, scale, layout structure, and density. Judge ground polarity by task fit without forcing arbitrary dark or light switches.
 
-**Scale**: `1–2` unresolved · `3–4` placed with little design · `5` weak main treatment · `6` draft needing a main design action · `7` solid and usable with minor local polish · `8` strong finished work genuinely fitted to its audience & room · `9` exceptionally resolved · `10` exemplary.
+**Scale**: `1–2` unresolved · `3–4` placed with little design · `5` weak main treatment · `6` draft needing a main design action (including a tidy, bug-free deck whose peak concepts are flattened into dull/timid template boxes) · `7` clean, error-free, and usable, yet safe/predictable with mild originality · `8` genuinely authored, memorable craft with distinct creative point of view, visual ingenuity, and standout peak pages fitted to its audience & room · `9` exceptionally resolved and inventive · `10` exemplary award-caliber.
 
 Any dimension `< 7` or `null` blocks `ready` (requires an actionable finding linked in `finding_ids` and `primary_findings`). When all four are `≥ 7`, with `0` `required` findings and no deck-wide `generated_look`, mark `ready`.
 

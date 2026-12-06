@@ -40,7 +40,9 @@ class DesignStudyTest(unittest.TestCase):
                                selected(3, role='hero_photo'), selected(5, file='imagined.png')],
                   'rejected': [{'id': '#04', 'reason': 'duplicate'}],
                   'refined_palette': {'background': 'ffffff', 'text': '111111', 'muted': 'aaaaaa',
-                                      'primary': '284565', 'accent': 'F06030', 'rationale': 'sampled shadows'}}
+                                      'primary': '284565', 'accent': 'F06030', 'rationale': 'sampled shadows'},
+                  'blueprint_upgrades': [{'page': 1, 'upgraded_idea': ' Move caption into the margin ',
+                                          'inspired_by': ' #01 '}]}
         session = mock.Mock(lock=threading.RLock())
         session.ask.return_value = {'model': 'fake', 'adapter': 'agy_cli', 'structured': result}
         tool = design_study.DesignStudy({}, self.job, art_session=session)
@@ -54,6 +56,8 @@ class DesignStudyTest(unittest.TestCase):
         self.assertEqual(value['recorded_migrations'], [c['file'] for c in candidates[:2]])
         self.assertEqual(value['refined_palette'], result['refined_palette'])
         self.assertEqual(value['rejected'], result['rejected'])
+        self.assertEqual(value['blueprint_upgrades'], [{'page': 1, 'upgraded_idea': 'Move caption into the margin',
+                                                        'inspired_by': '#01'}])
         self.assertIn('palette_cliche_warning', value)
         self.assertEqual(value['by'], 'agy_cli:fake')
         preview = base64.b64decode(reply['contentItems'][1]['imageUrl'].split(',')[1])
@@ -96,6 +100,33 @@ class DesignStudyTest(unittest.TestCase):
             self.assertFalse(tool._curate({'candidates': candidates[:2]})['success'])
         self.assertEqual((self.job / 'design-study/curation.json').read_text(), prior_curation)
         self.assertEqual((self.job / tool.RECEIPTS).read_text(), prior_migrate)
+
+    def test_curation_filters_invalid_blueprint_upgrades_and_omits_empty_results(self):
+        selected = {'id': '#01', 'file': 'references/r.png'}
+        manifest = [{**selected, 'sha256': 'fixture'}]
+        structured = {'selected': [selected], 'rejected': [], 'refined_palette': {}}
+        invalid = [None, 'plain text', {'page': True, 'inspired_by': '#01', 'upgraded_idea': 'Bool is not a page'},
+                   {'page': '2', 'inspired_by': '#01', 'upgraded_idea': 'Invalid page type'},
+                   {'page': 0, 'inspired_by': '#01', 'upgraded_idea': 'Invalid page'},
+                   {'page': 2, 'inspired_by': '#01', 'upgraded_idea': 9},
+                   {'page': 2, 'inspired_by': '#01', 'upgraded_idea': '  '},
+                   {'page': 2, 'upgraded_idea': 'Missing inspired_by'},
+                   {'page': 2, 'inspired_by': '  ', 'upgraded_idea': 'Blank inspired_by'},
+                   {'page': 2, 'inspired_by': 1, 'upgraded_idea': 'Bad reference type'},
+                   {'page': 2, 'inspired_by': '#99', 'upgraded_idea': 'Unselected reference id'}]
+        valids = [{'page': n, 'inspired_by': ' #01 ', 'upgraded_idea': f' Idea {n} ', 'extra': 'discard'}
+                  for n in range(1, 9)]
+        value, _ = self.tool._curation_result(manifest, {
+            'model': 'fixture', 'structured': {**structured, 'blueprint_upgrades': [*invalid, *valids]}})
+        self.assertEqual(len(value['blueprint_upgrades']), 6)
+        self.assertEqual(value['blueprint_upgrades'][0],
+                         {'page': 1, 'inspired_by': '#01', 'upgraded_idea': 'Idea 1'})
+
+        for upgrades in ({}, {'blueprint_upgrades': []}, {'blueprint_upgrades': invalid},
+                         {'blueprint_upgrades': valids[0]}):
+            with self.subTest(upgrades=upgrades):
+                value, _ = self.tool._curation_result(manifest, {'model': 'fixture', 'structured': {**structured, **upgrades}})
+                self.assertNotIn('blueprint_upgrades', value)
 
     def test_curation_rejects_invalid_images_before_advisor(self):
         items = self.candidates(2)

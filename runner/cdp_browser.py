@@ -1,9 +1,9 @@
 """A dedicated, logged-in Edge driven directly over the DevTools protocol (pipe mode).
 
-No browser extension and no network port: the host launches Edge with
---remote-debugging-pipe and its own profile directory, so commands return in
-milliseconds instead of waiting on the extension's tab attachment. The tool only
-reads: open a URL, return visible text, links and one screenshot.
+No browser extension and no DevTools network port: the host launches Edge with
+--remote-debugging-pipe and its own profile directory, routing outbound HTTPS
+through an internal loopback-only IP-pinned CONNECT relay. The tool only reads:
+open a URL, return visible text, links and one screenshot.
 """
 import atexit
 import base64
@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 import re
+import select
 import shlex
 import signal
 import socket
@@ -24,6 +25,8 @@ from urllib.parse import urlsplit
 
 import shutil
 import sys
+
+import web_media
 
 
 def find_browser():
@@ -46,6 +49,8 @@ PROFILE = Path.home() / '.rick-ppt' / 'edge-profile'
 TOOL = 'pptx_browse'
 VIEWPORT = (1366, 900)
 MAX_REFERENCE_BYTES = 15 * 1024 * 1024
+_PAGE_LEFT_AUTHORIZED_SITES = 'Page left the authorized sites.'
+_PAGE_FAILED_TO_LOAD = 'Page failed to load.'
 
 READ_PAGE = '''(() => {
   const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 8000);
@@ -74,6 +79,225 @@ class CdpError(RuntimeError):
     pass
 
 
+class _PageLoadError(CdpError):
+    pass
+
+
+def _parse_connect_host(request_line):
+    """Parse a strict `CONNECT <host>:443 HTTP/1.x` request line or return None."""
+    parts = request_line.split(' ')
+    if len(parts) != 3 or parts[0] != 'CONNECT' or parts[2] not in ('HTTP/1.0', 'HTTP/1.1'):
+        return None
+    authority = parts[1]
+    if not authority or any(ch in authority for ch in '@/\\?# \t\r\n'):
+        return None
+    host, sep, port = authority.rpartition(':')
+    if not sep or port != '443' or not host:
+        return None
+    if host.startswith('['):
+        if not host.endswith(']'):
+            return None
+        return host[1:-1]
+    if ':' in host:
+        return None
+    return host
+
+
+def _read_http_head(conn, *, limit=8192, timeout=8.0):
+    conn.settimeout(timeout)
+    buf = bytearray()
+    while b'\r\n\r\n' not in buf:
+        if len(buf) >= limit:
+            raise ValueError('HTTP header too large')
+        chunk = conn.recv(min(4096, limit - len(buf)))
+        if not chunk:
+            raise EOFError('Connection closed before end of headers')
+        buf.extend(chunk)
+    head, _, rest = bytes(buf).partition(b'\r\n\r\n')
+    return head, rest
+
+
+def _relay_streams(client, upstream, stop_event, *, idle_timeout=60.0):
+    client.setblocking(False)
+    upstream.setblocking(False)
+    peer = {client: upstream, upstream: client}
+    readers = [client, upstream]
+    last_active = time.monotonic()
+    while readers and not stop_event.is_set():
+        if time.monotonic() - last_active > idle_timeout:
+            return
+        try:
+            ready, _, _ = select.select(readers, [], [], 0.5)
+        except (OSError, ValueError):
+            return
+        for src in ready:
+            try:
+                data = src.recv(32768)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return
+            dst = peer[src]
+            if not data:
+                readers.remove(src)
+                try:
+                    dst.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                continue
+            last_active = time.monotonic()
+            view = memoryview(data)
+            while view and not stop_event.is_set():
+                try:
+                    sent = dst.send(view)
+                except BlockingIOError:
+                    try:
+                        _, writable, _ = select.select([], [dst], [], 1.0)
+                    except (OSError, ValueError):
+                        return
+                    if not writable and time.monotonic() - last_active > idle_timeout:
+                        return
+                    continue
+                except OSError:
+                    return
+                if sent == 0:
+                    return
+                view = view[sent:]
+
+
+class _PinnedConnectProxy:
+    """Loopback-only CONNECT-443 relay that pins every outbound connection to a verified global IP."""
+
+    def __init__(self, upstream_proxy=None):
+        self.upstream_proxy = upstream_proxy
+        self._stop = threading.Event()
+        self._conns_lock = threading.Lock()
+        self._conns = set()
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._server.bind(('127.0.0.1', 0))
+            self._server.listen(64)
+            self._server.settimeout(0.5)
+        except OSError:
+            self._server.close()
+            raise
+        self.port = self._server.getsockname()[1]
+        self.url = f'http://127.0.0.1:{self.port}'
+        self._thread = threading.Thread(target=self._serve, name='cdp-pinned-proxy', daemon=True)
+        self._thread.start()
+
+    def _track(self, sock):
+        with self._conns_lock:
+            if self._stop.is_set():
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return False
+            self._conns.add(sock)
+            return True
+
+    def _untrack(self, sock):
+        with self._conns_lock:
+            self._conns.discard(sock)
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                client, addr = self._server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not addr or addr[0] != '127.0.0.1':
+                client.close()
+                continue
+            threading.Thread(target=self._handle_client, args=(client,), daemon=True).start()
+
+    def _open_pinned(self, pinned_ip):
+        if self._stop.is_set():
+            raise OSError('Relay is closing')
+        if self.upstream_proxy:
+            parsed = urlsplit(self.upstream_proxy)
+            up = socket.create_connection((parsed.hostname, parsed.port), timeout=8.0)
+            if not self._track(up):
+                raise OSError('Relay is closing')
+            target = f'[{pinned_ip}]:443' if ':' in pinned_ip else f'{pinned_ip}:443'
+            try:
+                up.sendall(f'CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: Keep-Alive\r\n\r\n'.encode('ascii'))
+                head, rest = _read_http_head(up, timeout=8.0)
+                status_line = head.split(b'\r\n', 1)[0].split(None, 2)
+                if len(status_line) < 2 or not status_line[0].startswith(b'HTTP/') or status_line[1] != b'200':
+                    raise OSError('Upstream proxy rejected pinned CONNECT')
+                return up, rest
+            except Exception:
+                self._untrack(up)
+                raise
+        up = socket.create_connection((pinned_ip, 443), timeout=8.0)
+        if not self._track(up):
+            raise OSError('Relay is closing')
+        return up, b''
+
+    def _handle_client(self, client):
+        if not self._track(client):
+            return
+        upstream = None
+        try:
+            head, client_rest = _read_http_head(client, timeout=8.0)
+            first_line = head.split(b'\r\n', 1)[0].decode('latin1')
+            host = _parse_connect_host(first_line)
+            pinned = _resolve_public_ip(host, timeout=5.0) if host else None
+            if not pinned or self._stop.is_set():
+                client.sendall(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                return
+            try:
+                upstream, up_rest = self._open_pinned(pinned)
+            except (OSError, ValueError):
+                client.sendall(b'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                return
+            if not self._track(upstream):
+                upstream = None
+                return
+            client.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+            if up_rest:
+                client.sendall(up_rest)
+            if client_rest:
+                upstream.sendall(client_rest)
+            _relay_streams(client, upstream, self._stop)
+        except (OSError, ValueError, EOFError):
+            pass
+        finally:
+            if upstream is not None:
+                self._untrack(upstream)
+            self._untrack(client)
+
+    def close(self):
+        self._stop.set()
+        try:
+            self._server.close()
+        except OSError:
+            pass
+        with self._conns_lock:
+            sockets = list(self._conns)
+            self._conns.clear()
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+
+
 class PipeBrowser:
     """Minimal CDP client over Edge's --remote-debugging-pipe (NUL-separated JSON)."""
 
@@ -83,6 +307,8 @@ class PipeBrowser:
         self.buffer = b''; self.pending_events = []; self._ephemeral = None
         self.to_browser = None; self.from_browser = None
         self._fetch_guards = {}; self._allowed_targets = set()
+        self._blocked_documents = {}; self._main_frames = {}
+        self._relay = None
 
     def _matches_orphan_edge(self, cmd):
         try:
@@ -158,6 +384,18 @@ class PipeBrowser:
         return True
 
     def _launch(self, profile_dir, *, force_headless=False):
+        try:
+            proxy = web_media.local_proxy()
+        except web_media.MediaError as error:
+            raise CdpError(str(error)) from error
+        if self._relay is not None:
+            self._relay.close()
+            self._relay = None
+        try:
+            relay = _PinnedConnectProxy(proxy)
+        except OSError as error:
+            raise CdpError(f'Failed to start pinned browser relay: {error}') from error
+        self._relay = relay
         profile_dir.mkdir(parents=True, exist_ok=True)
         to_browser_r, to_browser_w = os.pipe()
         from_browser_r, from_browser_w = os.pipe()
@@ -168,13 +406,21 @@ class PipeBrowser:
         args = [self.executable, '--remote-debugging-pipe', f'--user-data-dir={profile_dir}', '--no-first-run',
                 '--no-default-browser-check', '--disable-background-timer-throttling',
                 '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-                f'--window-size={VIEWPORT[0]},{VIEWPORT[1]}']
+                f'--window-size={VIEWPORT[0]},{VIEWPORT[1]}',
+                f'--proxy-server={relay.url}', '--proxy-bypass-list=<-loopback>',
+                '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                '--enforce-webrtc-ip-permission-check', '--disable-quic',
+                '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1']
         if self.headless or force_headless:
             args.append('--headless=new')
         try:
             self.proc = subprocess.Popen(args + ['about:blank'], preexec_fn=wire, pass_fds=(3, 4, to_browser_r, from_browser_w),
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
                                          start_new_session=True)
+        except Exception:
+            self._relay.close()
+            self._relay = None
+            raise
         finally:
             for fd in (to_browser_r, from_browser_w):
                 try:
@@ -182,7 +428,11 @@ class PipeBrowser:
                 except OSError:
                     pass
         self.buffer = b''; self.pending_events = []
-        self.call('Browser.getVersion', timeout=20)
+        try:
+            self.call('Browser.getVersion', timeout=20)
+        except Exception:
+            self.close()
+            raise
 
     def start(self):
         if self.proc and self.proc.poll() is None:
@@ -239,6 +489,9 @@ class PipeBrowser:
                 except OSError:
                     pass
         self.proc = None
+        if self._relay is not None:
+            self._relay.close()
+            self._relay = None
         if self._ephemeral is not None:
             self._ephemeral.cleanup()
             self._ephemeral = None
@@ -290,6 +543,14 @@ class PipeBrowser:
             if _request_permitted(req_url, rtype, sites):
                 self._send_unlocked('Fetch.continueRequest', {'requestId': req_id}, session=session)
             else:
+                main_frame = self._main_frames.get(session)
+                frame_id = params.get('frameId')
+                is_main_frame = main_frame is None or frame_id is None or frame_id == main_frame
+                if rtype == 'Document' and is_main_frame and session not in self._blocked_documents:
+                    if isinstance(req_url, str) and allowed(req_url, sites):
+                        self._blocked_documents[session] = 'Page blocked by the public-host guard.'
+                    else:
+                        self._blocked_documents[session] = _PAGE_LEFT_AUTHORIZED_SITES
                 self._send_unlocked('Fetch.failRequest', {'requestId': req_id, 'errorReason': 'BlockedByClient'}, session=session)
         return True
 
@@ -350,7 +611,7 @@ class PipeBrowser:
                     self.pending_events.append(event)
         return False
 
-    def read(self, url, *, settle=1.0, max_settle=6.0, load_timeout=8, allowed_sites=None):
+    def read(self, url, *, settle=1.0, max_settle=8.0, load_timeout=15, allowed_sites=None):
         """Open url in a fresh tab, return (page data, JPEG screenshot bytes), close the tab."""
         if allowed_sites is not None:
             from urllib.parse import urlunsplit
@@ -367,6 +628,9 @@ class PipeBrowser:
             self._allowed_targets.add(target)
             self.call('Page.enable', session=session)
             if allowed_sites is not None:
+                frame_tree = self.call('Page.getFrameTree', session=session) or {}
+                main_frame = ((frame_tree.get('frameTree') or {}).get('frame') or {}).get('id')
+                self._main_frames[session] = main_frame
                 self._fetch_guards[session] = list(allowed_sites)
                 self.call('Target.setDiscoverTargets', {'discover': True})
                 self.call('Page.addScriptToEvaluateOnNewDocument',
@@ -374,7 +638,9 @@ class PipeBrowser:
                 self.call('Fetch.enable', {'patterns': [{'urlPattern': '*'}]}, session=session)
             self.call('Emulation.setDeviceMetricsOverride', {'width': VIEWPORT[0], 'height': VIEWPORT[1],
                       'deviceScaleFactor': 1, 'mobile': False}, session=session)
-            self.call('Page.navigate', {'url': url}, session=session)
+            navigation = self.call('Page.navigate', {'url': url}, session=session)
+            if navigation.get('errorText'):
+                raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
             # Feeds keep loading forever; the document plus a short settle is enough to read results.
             self.wait_event('Page.domContentEventFired', session, load_timeout)
             # Result lists render after the document: wait until text and loaded images stop growing.
@@ -398,10 +664,14 @@ class PipeBrowser:
                     time.sleep(0.5)
             data = self.call('Runtime.evaluate', {'expression': READ_PAGE, 'returnByValue': True}, session=session)
             value = (data.get('result') or {}).get('value') or {}
+            if _is_browser_error_page(value.get('url')):
+                raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
             shot = self.call('Page.captureScreenshot', {'format': 'jpeg', 'quality': 70}, session=session)
             return value, base64.b64decode(shot['data'])
         finally:
             self._fetch_guards.pop(session, None)
+            self._blocked_documents.pop(session, None)
+            self._main_frames.pop(session, None)
             self._allowed_targets.discard(target)
             try:
                 self.call('Target.closeTarget', {'targetId': target}, timeout=5)
@@ -430,29 +700,84 @@ def allowed(url, sites):
         return False
 
 
-_DNS_PUBLIC_CACHE = {}
-
-
-def _host_resolves_public(host):
-    """Reject hostnames resolving to loopback/private/link-local/reserved IPs."""
-    if not host:
+def _is_browser_error_page(url):
+    if not isinstance(url, str):
         return False
-    now = time.monotonic()
-    cached = _DNS_PUBLIC_CACHE.get(host)
-    if cached is not None and cached[1] > now:
-        return cached[0]
+    url = url.lower()
+    return url == 'about:blank' or url.startswith(('about:blank#', 'about:blank?', 'chrome-error://', 'edge://'))
+
+
+_FAKE_IP_NET = ipaddress.ip_network('198.18.0.0/15')
+_DNS_PUBLIC_CACHE = {}
+_DNS_PUBLIC_CACHE_LOCK = threading.Lock()
+
+
+def _unmapped_ip(address):
+    ip = ipaddress.ip_address(address)
+    return getattr(ip, 'ipv4_mapped', None) or ip
+
+
+def _pick_preferred_ip(ips):
+    """Prefer deterministic IPv4 when available, otherwise deterministic IPv6."""
+    v4 = sorted(str(ip) for ip in ips if ip.version == 4)
+    if v4:
+        return v4[0]
+    v6 = sorted(str(ip) for ip in ips if ip.version == 6)
+    return v6[0] if v6 else None
+
+
+def _resolve_public_ip(host, *, timeout=5.0):
+    """Return one verified global IP string for host (verifying VPN fake-IP via public DNS), or None."""
+    host = (host or '').strip().strip('[]').lower()
+    domain = host.removesuffix('.')
+    if not host or domain.endswith(('.localhost', '.local', '.internal')):
+        return None
     try:
-        ip = ipaddress.ip_address(host.strip('[]'))
-        ok = ip.is_global
+        literal = _unmapped_ip(host)
+        return str(literal) if literal.is_global else None
     except ValueError:
+        if '.' not in domain:
+            return None
+    try:
+        proxy = web_media.local_proxy()
+    except web_media.MediaError:
+        return None
+
+    key = (host, proxy)
+    with _DNS_PUBLIC_CACHE_LOCK:
+        cached = _DNS_PUBLIC_CACHE.get(key)
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
+
+    pinned = None
+    try:
         try:
             infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            ips = [ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos]
-            ok = bool(ips) and all(ip.is_global for ip in ips)
         except OSError:
-            ok = False
-    _DNS_PUBLIC_CACHE[host] = (ok, now + 60.0)
-    return ok
+            infos = ()
+        ips = {_unmapped_ip(info[4][0].split('%')[0]) for info in infos}
+        if ips and all(ip.is_global for ip in ips):
+            pinned = _pick_preferred_ip(ips)
+        # The VPN fallback requires an all-fake answer set (never bypasses real private IPs).
+        elif all(ip in _FAKE_IP_NET for ip in ips) if ips else proxy is not None:
+            addresses = web_media.dns_addresses(host, proxy, timeout=timeout)
+            parsed = {_unmapped_ip(address) for address in addresses}
+            if parsed and all(ip.is_global for ip in parsed):
+                pinned = _pick_preferred_ip(parsed)
+    except (OSError, ValueError):  # MediaError is a ValueError.
+        pinned = None
+
+    with _DNS_PUBLIC_CACHE_LOCK:
+        _DNS_PUBLIC_CACHE.pop(key, None)
+        _DNS_PUBLIC_CACHE[key] = (pinned, time.monotonic() + (60.0 if pinned else 15.0))
+        if len(_DNS_PUBLIC_CACHE) > 1024:
+            _DNS_PUBLIC_CACHE.pop(next(iter(_DNS_PUBLIC_CACHE)))
+    return pinned
+
+
+def _host_resolves_public(host, *, timeout=5.0):
+    """Require public addresses, verifying VPN fake-IP answers against public DNS."""
+    return _resolve_public_ip(host, timeout=timeout) is not None
 
 
 def _request_permitted(url, resource_type, sites):
@@ -467,12 +792,11 @@ def _request_permitted(url, resource_type, sites):
     if not public_url(url):
         return False
     parsed = urlsplit(url)
-    if resource_type == 'Document':
-        if not allowed(url, sites):
-            return False
-    elif parsed.scheme not in ('https', 'http'):
+    if parsed.scheme != 'https' or parsed.port not in (None, 443):
         return False
-    return _host_resolves_public((parsed.hostname or '').lower())
+    if resource_type == 'Document' and not allowed(url, sites):
+        return False
+    return _host_resolves_public(parsed.hostname, timeout=5.0 if resource_type == 'Document' else 3.5)
 
 
 def _download_reference(url):
@@ -602,11 +926,15 @@ class BrowseTool:
                     page, shot = self.browser.read(url, allowed_sites=self.sites)
                 else:
                     page, shot = self.browser.read(url)
+        except _PageLoadError as error:
+            return {'success': False, 'contentItems': [{'type': 'inputText', 'text': str(error)}]}
         except (CdpError, OSError) as error:
             return {'success': False, 'contentItems': [{'type': 'inputText', 'text': f'Browser read failed: {error}'}]}
         final_url = page.get('url') or url
+        if _is_browser_error_page(final_url):
+            return {'success': False, 'contentItems': [{'type': 'inputText', 'text': _PAGE_FAILED_TO_LOAD}]}
         if not public_url(final_url) or not allowed(final_url, self.sites):
-            return {'success': False, 'contentItems': [{'type': 'inputText', 'text': 'Page left the authorized sites.'}]}
+            return {'success': False, 'contentItems': [{'type': 'inputText', 'text': _PAGE_LEFT_AUTHORIZED_SITES}]}
         wanted = (params.get('arguments') or {}).get('save_images') or 0
         if wanted:
             from browser_sources import PINTEREST

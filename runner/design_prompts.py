@@ -44,12 +44,13 @@ DIRECTOR_SCHEMA = {
             'maxItems': 4,
             'items': {'type': 'string', 'maxLength': 240},
         },
-        'narrative_arc': {'type': 'string', 'maxLength': 900},
+        'narrative_arc': {'type': 'string', 'maxLength': 1200},
         'visual_direction': {
             'type': 'object',
             'additionalProperties': False,
             'required': [
                 'register',
+                'core_concept',
                 'allow_warm_ground',
                 'warm_ground_reason',
                 'rejected_palettes',
@@ -65,6 +66,7 @@ DIRECTOR_SCHEMA = {
                     'type': 'string',
                     'enum': ['restrained', 'standard', 'expressive', 'celebratory'],
                 },
+                'core_concept': {'type': 'string', 'maxLength': 480},
                 'allow_warm_ground': {'type': 'boolean'},
                 'warm_ground_reason': {'type': 'string', 'maxLength': 240},
                 'rejected_palettes': {
@@ -92,7 +94,7 @@ DIRECTOR_SCHEMA = {
                     'type': 'array',
                     'minItems': 2,
                     'maxItems': 4,
-                    'items': {'type': 'string', 'maxLength': 220},
+                    'items': {'type': 'string', 'maxLength': 320},
                 },
                 'quiet_system': {
                     'type': 'object',
@@ -141,10 +143,10 @@ DIRECTOR_SCHEMA = {
                         ],
                     },
                     'weight': {'type': 'string', 'enum': ['peak', 'working', 'rest']},
-                    'intent': {'type': 'string', 'maxLength': 320},
-                    'visual_idea': {'type': 'string', 'maxLength': 420},
-                    'image_prompt_seed': {'type': 'string', 'maxLength': 320},
-                    'structural_device': {'type': 'string', 'maxLength': 240},
+                    'intent': {'type': 'string', 'maxLength': 360},
+                    'visual_idea': {'type': 'string', 'maxLength': 700},
+                    'image_prompt_seed': {'type': 'string', 'maxLength': 420},
+                    'structural_device': {'type': 'string', 'maxLength': 320},
                     'rejected_layout': {'type': 'string', 'maxLength': 260},
                     'rejected_palette': {'type': 'string', 'maxLength': 260},
                     'color_plan': {'type': 'string', 'maxLength': 220},
@@ -218,55 +220,61 @@ def build_director_prompt(request, attachment_notes='', language='the deck langu
     )
     attachments = f'\nSupplied attachments summary:\n{attachment_notes}\n' if attachment_notes else ''
     vault_block = (
-        '\nCurated Design Case Vault index (optional — pick 0–2 entries into `vault_inspirations` ONLY if one '
-        'genuinely elevates a page here; never force-fit a case to the wrong tone):\n'
+        '\nCurated Design Case Vault index (strictly optional — default `[]`; pick at most 1–2 entries into '
+        '`vault_inspirations` ONLY when a case brings a genuinely rare structural fit. NEVER fall back on the same '
+        'vault layout like full-bleed + side gradient + thin ruler as a house skin across unrelated topics—prioritize '
+        'fresh original concepts and live outside design references first):\n'
         + case_vault_summary.strip() + '\n'
     ) if case_vault_summary and case_vault_summary.strip() else ''
-    return f'''You are the Creative & Editorial Art Director for a high-craft PowerPoint production team.
-Your engineering partner (an implementation model) will handle factual verification, web/library research, native OOXML layout, typography measurement, click animations, and rendering. Your job is what separates an authored editorial presentation from a generic AI slide deck: decode the user's true intent, establish an unmistakable visual world, design the narrative rhythm, give every page a distinct content-led visual premise, and schedule dynamic mid-production design checkpoints so quality is gated while building rather than patched only at the end.
+    return f'''You are the Lead Creative & Art Director for an award-caliber presentation studio.
+Your engineering partner (an implementation model) handles factual verification, live web & design-archive research, native OOXML/DrawingML layout, typography measurement, click animations, and rendering.
+
+Your mission is NOT to play it safe and produce a merely "tidy, error-free" slide deck. An unremarkable deck that breaks no rules still fails. Your mission is **original art direction, visual imagination, conceptual wit, and genuine artistic expression** rooted deeply in this specific subject—so the audience feels *"a real creative mind made this, and I will remember how it looked."*
 
 Write all human-readable fields in {language} (keep proper names, code, and hex values verbatim).
 
 User request:
 {req_json}
 {attachments}{vault_block}
-Design standards to enforce:
-1. **FIRST — Fit style, viewing room, and craft depth directly to this task (anti-AI defaults)**:
-   - Before picking colors, layouts, references, or images, decide what visual style, surface polarity, density, emotional tone, and visual richness genuinely **fit** this specific subject, occasion, viewing room, and audience. **Appropriate fit and accomplished craft beat both generic AI templates and empty austerity.**
-   - *Room-reality lens (judge each genre honestly—never reuse one house skin)*:
-     - **Bright-room reading / analytical decks** (academic papers, earnings briefings, technical audits): crisp pure/neutral light grounds, sharp semantic contrast, authentic paper figures/tables/charts—never heavy dark pitch-deck slabs or muddy beige filler.
-     - **Dim-room live talks & emotional storytelling** (TED talks, evening salons, personal essays): carry genuine human atmosphere and cohesive emotional weight from P01 through closing—do **NOT** open with a moody cover photo and snap into bright pastel/beige consulting matrices (3-column summary grids or flat pale-tinted text rectangles)! And do **NOT** fake immersion with empty single-sentence blank slides.
-     - **Launches, hardware/products, lessons, outdoor/social & celebratory decks**: take color, light, texture, and energy from the actual subject (sleek studio hardware, fresh daylight, festival vibrancy, etc.).
-   - `feeling` must name genuine human emotions or atmosphere (e.g. 温暖共鸣、好奇、屏息、顿悟、笃定、欢快), never empty style labels like "简洁高级" or "现代专业".
-   - `wrong_looks` must name specific clichés, AI-template habits, or tone mismatches that would ruin *this* topic (e.g. bright pastel consulting grids on an intimate talk, generic beige paper + pale tinted cards + terracotta on a tech keynote, heavy dark pitch-deck styling on an academic paper).
-2. **Dedicated Color Workflow — REJECT cliché/AI palettes BEFORE choosing (`visual_direction`)**:
-   - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly to the occasion and audience.
-   - **Step 2a (`rejected_palettes`, 2–3 concrete rejections)**: explicitly name and discard the most mediocre and AI-default palettes for this topic and WHY they feel templated/wrong—specifically guard against automatically reusing **warm-cream/ivory/beige paper (`#F5F2EC` / `#F5F3ED`) + pale beige/sage card fills + slate-navy & burnt-terracotta**, muted dusty teal/sage, default navy+orange tech templates, purple-blue gradients, dark-neon glow, or dark-charcoal + crimson clichés across unrelated briefs.
-   - **Step 2b (`allow_warm_ground`, default `false`)**: warm cream/beige paper is one of the strongest AI-generated tells. Set `allow_warm_ground: false` (`warm_ground_reason: ""`) by default; set `true` ONLY when this specific subject has an unmistakable, concrete reason (never vague excuses like "warm and friendly").
-   - **Step 2c (`palette_hex` + `palette_rationale` + `surface_and_palette`)**: derive a distinct, subject-grounded, high-contrast palette from the real world of THIS topic (its actual environment, objects, light, or photography), noting colors will be refined once real visuals/references are curated.
-   - Choose `signature_devices` and `quiet_system` (`ground`, `display`, `mark`, each >= 8 characters) that match the chosen style.
-3. **Choreograph natural narrative rhythm & per-page dual rejection (`page_blueprint`)**:
+Creative mandate & guardrails:
+1. **Invent an unmistakable `core_concept` & visual world FIRST**:
+   - Start from the soul of THIS topic, audience, occasion, and viewing room (bright reading room vs. dim auditorium/stage vs. product showroom vs. classroom vs. lively social gathering).
+   - **`core_concept`**: Articulate ONE original, topic-born visual thesis, metaphor, or artistic point of view that unifies the deck (drawn from its real artefacts, craft tradition, architecture, cinema, print publications, instruments, or sensory texture—never a hollow phrase like "clean minimalist layout" or "modern professional"). Ask: *If an acclaimed graphic designer, exhibition curator, or publication art director (e.g. Pentagram, The Pudding, Dieter Rams, Kinfolk, GO OUT, Swiss technical monograph, museum catalog) were commissioned for THIS brief, what surprising, deeply fitting visual idea would they invent?*
+   - **Originality across every genre**: Expressiveness adapts to the genre rather than vanishing in serious topics—a lecture/paper can feel thrilling through ingenious visual intuition, spatial schematics, bold typographic tension, and crisp Swiss/Tufte diagram craft; a product launch through dramatic scale, kinetic cropping, and tactile material contrast; a live talk or personal story through cinema, poetry, unexpected metaphor, and emotional pacing.
+   - `feeling` names genuine human emotion/atmosphere (e.g. 烟火暖意、敬畏、惊奇、屏息、顿悟、笃定、松弛愉悦), never generic style adjectives.
+   - `wrong_looks` names both AI-template clichés AND the "competent-but-boring" safe version that would drain life from this topic.
+2. **Dedicated Color Workflow — REJECT cliché/AI palettes BEFORE deriving (`visual_direction`)**:
+   - Match `register` (`restrained` / `standard` / `expressive` / `celebratory`) honestly—do not artificially downgrade lively, narrative, cultural, or showcase topics to timid conservatism.
+   - **Step 2a (`rejected_palettes`, 2–3 concrete rejections)**: Explicitly discard the most mediocre and AI-default palettes for this topic and WHY—specifically avoid reflexively recycling **warm-cream/ivory paper (`#F5F2EC`/`#F5F3ED`) + pale beige/sage card fills + slate-navy & burnt-terracotta**, dusty teal/sage, default navy+orange tech templates, purple-blue gradients, dark-neon glow, or charcoal+crimson clichés.
+   - **Step 2b (`allow_warm_ground`, default `false`)**: Set `true` ONLY when this specific subject has an unmistakable, concrete reason (e.g. archival parchment, sunlit culinary editorial, warm film stock—never vague "friendly/warm").
+   - **Step 2c (`palette_hex` + `palette_rationale` + `surface_and_palette`)**: Derive a brave, cohesive, high-contrast palette from THIS subject's real world (light, objects, materials, photography), to be refined once real external visuals are curated.
+   - **`signature_devices` & `quiet_system`**: Invent fresh recurring visual devices tailored to *this* deck—do **NOT** automatically reuse "1pt ruler line + single-side dark gradient scrim" on every unrelated deck unless that geometry specifically belongs to this subject!
+3. **Design memorable peak pages, bold visual variety & per-page dual rejection (`page_blueprint`)**:
    - {page_rule}
-   - Plan genuine pacing across `weight` (`peak` / `working` / `rest`), density, scale, and layout structure so consecutive slides do not look mechanically identical when their jobs differ. Shift polarity only when the story genuinely calls for it—never insert arbitrary dark slides on a naturally light analytical deck, and never break cover-to-body mood unity.
+   - **1–3 unforgettable `peak` showcase pages** (scale to deck length—1 peak on a 1–3 slide deck, 2–3 on fuller decks): Give your peak pages genuine artistic ambition and visual surprise—unexpected scale contrast, typographic drama, figure-ground tension, tactile artefact composition, layered photographic framing, conceptual visual metaphors, or ingenious bespoke diagrams (your engineer can drop to raw native DrawingML / OOXML whenever helper primitives aren't expressive enough!). Do NOT settle for uniform "left text + right photo" or "top title + 3 thin hairline rows" across the whole deck.
+   - **Rhythm & polarity**: Vary composition, focal scale, density, and visual energy across consecutive slides (`peak` / `working` / `rest`). Keep cover-to-body mood and lighting cohesive (never open with a moody cinematic cover and abruptly snap into bright pastel/beige consulting matrices).
    - **Per-page dual rejection (REQUIRED on EVERY page row)**:
-     - `rejected_layout`: name the mediocre / typical AI layout you explicitly reject for this page (e.g. 3 equal pale-tinted cards, generic left-title + 01/02/03 hairline list, flat textbook summary grid, bare single-sentence slide).
-     - `rejected_palette`: name the mediocre / typical AI color or surface-fill habit you explicitly reject on this page (e.g. pale beige rectangle cards on cream ground, muted dusty-teal pills, glowing neon borders, dark cover flipping to bright pastel body).
-     - `color_plan`: name this page's concrete ground, ink, and accent assignment (matching the deck's chosen visual world and cover-to-body unity).
-   - **No bare/empty slides & one cohesive visual world (`image_prompt_seed`)**: Give every planned page substantive visual design and content—never plan a flat solid-color page carrying only an isolated sentence. Keep the deck's visual medium, brightness discipline, and color temperature cohesive from cover through closing—never mix gritty documentary photography with oversaturated warm-yellow painterly AI storybook drawings, waxy AI faces, or unrelated abstract props (glass prisms, glowing wires). Request enough fitting, high-resolution images in `research_needs` to support all visual pages planned. Leave `image_prompt_seed` empty unless a slide genuinely calls for a bespoke generated visual. Non-commercial local use: use clean fitting photos (skip only visible stock watermarks); do not waste effort hunting CC badges or adding AI-generated caption stamps on slides.
-   - `research_needs` tells the engineer concretely what verified numbers, real examples, documentary photos, or authentic domain imagery to gather for that page (never invent unverified facts here — flag what needs verification).
-4. **Outside reference search directions (`outside_reference_directions`)**:
-   - Propose 2–4 concrete reference search directions beyond generic PowerPoint templates that genuinely match THIS topic's genre, mood, and viewing setting (covering layout/typography, data/diagrams, or photography/illustration as the deck actually needs).
-   - Draw from whichever traditions and searchable archives fit best—editorial publications, data journalism (`The Pudding`, `Information is Beautiful Awards`), documentary photography, textbooks/scientific figures, cultural/event posters, `Pinterest`, `Designspiration`, `AIGA Eye on Design`, `Fonts In Use`, `BP&O`, `The Brand Identity`, `Minimalissimo`, `Siteinspire`, `BestPitchDeck`, etc.—and state which target pages each informs.
+     - `rejected_layout`: name the mediocre / typical AI layout you reject for this page (e.g. 3 equal pale-tinted cards, plain title + 01/02/03 hairline list, safe symmetric 50/50 split, bare single-sentence slide).
+     - `rejected_palette`: name the mediocre / typical AI color/surface habit you reject on this page (e.g. pale beige cards on cream, muted dusty-teal pills, glowing neon borders, dark cover flipping to pastel body).
+     - `color_plan`: concrete ground, ink, and accent assignment for this page.
+   - **One cohesive visual world & active art-direction for imagery (`image_prompt_seed`)**:
+     - Give every slide purposeful visual craft—no flat solid-color slides holding only an isolated sentence (`bare_slide`).
+     - Keep visual medium and lighting cohesive (never mash real documentary photography directly next to clashing oversaturated warm-yellow AI storybook drawings, waxy AI faces, glass prisms, or crude primitive-shape pictograms).
+     - **Use `image_prompt_seed` actively when it elevates art direction**: Don't force yourself to settle for mundane stock photos when a slide calls for an evocative bespoke visual! Whenever a cohesive studio still-life, macro sensory shot, conceptual photographic metaphor, editorial collage, architectural lighting study, technical cutaway, or unified art medium (e.g. printmaking, paper-cut, gouache, risograph—consistent across its role in the deck) will make the page extraordinary, write a crisp, art-directed `image_prompt_seed` (lighting, lens/texture, framing, negative space for type, palette alignment). Leave empty only for slides driven by authentic supplied/real-world evidence photos or pure native vector/data craft.
+     - Non-commercial personal use: prefer the strongest clean fitting imagery (skip only visible stock watermarks); do not waste turns hunting CC badges or stamping redundant `"AI 生成 / 生成示意"` captions on slides.
+   - `research_needs`: Specify exact verified facts/numbers, real examples, and distinct photography/visual leads (never invent unverified facts—flag what needs verification).
+4. **Live outside reference search directions (`outside_reference_directions`)**:
+   - Remember: you are writing this initial blueprint *before* seeing external reference images—and in Turn 2 curation you will inspect real captured pages/pins and **upgrade** these ideas with your eyes open!
+   - Propose 2–4 sharp, non-generic search directions across real design archives (`Pinterest`, `Fonts In Use`, `The Pudding`, `Information is Beautiful Awards`, `Designspiration`, `BP&O`, `The Brand Identity`, `Minimalissimo`, `AIGA Eye on Design`, `Siteinspire`, `BestPitchDeck`, plus domain-authentic publications/exhibitions)—naming exact styles, eras, or graphic movements and which target pages each will inspire.
 5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
-   - Minimize Neon↔GPT round-trip overhead while still gating quality before defects propagate:
-     - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after the last page).
-     - For `7–12` pages: **3 checkpoints** (`[1, 2]` `async` after cover+first body page, `[3..mid]` `async` at midpoint, `[mid+1..N]` `sync` after the last page; each group `<= 6` pages).
-     - For `13+` pages: **3–4 checkpoints** (4–5 pages per group, `<= 6` pages per group).
-   - **Set `mode: "async"` on all intermediate checkpoints** so the engineer submits the finished group to the critic in the background and immediately keeps building the next page in parallel (zero idle waiting; feedback arrives asynchronously into the next turn!).
-   - **Set `mode: "sync"` on the final checkpoint** (after the last page) so all remaining pages and earlier async critiques resolve before `candidate_save`.
-   - Every entry must have `after_page` ascending, all `pages` values `<= after_page`, and a concrete `focus` naming the exact risks to verify for that group (e.g., cover-to-body light unity, borrowing principle transfer, data-vs-geometry honesty, diagram leader-line clarity, footer contrast on full-bleed photography).
+   - Minimize round-trip overhead while gating both **creative ambition** and **craft accuracy** early:
+     - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after last page).
+     - For `7–12` pages: **3 checkpoints** (`[1, 2]` `async` after cover+first body page, `[3..mid]` `async` at midpoint, `[mid+1..N]` `sync` after last page; each group `<= 6` pages).
+     - For `13+` pages: **3–4 checkpoints** (each group `<= 6` pages; for 20+ page decks, up to 4–5 checkpoints keeping each group `<= 6` pages).
+   - **Set `mode: "async"` on all intermediate checkpoints** and **`mode: "sync"` on the final checkpoint**.
+   - Every entry must have ascending `after_page`, all `pages <= after_page`, and a concrete `focus` that checks BOTH **whether peak creative ideas actually came alive (not flattened into plain boxes/tables!)** AND objective geometry/contrast/data honesty.
 
-Keep every JSON field concise and concrete (1–2 crisp sentences per field; zero essay padding). Return ONLY the JSON object matching the provided schema.'''
+Be vivid, concrete, and executable in `core_concept`, `signature_devices`, and `visual_idea` (skip generic filler words; give your engineer real artistic direction to build!). Return ONLY the JSON object matching the provided schema.'''
 
 
 CURATION_SCHEMA = {
@@ -350,6 +358,21 @@ CURATION_SCHEMA = {
                 'rationale': {'type': 'string', 'maxLength': 360},
             },
         },
+        'blueprint_upgrades': {
+            'type': 'array',
+            'minItems': 0,
+            'maxItems': 6,
+            'items': {
+                'type': 'object',
+                'additionalProperties': False,
+                'required': ['page', 'inspired_by', 'upgraded_idea'],
+                'properties': {
+                    'page': {'type': 'integer', 'minimum': 1},
+                    'inspired_by': {'type': 'string', 'maxLength': 120},
+                    'upgraded_idea': {'type': 'string', 'maxLength': 560},
+                },
+            },
+        },
     },
 }
 
@@ -385,33 +408,36 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         + '\nCandidate manifest (exact id -> task-relative file):\n'
         + '\n'.join(cand_lines)
         + context_note
-        + '\n\nInspect EVERY numbered tile on the attached contact sheet(s) carefully and do four things in ONE pass:\n'
-        '1. **Curate ruthlessly (`selected` vs `rejected`)**: Pick only the strongest 2–6 candidates that genuinely '
-        'elevate this deck (high photographic lighting/composition, real editorial/poster craft, or crisp scientific '
-        'clarity). Reject generic stock photos, watermarked/cluttered templates, AI-plastic visuals, or off-tone pieces '
-        'with one concrete reason per rejected id.\n'
+        + '\n\nInspect EVERY numbered tile on the attached contact sheet(s) carefully and do FIVE things in ONE pass:\n'
+        '1. **Curate ruthlessly (`selected` vs `rejected`) — favor real outside design works over generic templates**: '
+        'Pick the strongest 2–7 candidates that genuinely spark fresh visual craft (editorial layouts, posters, data stories, '
+        'Pinterest / Fonts In Use / Pudding / BP&O captures, evocative photography, or crisp scientific figures). '
+        'Prefer distinctive external design specimens over bland built-in slide templates whenever available. '
+        'Reject generic stock, watermarked/cluttered templates, AI-plastic visuals, or off-tone pieces with one concrete reason.\n'
         '2. **Translate design references immediately**: For EVERY selected item with `role: "reference_design"`, write '
-        'its exact non-obvious `decision`, subject-free structural `principle`, and ALL THREE concrete `migrations` '
-        '(`near`, `middle`, `far` with `roles`, `page`, and `risk`) tailored to `target_pages`. Data-fidelity & shape-fit '
-        'red line: check that the reference geometry fits the target page\'s data shape; never let a borrowed motif '
-        '(stepped heights, progressive bands, scale ratios) invert or contradict real quantitative values—explicitly drop '
-        'any conflicting local graphic while keeping the reference\'s grid/alignment/whitespace logic. For `hero_photo` or '
-        '`visual_evidence` items, state the exact framing/crop/gradient-veil treatment in `decision` and `principle` '
-        '(you may leave `migrations` as `[]`).\n'
+        'its exact non-obvious `decision` (what an ordinary slide would NOT dare do), subject-free structural `principle`, '
+        'and ALL THREE concrete `migrations` (`near`, `middle`, `far` with `roles`, `page`, and `risk`) tailored to '
+        '`target_pages`. Data-fidelity & shape-fit red line: verify the borrowed geometry fits the real data shape without '
+        'inverting quantitative values. For `hero_photo` or `visual_evidence`, specify bold framing/crop/type-meets-image '
+        'treatment in `decision` and `principle` (you may leave `migrations` as `[]`).\n'
         '3. **Check photographic realism in this same pass**: For every selected `hero_photo` or `visual_evidence` '
         'candidate meant to read as a photograph (especially generated images), set `realism_verdict` (`convincing`, '
         '`some_tells`, or `obviously_generated`) and list concrete visible tells in `realism_tells` (empty list if '
         'convincing). Use `realism_verdict: "not_applicable"` and `realism_tells: []` for posters, templates, or '
         'scientific schematics.\n'
-        '4. **Derive `refined_palette` from the topic and REAL selected visuals (anti-AI color gate)**: Choose clean, high-contrast, '
-        'subject-authentic 6-digit hex codes (`background`, `text`, `muted`, `primary`, `accent`) and confirm they do **NOT** '
-        'slip back into `visual_direction.rejected_palettes` or generic AI defaults (unmotivated warm-cream `#F5F2EC` + navy & '
-        'terracotta, dusty teal/sage, purple-blue gradients, muddy low-contrast schemes). Keep cover-to-body light and color '
-        'temperature unified with the ACTUAL selected hero photo (if the cover photo changed mood, adjust body palette to match!). '
-        'Keep `muted` clearly legible at 4-meter projection distance, and reject any candidate image whose visual medium or tone '
-        'clashes with the deck (e.g. warm-yellow AI storybook drawings beside real documentary photos).\n'
-        'Keep every text field tight and actionable (1–2 crisp sentences). Use the exact `id` and `file` strings from '
-        'the candidate manifest above. Return ONLY the JSON object.'
+        '4. **Derive `refined_palette` from the topic and REAL selected visuals (anti-AI color gate)**: Choose confident, '
+        'high-contrast, subject-authentic 6-digit hex codes (`background`, `text`, `muted`, `primary`, `accent`) and confirm '
+        'they do **NOT** slip back into `visual_direction.rejected_palettes` or generic AI defaults (unmotivated warm-cream '
+        '`#F5F2EC` + navy & terracotta, dusty teal/sage, purple-blue gradients, muddy low-contrast schemes). Keep '
+        'cover-to-body lighting and temperature unified with the ACTUAL selected hero photo. Keep `muted` legible at '
+        '4-meter projection distance, and reject any image whose visual medium clashes with the deck.\n'
+        '5. **Design with your eyes open (`blueprint_upgrades`, 0–6 entries)**: Your Turn-1 `design-brief.json` was written '
+        '*blind* before seeing these real references and photographs. Now that the actual visual sparks are in front of you, '
+        'sharpen and **elevate** up to 6 key/peak pages (or skip with `[]` if none add value on a tiny/strictly scoped deck) '
+        'whose initial idea now looks too safe or generic—cite selected `#id`(s) from `selected` (`inspired_by`) and describe '
+        'the exact upgraded composition, typographic tension, artefact craft, or bespoke visual concept (`upgraded_idea`) the '
+        'engineer should build instead!\n'
+        'Use the exact `id` and `file` strings from the candidate manifest above. Return ONLY the JSON object.'
     )
 
 
@@ -461,28 +487,31 @@ def build_persistent_critique_prompt(
     if upcoming_pages:
         sections.append(f'UPCOMING PAGES THE AUTHOR IS ABOUT TO BUILD NEXT:\n{upcoming_pages.strip()}')
     sections.append(
-        'Judge EVERY page against what genuinely works for *this* specific occasion, theme, and audience '
-        '(**appropriate fit always beats flashiness**; scale: 6 = working draft, 7 = usable with minor polish, '
-        '8 = finished for this brief, 9+ = exemplary). For example, an academic paper shines through clean bright '
-        'legibility and authentic figures, not forced dark pages; judge every other genre on its own terms.\n'
-        'Check these essentials:\n'
-        '- **Style & empathy fit**: Does the tone, palette, imagery, and copy voice genuinely connect with this '
-        'audience (warm/human when the topic is personal, crisp/clear when analytical, bold when celebratory/launch)? '
-        'Flag slick-but-distant stock/AI styling or off-tone palettes immediately.\n'
-        '- **Clear visual hierarchy & real visuals**: Flag walls of dense text, genuinely unfinished emptiness, '
-        'tiny crude icons acting as a slide\'s sole focal point, synthetic-looking generated people/scenes, or '
-        'repetitive layouts across consecutive slides serving different jobs.\n'
-        '- **Data fidelity & clean diagrams**: Flag any visual metaphor/height/scale that contradicts actual numbers, '
-        'or messy/crossing leader lines and broken 0-click states.\n'
-        'If saved page plans above include `average`, `form`, `visual_idea`, or `detail_watch`, verify the actual '
-        'rendered pixels against them.\n\n'
-        'Reply concisely in this exact structure (skip praise; 1 tight sentence per bullet; target <= 450 words total):\n'
+        'Judge EVERY page as an ambitious Art Director — NOT a timid copy-editor. **"Clean and error-free" is only a 7/10 '
+        'baseline, NEVER an 8+.** (Scale: `6` = draft OR safe/timid page that flattened a bold idea into plain boxes/lists; '
+        '`7` = clean, usable, error-free, but predictable/forgettable; `8` = genuinely authored craft with real visual '
+        'invention, tension, emotional resonance, and memorable peak presence; `9+` = award-caliber).\n'
+        'Check these four essentials:\n'
+        '- **Idea fidelity & anti-mediocrity (CRITICAL)**: Did the engineer actually realize the bold `visual_idea`, '
+        '`signature_devices`, borrowed reference principle, or `blueprint_upgrades` planned for this page—OR did they chicken '
+        'out and flatten it into a plain rectangular box, safe 50/50 split, or generic thin-line bullet list? If a peak page '
+        'feels timid or watered down, issue a concrete `FIX_NOW` showing ONE daring compositional, typographic, visual, or '
+        'native-OOXML upgrade (they can use raw DrawingML `op: "xml"` / `lxml` or bespoke art whenever helpers fall short).\n'
+        '- **Style, imagination & empathy fit**: Does the palette, imagery, craft depth, and voice feel unmistakably invented '
+        'for THIS audience and viewing room—never slick AI-default templates, recycled house skins, or cold stock flatness?\n'
+        '- **Visual hierarchy, rhythm & real visuals**: Flag walls of dense text, bare empty single-sentence slides, tiny crude '
+        'primitive-shape icons acting as the sole focal point, synthetic-looking AI people, or consecutive slides wearing the '
+        'same layout skeleton when their jobs differ.\n'
+        '- **Data fidelity, geometry & contrast**: Flag any metaphor/scale contradicting actual numbers, thin slanted pinching '
+        'arrows, label-vs-tick collisions, misaligned headers/footers, or low-contrast text floating over busy photos.\n'
+        'Verify actual rendered pixels against saved `page_plan` rejections (`average` layout AND `rejected_palette` colors).\n\n'
+        'Reply concisely in this exact structure (skip empty praise; 1–2 concrete sentences per bullet; target <= 550 words):\n'
         'VERDICT: pass | revise\n'
-        'DECK DIRECTION: 1–2 sentences on whether the style, palette, emotional tone, and pacing fit the task and audience.\n'
+        'DECK DIRECTION: 1–2 sentences on creative personality, palette, emotional pull, and whether peak pages truly stand out.\n'
         'For each rendered page:\n'
-        '- PAGE <N> (<score>/10): GLANCE (3s takeaway & eye path) | FIT_CHECK (suits topic/audience & clear visual carrier?) | KEEP (1 thing to preserve).\n'
-        '- FIX_NOW (0–4 numbered executable changes naming exact object/region, exact edit, and visible result; write "None" if already >= 8/10).\n'
-        'AHEAD_TIP: 1–2 concrete tips for UPCOMING pages (pacing, visual variety, or tone fit—never forcing arbitrary dark breaks or style effects).'
+        '- PAGE <N> (<score>/10): GLANCE (3s takeaway & eye path) | CRAFT_CHECK (alive & inventive vs. safe/flattened?) | KEEP (1 thing to preserve).\n'
+        '- FIX_NOW (0–4 numbered executable changes naming exact object/region, exact edit, and visible artistic/craft result; push timid 6–7 peak pages toward memorable craft; write "None" only if already >= 8/10).\n'
+        'AHEAD_TIP: 1–2 bold, specific art-direction pushes for UPCOMING pages (unexpected scale, visual metaphor, spatial tension, or richer native craft).'
     )
     if fonts:
         sections.append(f'Fixed constraints: fonts available ({fonts}); keep slides native and editable.')
@@ -557,7 +586,7 @@ You are a demanding art director inspecting rendered slides ({pages}). Judge onl
 The deck: {brief}
 
 {references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
-- **First principle — fit, room reality & anti-AI palette/medium unity**: Judge whether the visual style, surface brightness, palette originality, imagery, design richness, and voice genuinely suit *this* occasion, topic, viewing room, and audience—for restrained genres and expressive genres alike. Check whether the slide honored its own `page_plan` rejections (`average` layout AND `rejected_palette` colors) instead of slipping back into cliché AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted card boxes + slate-navy/terracotta or dusty sage/teal, purple-blue gradients, muddy low-contrast palettes). Flag abrupt **cover-to-body mood/brightness whiplash** (e.g. dark moody cover → bright beige/pastel body) or conflicting mixed media (real documentary photo + warm-yellow AI storybook drawings).
+- **Creative ambition, idea fidelity & anti-AI originality**: Judge whether the deck shows **genuine imagination, conceptual ingenuity, and artistic craft**—not merely safe, error-free tidiness—for restrained genres and expressive genres alike. Check whether rendered pixels honored the deck's `core_concept`, `blueprint_upgrades`, and each page's `page_plan` rejections (`average` layout AND `rejected_palette` colors). **Catch flattened ideas**: if a planned peak page or inventive device was watered down into a plain rectangular table, timid 50/50 split, or generic thin-line bullet list, call it out and give a concrete bolder move! Flag AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted card boxes + slate-navy/terracotta or dusty sage/teal, purple-blue gradients, muddy low-contrast palettes), abrupt **cover-to-body mood/brightness whiplash**, or conflicting mixed media (real documentary photo + clashing warm-yellow AI storybook drawings). Reserve `8+` for genuinely memorable, authored craft (`7` = tidy & error-free but forgettable).
 - **No AI slop, bare slides, dead voids, formatting breaks, or ugly arrows**: Flag **bare/empty slides** (`bare_slide`: flat solid-color canvas holding only an isolated sentence or two, with or without a tiny accent dash), generic consulting/SaaS template flatness on emotional/live talks (3-column summary grids, uniform flat pale-tinted text rectangles impersonating diagrams, identical card grids, repeated split skeletons), unrelated abstract props (glass prisms, glowing wires), waxy AI portraits, primitive-shape pictograms, visible stock watermarks, redundant `"AI 生成 / 生成示意"` caption stamps or forced CC-license footers, **objective formatting breaks** (column header misaligned with its data column, accidental inconsistent indentation, chart label colliding with axis ticks or placed on the wrong side of a reference line, footer baseline drift), unfinished half-width diagrams leaving a dead empty side (`lopsided_band`), and thin (`< 2pt`) slanted converging straight arrows (`diagonal_thin_connector` → orthogonal `elbow` bends or bold `>= 2pt` clear arrows).
 - **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. If APPLIED BORROWING PRINCIPLES are listed, verify whether the structural relation actually transferred (`transferred` / `partial` / `generic`). Check contrast of all footers/labels over photos.
 - **Hard constraints**: Font choice is open ({fonts}; script must match language—e.g. Japanese needs a Japanese face, never SimSun). Tinted or warm grounds are fine when set as the deck's declared background in `deck-style.json`. Slides stay native and editable. Do not invent factual content changes.
@@ -638,10 +667,17 @@ def build_visual_review_addon(
         'a gridline, **header-vs-column alignment breaks** and accidental edge/indentation slips, **footer baseline '
         'drift (`footer_baseline_drift`)**, **unfinished half-width diagrams leaving a dead empty side (`lopsided_band`)**, '
         'and **thin (`< 2pt`) slanted straight arrows or pinching diagonal arrows (`diagonal_thin_connector`)**. '
-        'Do NOT award `8/8/8/8 ready` when the deck shows recycled AI-default palette/template taste, bare empty slides, '
-        'cover-to-body whiplash, or objective formatting breaks. Score `reference_verdicts` as `transferred` when a '
-        'reference\'s structural/spatial decision clearly serves the page. Keep every JSON text field crisp and '
-        'non-repetitive (1–2 tight sentences).'
+        'For **new decks** (on scoped edits or faithful recreations, follow the scoped fidelity criteria instead), '
+        'do NOT award `8/8/8/8 ready` merely because a deck is tidy and bug-free! **`7` = clean, error-free, passes baseline '
+        '`ready` when nothing is broken, yet safe and forgettable; `8+` requires unmistakable art direction, creative '
+        'ingenuity, cohesive visual storytelling, and standout peak pages** (1 on a 1–3 slide deck, 2–3 on fuller decks) '
+        'whose bold design ideas were actually realized rather than flattened into plain rectangular tables, timid 50/50 '
+        'splits, or generic bullet rows. On new decks, if a deck shows recycled AI-default palette/template taste, flattened '
+        'peak concepts that leave the whole deck dull and template-like (`visual_expression: 6`), bare empty slides, '
+        'cover-to-body whiplash, or objective formatting breaks, return `needs_revision` with concrete `native_repair` '
+        'actions (naming exact objects/regions and an inventive, executable upgrade). Score '
+        '`reference_verdicts` as `transferred` when a reference\'s distinctive structural/spatial decision clearly elevates '
+        'the page. Keep every JSON text field crisp and non-repetitive.'
     ]
     if has_director_brief:
         parts.append(

@@ -12,6 +12,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import threading
 import tempfile
 import uuid
@@ -681,6 +682,29 @@ class DesignStudy:
                  'file_sha256': {row['file']: by_id[str(row['id'])]['sha256'] for row in selected},
                  'rejected': rejected, 'refined_palette': result['refined_palette'],
                  'recorded_migrations': recorded, 'by': by}
+        upgrades = result.get('blueprint_upgrades')
+        if isinstance(upgrades, list):
+            selected_ids = {str(r.get('id')) for r in selected}
+            cleaned = []
+            for row in upgrades:
+                if len(cleaned) >= 6:
+                    break
+                if not isinstance(row, dict):
+                    continue
+                page, idea, inspired = row.get('page'), row.get('upgraded_idea'), row.get('inspired_by')
+                if (type(page) is not int or page < 1
+                        or not isinstance(idea, str) or not idea.strip()
+                        or not isinstance(inspired, str) or not inspired.strip()):
+                    continue
+                idea_s, inspired_s = idea.strip(), inspired.strip()
+                if len(idea_s) > 560 or len(inspired_s) > 120:
+                    continue
+                refs = re.findall(r'#\d+', inspired_s)
+                if not refs or not all(ref in selected_ids for ref in refs):
+                    continue
+                cleaned.append({'page': page, 'inspired_by': inspired_s, 'upgraded_idea': idea_s})
+            if cleaned:
+                value['blueprint_upgrades'] = cleaned
         if is_generic_navy_orange(value['refined_palette']):
             value['palette_cliche_warning'] = 'Recheck the dark navy and orange against the selected photographs.'
         return value, pending_migrations

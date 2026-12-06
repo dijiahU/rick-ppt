@@ -57,11 +57,15 @@ def research_breadth_instruction(cfg):
     browser = capability(cfg)
     if mode(cfg) == 'cdp':
         text += ('`pptx_browse` opens one page in the authorized Edge browser (text, links, screenshot) for: '
-                 + ', '.join(configured_sites(cfg)) + '. Pick URLs matching this deck’s real genre and mood '
+                 + ', '.join(configured_sites(cfg)) + '. Actively visit 2–4 distinct sites matching this deck’s '
+                 '`outside_reference_directions`, genre, and mood '
                  '(e.g. `https://www.pinterest.com/search/pins/?q=...`, `https://pudding.cool/`, '
                  '`https://www.informationisbeautifulawards.com/showcase?type=awards`, '
                  '`https://www.designspiration.com/search/saves/?q=...`, `https://fontsinuse.com/search?terms=...`, '
-                 'editorial/design archives). Pass `save_images` (e.g. 4) to save specimens under `references/`. '
+                 'editorial/design archives). Pass `save_images: 4` (up to 6) to capture high-craft specimens under '
+                 '`references/pinterest/` or `references/design-web/`, and prioritize putting those REAL outside specimens '
+                 '(plus strong `references/browse/` page screenshots) into your `pptx_study_reference(curate=...)` contact '
+                 'sheet ahead of generic built-in templates so the Art Director upgrades the deck with fresh eyes. '
                  'Screenshots and saved pins are design references, not slide assets. ')
     elif direct(cfg):
         try:
