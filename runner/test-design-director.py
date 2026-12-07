@@ -279,6 +279,28 @@ class DirectorTests(unittest.TestCase):
         run.complete_phase.assert_called_once_with('research', ['outline.json', 'source-notes.md', 'decision-plan.json',
                                                                'design-brief.json'], 'author')
 
+    def test_director_schema_caps_production_waves_below_five_and_warns_on_slot_mismatch(self):
+        wave_pages = design_prompts.DIRECTOR_SCHEMA['properties']['production_waves']['items']['properties']['pages']
+        self.assertEqual((wave_pages['minItems'], wave_pages['maxItems']), (1, 4))
+        cfg = {
+            **self.cfg,
+            'model_slots': {
+                'director': {'adapter': 'agy_cli', 'model': 'gemini-4-neon-high'},
+                'advisor': {'adapter': 'agy_cli', 'model': 'gemini-4-neon-high'},
+                'critique': {'adapter': 'agy_cli', 'model': 'gemini-4-neon-medium'},
+            },
+        }
+        with patch.object(workflow.art_director_session, 'record') as rec:
+            session = workflow.art_director_session.ArtDirectorSession(cfg, self.job, trajectory=object())
+            try:
+                self.assertTrue(session.can_serve(cfg, 'advisor'))
+                self.assertFalse(session.can_serve(cfg, 'critique'))
+                self.assertFalse(session.can_serve(cfg, 'critique'))  # warn once per slot
+                mismatch_calls = [c for c in rec.call_args_list if len(c.args) >= 3 and c.args[2] == 'art_director.slot_mismatch']
+                self.assertEqual(len(mismatch_calls), 1)
+            finally:
+                session.close()
+
 
 if __name__ == '__main__':
     unittest.main()

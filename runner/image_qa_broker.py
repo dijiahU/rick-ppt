@@ -103,6 +103,27 @@ def _candidate_rank(attempt, style):
             {'clashes': 0, 'slight_drift': 1, 'coherent': 2}[review['mood_match']], attempt['attempt'])
 
 
+class SharedImageQuota:
+    """Thread-safe whole-deck counter capping image generation across parallel workers."""
+
+    def __init__(self, limit):
+        self.limit = max(0, int(limit))
+        self.used = 0
+        self.lock = threading.Lock()
+
+    def reserve(self):
+        with self.lock:
+            if self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+    def release(self):
+        with self.lock:
+            if self.used > 0:
+                self.used -= 1
+
+
 class ImageQABroker:
     """Callbacks for offline use: generator(request, reference_files) -> PNG path,
     and reviewer(prompt, image_path, schema) -> QA dict or a slot-like structured reply.
@@ -110,10 +131,11 @@ class ImageQABroker:
     """
 
     def __init__(self, cfg, job, *, importer=None, tick=None, trajectory=None, reporter=None,
-                 art_session=None, generator=None, reviewer=None):
+                 art_session=None, generator=None, reviewer=None, shared_quota=None):
         self.cfg, self.job = cfg, Path(job).resolve(strict=True)
         self.importer, self.tick, self.trajectory, self.reporter = importer, tick, trajectory, reporter
         self.art_session, self.generator, self.reviewer = art_session, generator, reviewer
+        self.shared_quota = shared_quota
         self.max_retries = _bounded(cfg, 'image_qa_max_retries', DEFAULT_MAX_RETRIES)
         self.max_images = _bounded(cfg, 'image_qa_max_images', DEFAULT_MAX_IMAGES, upper=MAX_IMAGES_CAP)
         self.lock = threading.RLock()
@@ -220,9 +242,16 @@ class ImageQABroker:
                 raise ValueError('Image QA broker is closed')
             if len(self.jobs) >= self.max_images:
                 raise ValueError(f'Image QA task limit reached ({self.max_images} per deck)')
+            if self.shared_quota is not None and not self.shared_quota.reserve():
+                raise ValueError(f'Shared deck Image QA task limit reached ({self.shared_quota.limit} per deck)')
             ident = uuid.uuid4().hex
             row = {**values, 'id': ident, 'state': 'queued', 'attempts': [], 'delivered': False}
-            self._save(row)
+            try:
+                self._save(row)
+            except Exception:
+                if self.shared_quota is not None:
+                    self.shared_quota.release()
+                raise
             stop = threading.Event()
             future = self.pool.submit(self._run, ident, values, stop)
             self.running[ident] = (future, stop)

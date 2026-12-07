@@ -63,7 +63,7 @@ class Reporter:
         self.journal_offset=0;self.journal_identity=None;self.notes=[];self.urgent=False
         self.outline=None;self.preview_content={};self.pending_content={}
         self.reviews={'content':'pending','visual':'pending'}
-        self.canvas=None;self.canvas_inputs={}
+        self.canvas=None;self.canvas_inputs={};self.canvas_seq=0
         if canvas_root:
             from progressive_canvas import ProgressiveCanvas
             self.canvas=ProgressiveCanvas(cfg,task,canvas_root,send)
@@ -229,7 +229,9 @@ class Reporter:
                             version=value.get('contentVersion')
                             if self.outline and version!=page_version(self.outline,slide):continue
                             self.pending[slide]=(self.job,Path(pages[0]));self.pending_content[slide]=version;self.urgent=True
-                            if self.canvas:self.canvas_inputs[slide]=rendered.get('source_hash')
+                            if self.canvas:
+                                self.canvas_seq+=1
+                                self.canvas_inputs[slide]=(self.canvas_seq,rendered.get('source_hash'))
                     except (ValueError,TypeError,AttributeError):continue
         except (OSError,ValueError):pass
 
@@ -255,7 +257,12 @@ class Reporter:
                     self.send(self.cfg,base+f'?action=preview&slide={slide}',data,self.task['lease'])
                     self.previews[slide]=digest;self.dirty=True
                     self.event('rendered',state='completed',category='render',phase='rendering',slide=slide)
-                if self.canvas and slide in self.canvas_inputs:self.canvas.offer(slide,self.canvas_inputs.pop(slide),data)
+                if self.canvas and slide in self.canvas_inputs:
+                    offered=self.canvas_inputs.pop(slide)
+                    if isinstance(offered,tuple) and len(offered)==2:
+                        self.canvas.offer(slide,offered[1],data,seq=offered[0])
+                    else:
+                        self.canvas.offer(slide,offered,data)
                 if self.outline:self.preview_content[slide]=page_version(self.outline,slide)
                 del self.pending[slide]
             except (OSError,ValueError):del self.pending[slide]

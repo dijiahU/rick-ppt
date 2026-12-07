@@ -23,6 +23,7 @@ Verify claims, numbers, units, denominators, conditions, symbols, diagram direct
   - Unsupplied user-owned facts (prices, budgets, logos, personal metrics) filled with consistent, visibly labelled illustrative figures (`示例数字，非真实数据` / `Illustrative figure`).
   - Honest restructuring around known facts when a requested breakdown lacks source data, with assumption noted in summary.
   - Stylistic wording tweaks or extra nuance (`suggestion`).
+- **Stage copy vs. speaker notes (keep real fact-checking, NEVER bloat live slides with audit disclaimers!)**: verify external facts rigorously—do **not** let fabricated claims slide. However, for **live talks / storytelling speeches (`viewing=live`)**, when a required clarification is about **speaker-transcript scope, unstated survey year/sample size, indirect attribution, or nuanced archive date differences**, explicitly tell the author to keep the **projected slide headline/caption clean and audience-facing** and put the detailed caveat/archive reference inside **speaker notes (`notesSlide`)** rather than plastering cold audit disclaimers (`"原稿未注明统计年份/样本口径未详"`, `"箭头示意…"`, `"上轨引入…下轨设想…"`) onto the screen!
 - **First pass vs. re-review**: report all `required` issues on Round 1. On re-review, raise new `required` issues only on changed pages, newly introduced errors, or verified errors proven by new evidence.
 
 ## Finding Route

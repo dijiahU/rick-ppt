@@ -96,7 +96,7 @@ def format_director_brief_for_prompt(job, *, max_chars=14000):
         return ''
     lines = []
     # A long page blueprint can exhaust the prompt budget. Put the schedule and palette first.
-    keys = dict.fromkeys(('critique_checkpoints', 'visual_direction', 'vault_inspirations',
+    keys = dict.fromkeys(('production_waves', 'critique_checkpoints', 'visual_direction', 'vault_inspirations',
                           *design_prompts.DIRECTOR_SCHEMA['properties']))
     for key in keys:
         value = brief.get(key)

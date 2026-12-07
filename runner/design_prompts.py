@@ -182,6 +182,28 @@ DIRECTOR_SCHEMA = {
                 },
             },
         },
+        'production_waves': {
+            'type': 'array',
+            'minItems': 1,
+            'maxItems': 20,
+            'items': {
+                'type': 'object',
+                'additionalProperties': False,
+                'required': ['stage', 'name', 'pages', 'goal'],
+                'properties': {
+                    'stage': {'type': 'integer', 'minimum': 1},
+                    'name': {'type': 'string', 'maxLength': 120},
+                    'pages': {
+                        'type': 'array',
+                        'minItems': 1,
+                        'maxItems': 4,
+                        'items': {'type': 'integer', 'minimum': 1},
+                    },
+                    'goal': {'type': 'string', 'maxLength': 260},
+                    'cohesion_note': {'type': 'string', 'maxLength': 240},
+                },
+            },
+        },
         'critique_checkpoints': {
             'type': 'array',
             'minItems': 1,
@@ -285,8 +307,10 @@ Creative mandate & guardrails:
      - *Visual moodboards & curation (browser-only)*: `Pinterest`, `Cosmos.so`, `Savee.com`, `Are.na`, `Designspiration`, `Sessa.me`
      - *Open-access museum collections (embeddable CC0/high-res only)*: `Cleveland Museum of Art` (CC0), `The Met` (CC0), `V&A Museum` (open high-res), `Wikimedia Commons`
    - Name exact styles, eras, directors/publications, or graphic movements and which target pages each will inspire. Remind that third-party inspiration images are strictly **reference-only** (never pasted directly into slides).
-5. **Schedule lean mid-production critique checkpoints (`critique_checkpoints`)**:
-   - Minimize round-trip overhead while gating both **creative ambition** and **craft accuracy** early:
+5. **Plan narrative production stages (`production_waves`, REQUIRED for decks >= 3 pages) & critique checkpoints (`critique_checkpoints`)**:
+   - Split the deck into sequential **narrative/production stages** (`production_waves`) matching natural story acts/chapters (e.g. Stage 1 = 开局介绍与铺垫 `[1, 2]`, Stage 2 = 3 pages, Stage 3 = 3–4 pages...). **Pages inside each stage are crafted in parallel by dedicated single-slide specialists, and Stage K finishes before Stage K+1 begins** (passing rendered thumbnails forward as visual anchors!).
+   - **Hard size rule**: **NEVER put 5 or more pages in one stage (`1 <= len(pages) <= 4` strictly!)** — 5 pages in one parallel wave is too many. Keep **Stage 1 lean (1–2 pages, normally `[1, 2]`)** so cover + first body slide establish the concrete visual benchmark before later acts start. Cover every slide `1..N` once with zero gaps or duplicates, giving each stage a vivid `name`, `goal`, and optional `cohesion_note` (lighting/polarity shift, callback to cover).
+   - For `critique_checkpoints`, minimize round-trip overhead while gating both **creative ambition** and **craft accuracy** early:
      - For `<= 6` pages: **2 checkpoints** (`[1, 2]` `async` after page 2, `[3..N]` `sync` after last page).
      - For `7–12` pages: **3 checkpoints** (`[1, 2]` `async` after cover+first body page, `[3..mid]` `async` at midpoint, `[mid+1..N]` `sync` after last page; each group `<= 6` pages).
      - For `13+` pages: **3–4 checkpoints** (each group `<= 6` pages; for 20+ page decks, up to 4–5 checkpoints keeping each group `<= 6` pages).
@@ -736,7 +760,18 @@ def build_visual_review_addon(
         'drift (`footer_baseline_drift`)**, **unfinished half-width diagrams leaving a dead empty side (`lopsided_band`)**, '
         'and **thin (`< 2pt`) slanted straight arrows or pinching diagonal arrows (`diagonal_thin_connector`)**. '
         'For **new decks** (on scoped edits or faithful recreations, follow the scoped fidelity criteria instead), '
-        'do NOT award `8/8/8/8 ready` merely because a deck is tidy and bug-free! **`7` = clean, error-free, passes baseline '
+        'do NOT award `8/8/8/8 ready` merely because a deck is tidy and bug-free! **STRICT REQUIRED DEFECTS (NEVER downgrade '
+        'to `suggestion` or allow `gold`!)**: (a) a single jarring high-saturation/cold-fluorescent/wrong-mood photo breaking '
+        'the deck\'s tonal unity (e.g. sunny bright-blue street snap inside a monochrome legal deck, or cold white phone-snap '
+        'dinner table inside a warm culinary film deck — direct author to run `scripts/photo_grade.py` or replace via '
+        '`pptx_generate_checked_image`), (b) **emotional/subject clash** (e.g. smiling bright-sky outdoor figure on a mourning '
+        'slide, or brown pottery paired with text claiming "deep blue glaze"), (c) **unappetizing/muddy/tightly clipped food '
+        'close-ups** on culinary decks, (d) **missing-photo solid black/grey placeholder boxes** inside a photo grid/recap '
+        '(e.g. a lone black year-box beside real photos), (e) **unblended white-background 3D/stock cutouts** pasted onto a '
+        'toned slide with visible pale box edges, (f) **2+ consecutive sparse all-white consulting slides** flattening an '
+        'expressive/humanities talk\'s emotional peak, and (g) **cold AI audit/meta-captions printed on live stage slides** '
+        '(e.g. `"原稿未注明统计年份/样本口径未详"`, `"箭头示意…/右图呈现…"`, `"上轨引入…下轨设想…"` — move caveats into '
+        'speaker notes!). **`7` = clean, error-free, passes baseline '
         '`ready` when nothing is broken, yet safe and forgettable; `8+` requires unmistakable art direction, creative '
         'ingenuity, cohesive visual storytelling, and standout peak pages** (1 on a 1–3 slide deck, 2–3 on fuller decks) '
         'whose bold design ideas were actually realized rather than flattened into plain rectangular tables, timid 50/50 '

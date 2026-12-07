@@ -87,8 +87,16 @@ class ArtDirectorSession:
         if self.closed or slot not in ('director', 'advisor', 'critique') or not self.config or not enabled(cfg):
             return False
         value = _agy_slot(cfg, slot)
-        return value is not None and all(self.config.get(key) == value.get(key)
-                                         for key in ('executable', 'model', 'effort', 'settings_override'))
+        matched = value is not None and all(self.config.get(key) == value.get(key)
+                                            for key in ('executable', 'model', 'effort', 'settings_override'))
+        if not matched and value is not None and slot not in getattr(self, '_warned_mismatch', set()):
+            self._warned_mismatch = getattr(self, '_warned_mismatch', set()) | {slot}
+            record(self.trajectory, 'emit', 'art_director.slot_mismatch', {
+                'slot': slot, 'session_slot': self.slot,
+                'session_model': self.config.get('model'), 'slot_model': value.get('model'),
+                'note': 'Persistent session bypassed because slot model/effort differs from director slot.',
+            })
+        return matched
 
     @property
     def has_director_brief(self):

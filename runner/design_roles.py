@@ -161,7 +161,8 @@ def visual_presence_instruction(cfg, stage):
                          '(automatic Gemini subject + realism QA, up to 2 retries, up to the host deck image budget), keeping the '
                          'deck\'s visual medium cohesive (never fake real news/historical proof). Icons come from `pptx_icons`. '),
             'author': ('Fonts: compare 3–4 topic-matched candidates side-by-side via `pptx_font_preview` (shortcut `font-catalog.json`, host faces, or newly searched online OFL HTTPS URLs) on the actual deck title—avoid weightless `SimSun` for Chinese display headlines. '
-                       'Images: when no accurate real photo exists, submit `pptx_generate_checked_image(action="submit")` asynchronously while building other pages (do not substitute mismatched stand-in photos or drop visuals into bare text slides). '
+                       'Images & photo grading: if a real documentary photo is subject-accurate but clashes in color temperature or saturation (e.g. a sunny full-color street snap inside a monochrome deck or cold white phone-snap inside a warm food deck), grade it offline with `scripts/photo_grade.py` (`monochrome|cool_desat|warm_film|match_palette`, new output file) and inspect the preview. When no accurate, appetizing, mood-fitting real photo exists, submit `pptx_generate_checked_image(action="submit")` asynchronously (never leave a bare black/grey missing-photo placeholder box or substitute mismatched/muddy stand-ins). '
+                       'Stage copy vs. speaker notes: keep projected slide copy clean and audience-facing—put statistical scope caveats, transcript-vs-archive notes, and reading-guide meta-text (`"原稿未注明统计年份/样本口径未详"`, `"箭头示意…"`, `"上轨引入…"`) in speaker notes, NOT on screen. '
                        'Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
@@ -255,7 +256,17 @@ def role_instruction(cfg,stage):
         ]
         if transfer:
             lines.append('- State the audience task before searching references; record what each chosen work contributes.')
-            lines.append('- ' + CURATION_INSTRUCTION.strip())
+            if cfg.get('wave_authoring'):
+                lines.append(
+                    '- Staged wave authoring is active: keep Wave-0 research focused and lean—verify deck facts, write '
+                    '`outline.json`, `source-notes.md`, `decision-plan.json`, lock the shared deck font pairing via '
+                    '`pptx_font_preview` (3–4 candidates on the actual title) and `deck-style.json`, and curate a small '
+                    'seed set (4–8 anchor references) for the shared `deck_synthesis` world. Do NOT over-fetch 30+ '
+                    'per-slide references upfront; each individual slide specialist will run its own targeted 2–4 '
+                    'reference search + `synthesize` when crafting that slide!'
+                )
+            else:
+                lines.append('- ' + CURATION_INSTRUCTION.strip())
         if page_tools:
             lines.append('- Write key page tasks as fenced `pptx-handoff` blocks (`page_design`) in `source-notes.md` and note planned visuals in `outline.json`.')
         lines.append('- Do not create slides in this phase.\n')

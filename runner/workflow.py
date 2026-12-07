@@ -433,9 +433,13 @@ def _visual_review_collages(root, files, model_images, contacts, count, round_di
     return attachments + other, summary
 
 
+_BROWSE_LOCK = threading.Lock()
+
+
 class Execution:
     def __init__(self,bridge,cfg,task,job,lease,reporter,trace=None,trajectory=None,journal=None,recovery_plan=None):
         self.bridge,self.cfg,self.task,self.job,self.lease,self.reporter=bridge,cfg,task,job,lease,reporter
+        self._state_lock=threading.Lock()
         self.records=bridge.ROOT/'records';self.records.mkdir(mode=0o700,exist_ok=True)
         self.started=time.monotonic();self.total_seconds=max(1800,min(max(int(cfg.get('job_timeout_seconds',5400)),300*int(task.get('pages') or 0) if type(task.get('pages')) is int else 0),14400));self.deadline=self.started+self.total_seconds
         self.stages=[];self.images={};self.logs=[];self.threads=[];self.media=WebMediaBroker(job,reporter,trajectory=trajectory)
@@ -466,7 +470,7 @@ class Execution:
             kwargs = {key: value for key, value in kwargs.items() if key in parameters}
         render(root, **kwargs)
 
-    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None):
+    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None,slide_worker=False,cancel_event=None):
         """One isolated app-server phase with continuous host brokers and steering."""
         root=Path(root or self.job);phase_id=uuid.uuid4().hex
         output='phase-'+phase_id+'.json'
@@ -600,8 +604,14 @@ class Execution:
                 raise pump_error[0]
             return outcome
 
+        worker_media = WebMediaBroker(root, None, trajectory=self.trajectory) if (slide_worker and root != self.job) else None
+        worker_fonts = (FontBroker(root, trajectory=self.trajectory,
+                                   sync_host=bool(self.cfg.get('sync_downloaded_fonts_to_host', False)))
+                        if (slide_worker and root != self.job) else None)
         def tick():
             now=time.monotonic()
+            if cancel_event is not None and cancel_event.is_set():
+                raise TaskPaused('Slide authoring paused')
             if now>self.deadline:raise TimeoutError('Presentation execution time limit reached')
             if not stopping_for_handoff and now-started>timeout:
                 raise StageDeadline('Presentation stage exceeded its time budget: '+name)
@@ -610,6 +620,11 @@ class Execution:
             importer.poll(activity);self.trace.poll(trace_stream)
             if not pending_turn_inputs:record(self.trajectory,'poll',trajectory_stream)
             record(self.trajectory,'sample',root)
+            if slide_worker:
+                if worker_media is not None:worker_media.poll()
+                if worker_fonts is not None:worker_fonts.poll()
+                elif root==self.job:self.media.poll();self.fonts.poll()
+                return
             if public:self.media.poll();self.fonts.poll();self.reporter.poll(activity)
             else:self.reporter.flush(force=now-self.reporter.last_sent>45)
             if self.conversation:
@@ -628,14 +643,15 @@ class Execution:
                         and not chat_ids and not getattr(self,'review_role',None) and not continuous_author(self.cfg))
         auxiliary=AuxiliaryTools(self.cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
                                  reporter=self.reporter if public else None) if (retained or local_search) and not getattr(self,'review_role',None) else None
+        is_author_root = (root==self.job or slide_worker) and not chat_ids and not getattr(self,'review_role',None)
+        eff_role = 'author' if slide_worker else stage_role(name)
         from design_inputs import PageDesignInputs, TOOL as PAGE_DESIGN_TOOL, outline_pages
         page_inputs=(PageDesignInputs(self.cfg,root,self.trajectory)
-                     if (stage_role(name)=='author' or (continuous_author(self.cfg) and stage_role(name)=='research')) and root==self.job and not chat_ids
-                     and not getattr(self,'review_role',None) else None)
+                     if (eff_role=='author' or (continuous_author(self.cfg) and eff_role=='research')) and is_author_root else None)
         page_specs=page_inputs.specs() if page_inputs else []
         from browser_sources import BrowserSources, TOOL as BROWSER_SOURCE_TOOL
         from browser_sources import direct as browser_direct, mode as browser_mode
-        main_browser=(stage_role(name) in ('research','author') and root==self.job and not chat_ids
+        main_browser=(eff_role in ('research','author') and root==self.job and not slide_worker and not chat_ids
                       and not getattr(self,'review_role',None) and browser_direct(self.cfg))
         if main_browser:
             from browser_runtime import installed_runtime, enable_browser
@@ -645,56 +661,65 @@ class Execution:
                 self.trace.emit('note','Browser unavailable for this phase',detail=type(error).__name__)
         browser_sources=(BrowserSources(self.cfg,root,tick=tick,trajectory=self.trajectory,
                                        reporter=self.reporter if public else None)
-                         if browser_mode(self.cfg)=='helper' and stage_role(name) in ('research','author') and root==self.job
-                         and not chat_ids and not getattr(self,'review_role',None) else None)
+                         if browser_mode(self.cfg)=='helper' and eff_role in ('research','author') and is_author_root else None)
         browser_specs=browser_sources.specs() if browser_sources else []
         from cdp_browser import BrowseTool, TOOL as BROWSE_TOOL
         browse=(BrowseTool(self.cfg,root,trajectory=self.trajectory)
-                if browser_mode(self.cfg)=='cdp' and stage_role(name) in ('research','author') and root==self.job
-                and not chat_ids and not getattr(self,'review_role',None) else None)
+                if browser_mode(self.cfg)=='cdp' and eff_role in ('research','author') and is_author_root else None)
         browse_specs=browse.specs() if browse else []
         from asset_libraries import AssetLibraries, TOOLS as LIBRARY_TOOLS
         from inspiration_sources import InspirationSources, TOOL as INSPIRATION_TOOL
-        library_stage=(stage_role(name) in ('research','author') and root==self.job
-                       and not chat_ids and not getattr(self,'review_role',None))
+        library_stage=(eff_role in ('research','author') and is_author_root)
         libraries=(AssetLibraries(self.cfg,root,trajectory=self.trajectory,reporter=self.reporter if public else None)
                    if library_stage else None)
         library_specs=libraries.specs() if libraries else []
         inspiration=InspirationSources(self.cfg,root) if library_stage else None
         inspiration_specs=inspiration.specs() if inspiration else []
         from font_preview import FontPreview, TOOL as FONT_PREVIEW_TOOL
-        from image_qa_broker import ImageQABroker, TOOL as IMAGE_QA_TOOL
+        from image_qa_broker import ImageQABroker, SharedImageQuota, TOOL as IMAGE_QA_TOOL, _bounded as _qa_bounded, DEFAULT_MAX_IMAGES as _QA_DEF, MAX_IMAGES_CAP as _QA_CAP
         creative_stage=(library_stage or (name.startswith('repair-') and root==self.job
                         and not chat_ids and not getattr(self,'review_role',None)))
-        font_preview=(FontPreview(self.cfg,root,broker=self.fonts,trajectory=self.trajectory)
+        font_preview=(FontPreview(self.cfg,root,broker=worker_fonts or self.fonts,trajectory=self.trajectory)
                       if creative_stage else None)
         font_preview_specs=font_preview.specs() if font_preview else []
         image_qa_enabled=(creative_stage and not self.cfg.get('_single_codex')
                           and not self.cfg.get('_customer_funded')
                           and not (profile or {}).get('customer_funded'))
-        image_qa=(ImageQABroker(self.cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
+        deck_qa_limit = _qa_bounded(self.cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
+        shared_qa_quota = getattr(self, '_image_qa_quota', None)
+        if image_qa_enabled and shared_qa_quota is None:
+            with self._state_lock:
+                shared_qa_quota = getattr(self, '_image_qa_quota', None)
+                if shared_qa_quota is None:
+                    self._image_qa_quota = shared_qa_quota = SharedImageQuota(deck_qa_limit)
+        image_qa_cfg = ({**self.cfg, 'image_qa_max_images': min(3, deck_qa_limit)}
+                        if (slide_worker and root != self.job) else self.cfg)
+        image_qa=(ImageQABroker(image_qa_cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
                                 reporter=self.reporter if public else None,
-                                art_session=getattr(self,'_art_director_session',None))
+                                art_session=getattr(self,'_art_director_session',None),
+                                shared_quota=shared_qa_quota if slide_worker else None)
                   if image_qa_enabled else None)
         image_qa_specs=image_qa.specs() if image_qa else []
         from reference_library import ReferenceLibrary, TOOL as LIBRARY_REF_TOOL, enabled as reflib_enabled
         reflib=(ReferenceLibrary(self.cfg,root,trajectory=self.trajectory)
-                if stage_role(name) in ('research','author') and root==self.job and not chat_ids
-                and not getattr(self,'review_role',None) and reflib_enabled(self.cfg) else None)
+                if library_stage and reflib_enabled(self.cfg) else None)
         reflib_specs=reflib.specs() if reflib else []
         from design_study import DesignStudy, TOOL as STUDY_TOOL
         study=(DesignStudy(self.cfg,root,trajectory=self.trajectory,art_session=getattr(self,'_art_director_session',None))
-               if stage_role(name) in ('research','author') and root==self.job and not chat_ids
-               and not getattr(self,'review_role',None) else None)
+               if library_stage else None)
         reflib_specs+=study.specs() if study else []
         from design_critique import DesignCritique, TOOL as CRITIQUE_TOOL, enabled as critique_enabled
         critique = None
         if page_inputs is not None and critique_enabled(self.cfg):
-            # A resumed author phase can start while the previous phase's critiques are still in flight.
-            critique = getattr(self, '_design_critique', None)
-            if critique is None:
-                self._design_critique = critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
+            if slide_worker and root != self.job:
+                critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
                     art_session=getattr(self, '_art_director_session', None))
+            else:
+                # A resumed author phase can start while the previous phase's critiques are still in flight.
+                critique = getattr(self, '_design_critique', None)
+                if critique is None:
+                    self._design_critique = critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
+                        art_session=getattr(self, '_art_director_session', None))
             critique.tick = tick
             critique.reporter = self.reporter if public else None
             if name.startswith('repair-'):
@@ -748,7 +773,10 @@ class Execution:
             if critique_specs and params.get('tool')==CRITIQUE_TOOL:
                 return _run_pumping_renders(lambda: critique.handle(params))
             if browse_specs and params.get('tool')==BROWSE_TOOL:
-                return _run_pumping_renders(lambda: browse.handle(params))
+                def _run_browse():
+                    with _BROWSE_LOCK:
+                        return browse.handle(params)
+                return _run_pumping_renders(_run_browse)
             if reflib and params.get('tool')==LIBRARY_REF_TOOL:
                 return reflib.handle(params)
             if study and params.get('tool')==STUDY_TOOL:
@@ -762,6 +790,9 @@ class Execution:
             with ExitStack() as resources:
                 if browse:resources.callback(browse.close)
                 if image_qa:resources.callback(image_qa.close)
+                if worker_fonts:resources.callback(worker_fonts.close)
+                if worker_media and hasattr(worker_media, 'close'):resources.callback(worker_media.close)
+                if slide_worker and root != self.job and critique is not None:resources.callback(critique.close)
                 meter_options={'on_usage':meter.api_sink(name,profile)} if meter and profile else {}
                 selected,provider_env,api_calls=resources.enter_context(provider_session(profile,**meter_options))
                 config.update(selected)
@@ -937,7 +968,8 @@ class Execution:
                     context_message_ids=resumed_chat_ids if result.strip() else (),context_turn=(active_thread,primary_turn))
                 importer.poll(activity);self.trace.poll(trace_stream);record(self.trajectory,'poll',trajectory_stream)
                 if public:self.reporter.poll(activity)
-                self.logs.append(str(path));self.threads.append({'stage':name,'thread':active_thread,'turn':primary_turn})
+                with self._state_lock:
+                    self.logs.append(str(path));self.threads.append({'stage':name,'thread':active_thread,'turn':primary_turn})
                 if continuing or (public and (name=='author' or name.startswith(('repair-','live-revision-')))):self.author_thread=active_thread
                 if continuing:
                     record(self.trajectory,'emit','host.author_context',{'stage':name,'thread':active_thread,
@@ -948,14 +980,17 @@ class Execution:
                 if config.get('service_tier'):stage['service_tier']=config['service_tier']
                 if host_handoff:stage['host_handoff']=host_handoff
                 parsed=parse_structured_output(result) if schema else result
-                self.stages.append(stage);self.trace.emit('phase',name+' completed',state='completed',detail=stage)
+                with self._state_lock:
+                    self.stages.append(stage)
+                self.trace.emit('phase',name+' completed',state='completed',detail=stage)
                 record(self.trajectory,'end',result=result)
                 return parsed,active_thread
         except Exception as error:
             if public and self.journal:self.journal.interrupt(reason='phase_interrupted')
             if review_attempt:review_attempt.pending(type(error).__name__)
-            self.stages.append({'name':name,'seconds':round(time.monotonic()-started,3),'usage':usage_summary(events),
-                                'content_work':content,'log':str(path),'failed':type(error).__name__,'model':public_identity(profile),'api_calls':safe_api_calls(api_calls)})
+            with self._state_lock:
+                self.stages.append({'name':name,'seconds':round(time.monotonic()-started,3),'usage':usage_summary(events),
+                                    'content_work':content,'log':str(path),'failed':type(error).__name__,'model':public_identity(profile),'api_calls':safe_api_calls(api_calls)})
             self.trace.emit('error',name+' failed',state='failed',detail=type(error).__name__)
             record(self.trajectory,'end',error=error)
             raise
@@ -2370,7 +2405,24 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
         pages=task.get('pages') if type(task.get('pages')) is int else 0
         restored=recovered_local_api_export(run,'author') if recovery.reason=='unfinished_author' else None
         if not restored:
-            run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(3600,min(9000,450*pages)))
+            use_waves = (bool(cfg.get('wave_authoring')) and payload.get('mode', 'create') == 'create'
+                         and require_variation and type(pages) is int and pages >= 3 and not visual_requests)
+            if use_waves:
+                if run.journal:
+                    run.journal.begin_phase('author', job)
+                from wave_workflow import run_staged_waves
+                try:
+                    run_staged_waves(run, cfg, task, job, payload, outline=outline, base_prompt=base,
+                                     author_builder=author_prompt, reporter=reporter, art_session=art_session, skill=skill)
+                except RevisionPending:
+                    wave_note = ('\n\nA deck-level user modification request arrived during staged slide authoring. '
+                                 'Read the latest user revision instructions, reuse any completed slide assets under '
+                                 '`waves/master.pptx` that still fit, reconcile all requested changes across the deck, '
+                                 'and export the complete presentation.')
+                    run.phase('author',author+prepared_phase_context(cfg,job,'author')+wave_note,
+                              timeout=max(3600,min(9000,450*pages)))
+            else:
+                run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(3600,min(9000,450*pages)))
         authored=run.delivery()
         source=Path(authored['path']);relative=source.relative_to(job).as_posix() if source.is_absolute() else source.as_posix()
         artifact=read_scoped(job,relative,80*1024*1024) if decisions_required or restored else None
