@@ -655,6 +655,26 @@ class FontDiscoveryTests(unittest.TestCase):
             self.assertFalse(ok2)
             self.assertEqual(reason2, 'missing_system_font:MissingCustomCJK')
 
+    def test_font_update_marker_reloads_idle_powerpoint_once_and_skips_when_busy(self):
+        from unittest import mock as _mock
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve(strict=True)
+            with _mock.patch.object(native, 'OFFICE_GROUP_CONTAINER', root):
+                self.assertTrue(native.mark_fonts_updated(clear_cache=False))
+                render_root = root / '.rick-ppt-render'
+                busy = _mock.Mock(returncode=0, stdout=b'busy\n')
+                idle = _mock.Mock(returncode=0, stdout=b'idle\n')
+                with _mock.patch.object(native.subprocess, 'run', return_value=busy) as run_busy:
+                    self.assertFalse(native._reload_for_new_fonts(render_root, native.time.monotonic() + 20))
+                    run_busy.assert_called_once()
+                    self.assertFalse((render_root / '.fonts-loaded').exists())
+                with _mock.patch.object(native.subprocess, 'run', return_value=idle) as run_idle:
+                    self.assertTrue(native._reload_for_new_fonts(render_root, native.time.monotonic() + 20))
+                    run_idle.assert_called_once()
+                    self.assertTrue((render_root / '.fonts-loaded').exists())
+                    self.assertFalse(native._reload_for_new_fonts(render_root, native.time.monotonic() + 20))
+                    run_idle.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

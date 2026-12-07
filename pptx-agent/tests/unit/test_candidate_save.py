@@ -748,3 +748,130 @@ def test_emma_p16_layout_clues_reach_candidate_inventory_and_index(tmp_path):
     assert diagonal_count() == 2
     lines[0].find('p:spPr/a:prstGeom',tool.NS).set('prst','bentConnector3')
     assert diagonal_count() == 0
+
+
+@pytest.mark.parametrize(('variant', 'expected'), [
+    ('opaque', True), ('gradient', True), ('exit', True), ('group', True), ('identity-group', True), ('next-click', True),
+    ('exact-width', True), ('small-width', False), ('alpha-mod', False),
+    ('same-click', False), ('static', False), ('behind', False), ('local', False),
+    ('scrim', False), ('gradient-scrim', False), ('off-canvas', False),
+    ('two-text', True), ('one-text', True),
+])
+def test_full_slide_click_overlays(task, variant, expected):
+    from native_builds import set_builds
+    root, ws = task
+    page_path = ws.root / 'ppt/slides/slide1.xml'
+    page = etree.parse(str(page_path)).getroot()
+    tree = page.find('p:cSld/p:spTree', tool.NS)
+    size = tool.slide_size(etree.parse(str(ws.root / 'ppt/presentation.xml')))
+    width, height = size
+    for node in list(tree):
+        if etree.QName(node).localname in ('pic', 'sp', 'grpSp'):
+            tree.remove(node)
+
+    def make(tag, ident, w, h, x=0, paint='', words=''):
+        nv = 'nvPicPr' if tag == 'pic' else 'nvSpPr'
+        return etree.fromstring(f'<p:{tag} xmlns:p="{tool.NS["p"]}" xmlns:a="{tool.NS["a"]}">'
+            f'<p:{nv}><p:cNvPr id="{ident}" name="Shape {ident}"/></p:{nv}><p:spPr><a:xfrm>'
+            f'<a:off x="{x}" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm>'
+            f'<a:prstGeom prst="rect"/>{paint}</p:spPr>{words}</p:{tag}>'.encode())
+
+    text = '<p:txBody><a:p><a:r><a:t>Visible statement</a:t></a:r></a:p></p:txBody>'
+    if variant.endswith('-text'):
+        tree.append(make('sp', 20, width // 3, height // 4, words=text))
+        if variant == 'two-text':
+            tree.append(make('sp', 21, width // 3, height // 4, x=width // 3, words=text))
+    else:
+        tree.append(make('pic', 20, width, height))
+    alpha = '89999' if variant == 'scrim' or variant == 'gradient-scrim' else '90000'
+    color = f'<a:srgbClr val="000000"><a:alpha val="{alpha}"/></a:srgbClr>'
+    if variant == 'alpha-mod':
+        color = '<a:srgbClr val="000000"><a:alphaMod val="75000"/></a:srgbClr>'
+    fill = f'<a:solidFill>{color}</a:solidFill>'
+    if variant.startswith('gradient'):
+        fill = f'<a:gradFill><a:gsLst><a:gs pos="0">{color}</a:gs><a:gs pos="100000"><a:srgbClr val="999999"/></a:gs></a:gsLst></a:gradFill>'
+    w = width // 2 if variant == 'local' else width
+    if variant in ('exact-width', 'small-width'):
+        w = width * 65 // 100 - (variant == 'small-width')
+    overlay = make('sp', 22, w, height, x=width if variant == 'off-canvas' else 0, paint=fill)
+    tree.append(overlay)
+    click_target = 22
+    if variant == 'behind':
+        tree.insert(tree.index(tree.find('p:pic', tool.NS)), overlay)
+    if variant in ('group', 'identity-group'):
+        group = etree.fromstring(f'<p:grpSp xmlns:p="{tool.NS["p"]}" xmlns:a="{tool.NS["a"]}">'
+            f'<p:nvGrpSpPr><p:cNvPr id="30" name="Group"/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>'
+            f'<a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/><a:chOff x="0" y="0"/>'
+            f'<a:chExt cx="100" cy="100"/></a:xfrm></p:grpSpPr></p:grpSp>'.encode())
+        extent = overlay.find('p:spPr/a:xfrm/a:ext', tool.NS)
+        extent.set('cx', '100')
+        extent.set('cy', '100')
+        if variant == 'identity-group':
+            group.remove(group.find('p:grpSpPr', tool.NS))
+            extent.set('cx', str(width))
+            extent.set('cy', str(height))
+        group.append(overlay)
+        tree.append(group)
+        click_target = 30
+    if variant != 'static':
+        steps = [[20, 22]] if variant in ('same-click', 'exit') else [[click_target]]
+        if variant == 'next-click':
+            steps = [[20], [22]]
+        set_builds(page, steps)
+        if variant == 'exit':
+            page.find('.//p:cTn[@nodeType="clickEffect"]', tool.NS).set('presetClass', 'exit')
+    page_path.write_bytes(etree.tostring(page))
+    hits = tool.find_full_slide_click_overlays(ws.root)
+    assert bool(hits) == expected
+    if expected:
+        assert hits == [{'slide': 1, 'shape_id': '22', 'name': 'Shape 22', 'coverage': 0.65 if variant == 'exact-width' else 1.0,
+                         'occluded_count': 2 if variant == 'two-text' else 1}]
+        message = f"第 1 页.*Shape 22.*{hits[0]['coverage']:.1%}.*第 {2 if variant == 'next-click' else 1} 击"
+        with mock.patch.object(tool, 'export') as export, pytest.raises(ValueError, match=message):
+            save(task)
+        export.assert_not_called()
+
+
+def test_candidate_accepts_synthesis_receipt_and_paraphrase(create_task):
+    from native_builds import set_builds
+    root, ws = create_task
+    plan_path = root / 'decision-plan.json'
+    plan = json.loads(plan_path.read_text())
+    ref = root / 'ref.png'
+    Image.new('RGB', (30, 40), 'pink').save(ref)
+    plan['references'] = [{'id': 'R1', 'kind': 'artwork', 'title': 'Reference', 'creator': 'Artist',
+            'source': 'https://example.test/ref', 'evidence': ref.name, 'inspection': 'local_image',
+            'observed': 'Fine grain', 'borrowed': 'Grain', 'principle': 'Use coarse grain on the title',
+            'applications': [{'pages': ['p1'], 'action': 'Texture the title'}]}]
+    plan['pages'][0]['behavior'] = 'click_reveal'
+    plan_path.write_text(json.dumps(plan))
+    for n in range(1, 4):
+        set_notes(ws.root, n, ENGLISH_SPEECH)
+    slide = ws.root / 'ppt/slides/slide1.xml'
+    tree = etree.parse(str(slide)).getroot()
+    set_builds(tree, [[2]])
+    slide.write_bytes(etree.tostring(tree))
+    with pytest.raises(ValueError, match='never read'):
+        save(create_task)
+    folder = root / 'design-study'
+    folder.mkdir()
+    (folder / 'synthesis.json').write_text(json.dumps({'references': {ref.name: {
+        'status': 'reviewed', 'take': [{'aspect': 'texture_material', 'detail': 'paper tooth'}],
+        'principle': 'Photography gets its weight from the grain of the paper'}}}))
+    with mock.patch.object(tool, 'paraphrased_principles', side_effect=AssertionError('obsolete gate invoked')):
+        assert save(create_task)['ok']
+
+
+def test_export_rejects_protected_bytes_before_slimming(task):
+    root, ws = task
+    protected = root / 'references/design-web/poster.png'
+    protected.parent.mkdir(parents=True)
+    Image.new('RGB', (800, 600), '#282520').save(protected, compress_level=0)
+    part = ws.root / 'ppt/media/image1.png'
+    part.write_bytes(protected.read_bytes())
+    with pytest.raises(ValueError, match='Reference-only media.*image1.png'):
+        save(task)
+    assert part.read_bytes() == protected.read_bytes()
+    assert not list(part.parent.glob('*.jpg'))
+    assert not (root / 'delivery.json').exists()
+    assert not list((root / 'exports').glob('*.pptx'))

@@ -141,11 +141,15 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
         except (OSError, ValueError):
             packet = {}
         for entry in packet.get('references') or []:
-            name = entry.get('review_image') if isinstance(entry, dict) else None
-            if isinstance(name, str) and (root / name).is_file() and name not in images:
-                images.append(name)
-                references.append({'id': entry.get('id'), 'image': name,
-                                   'principle': entry.get('principle')})
+            if not isinstance(entry, dict):
+                continue
+            row = {k: entry[k] for k in ('id', 'principle', 'take', 'leave', 'why_it_works', 'adaptation') if k in entry}
+            name = entry.get('review_image')
+            if isinstance(name, str) and (root / name).is_file():
+                if name not in images:
+                    images.append(name)
+                row['image'] = name
+            references.append(row)
     compact = [{key: slide[key] for key in ('page', 'text', 'object_counts', 'native_reveal', 'formula_inventory', 'layout_clues') if key in slide}
                for slide in slides]
     instruction = (
@@ -163,18 +167,18 @@ def prepare_review_materials(root, role, *, scoped=False, include_role_documents
         'Use its hashes and page positions to compare authorized changes; verify correspondence instead of assuming '
         'equal page numbers prove the same content. Unavailable comparison evidence remains unavailable. '
     )
+    if role == 'visual':
+        instruction += ('First judge every candidate page with the reference images hidden. Record its appeal to '
+                        'the actual audience, balance, empty areas and fit to the topic. Resemblance to a reference '
+                        'cannot justify a half-empty canvas or crude typography. ')
     if references:
-        instruction += ('DESIGN REFERENCE IMAGES (attached last, in this order): '
-                        + json.dumps([r['image'] for r in references], ensure_ascii=False) + '. '
-                        'These reference IDs map to the attached images. The optional principle is the advisor’s proposed interpretation: '
-                        + json.dumps(references, ensure_ascii=False) + '. '
-                        'Inspect the candidate and reference pictures before considering that interpretation. '
-                        'Compare each picture with the page it is applied to and give reference_verdicts: '
-                        'transferred (the decision is visible on the page in a form this content needed), partial, '
-                        'copied (the source\'s subject, arrangement or palette reproduced where the content did not '
-                        'call for it) or generic (what the page took would fit any page, so none of the source\'s '
-                        'decision arrived). Name the region, what was kept and what was lost. '
-                        'The advisor\'s sentence is evidence of intent, not proof: judge the render. ')
+        instruction += ('Second, inspect the reference images attached last and give reference_verdicts. '
+                        'Use synthesized for strengths naturally integrated into this subject and 16:9 screen, '
+                        'partial for incomplete execution, over_copied for a copied shell or failed precondition, '
+                        'clashed for unresolved styles, and generic for an ordinary default. For over_copied identify '
+                        'the failed precondition and report visible harm as required in findings where warranted. '
+                        'Name the region, what was kept and lost. Identify unavailable image evidence honestly. '
+                        + json.dumps(references, ensure_ascii=False) + '. ')
     if role == 'visual' and refinement_path.is_file() and refinement.get('status') == 'prepared':
         instruction += (
             'REFINEMENT RECHECK: refinement-comparison/index.json contains the prior presentation/design observations '

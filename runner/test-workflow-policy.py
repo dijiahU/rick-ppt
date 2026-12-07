@@ -57,6 +57,10 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(_training_grade_summary(review, stages),
                          {'grade':'gold','round':1,'content_required':0,'visual_required':0,'visual_readiness':'ready',
                           'visual_scores':{'composition':8,'sequence':9},'reference_transferred':1,'reference_total':2})
+        visual['reference_verdicts'] = [{'verdict': 'synthesized'}, {'verdict': 'over_copied'}]
+        summary = _training_grade_summary(review, stages)
+        self.assertEqual((summary['grade'], summary['reference_transferred']), ('needs_work', 1))
+        self.assertEqual(_training_grade_summary({**review, 'round': 2}, stages)['grade'], 'repair_pair')
         assessment['visual_craft']['composition']['score'] = 7
         self.assertEqual(_training_grade_summary(review, stages)['grade'], 'needs_work')
         review['round'] = 2

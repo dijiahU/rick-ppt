@@ -143,7 +143,7 @@ def reference_verdict_schema(schema, root):
     schema['properties']['reference_verdicts']={'type':'array','minItems':len(ids),'items':{
         'type':'object','additionalProperties':False,
         'properties':{'reference_id':{'type':'string','enum':ids},
-                      'verdict':{'type':'string','enum':['transferred','partial','copied','generic']},
+                      'verdict':{'type':'string','enum':list(design_prompts.VERDICT_ENUM)},
                       'where':{'type':'string'},
                       'kept':{'type':'string'},
                       'lost':{'type':'string'}},
@@ -195,7 +195,7 @@ def validate_report(value,pages,*,require_design=False,completion=False,comparis
         for row in rows:
             if (not isinstance(row,dict) or set(row)!={'reference_id','verdict','where','kept','lost'}
                     or not isinstance(row['reference_id'],str) or not row['reference_id'].strip()
-                    or row['verdict'] not in ('transferred','partial','copied','generic')
+                    or row['verdict'] not in design_prompts.VERDICT_ENUM
                     or any(not isinstance(row[k],str) for k in ('where','kept','lost'))):
                 raise ValueError('Each reference_verdicts row needs reference_id, verdict, where, kept, lost')
     if prior_ids is not None and 'carried_findings' not in value:raise ValueError('Refinement re-review must state carried_findings (an empty list when none)')
@@ -292,19 +292,20 @@ def _training_grade_summary(receipt, stages):
                                if isinstance(s, dict) and type(s.get('first_round_required')) is int
                                and s.get('input_revision') == receipt.get('input_revision')), None)
         improved = first_required is not None and content_required + visual_required < first_required
+        raw_verdicts = visual.get('reference_verdicts')
+        verdicts = [row for row in (raw_verdicts if isinstance(raw_verdicts, list) else []) if isinstance(row, dict)]
         grade = 'needs_work'
         pres_findings = content.get('presentation_findings')
         has_pres_findings = isinstance(pres_findings, list) and bool(pres_findings)
         if (readiness == 'ready' and content_required == visual_required == 0 and not has_pres_findings
+                and not any(row.get('verdict') == 'over_copied' for row in verdicts)
                 and bool(scores) and all(score >= 8 for score in scores.values())):
             grade = 'gold'
         elif type(number) is int and number >= 2 and (readiness == 'ready' or improved):
             grade = 'repair_pair'
-        raw_verdicts = visual.get('reference_verdicts')
-        verdicts = [row for row in (raw_verdicts if isinstance(raw_verdicts, list) else []) if isinstance(row, dict)]
         return {'grade': grade, 'round': number, 'content_required': content_required,
                 'visual_required': visual_required, 'visual_readiness': readiness, 'visual_scores': scores,
-                'reference_transferred': sum(row.get('verdict') == 'transferred' for row in verdicts),
+                'reference_transferred': sum(row.get('verdict') in ('synthesized', 'transferred') for row in verdicts),
                 'reference_total': len(verdicts)}
     except Exception:
         return None
@@ -438,7 +439,7 @@ class Execution:
         self.records=bridge.ROOT/'records';self.records.mkdir(mode=0o700,exist_ok=True)
         self.started=time.monotonic();self.total_seconds=max(1800,min(max(int(cfg.get('job_timeout_seconds',5400)),300*int(task.get('pages') or 0) if type(task.get('pages')) is int else 0),14400));self.deadline=self.started+self.total_seconds
         self.stages=[];self.images={};self.logs=[];self.threads=[];self.media=WebMediaBroker(job,reporter,trajectory=trajectory)
-        self.fonts=FontBroker(job,trajectory=trajectory)
+        self.fonts=FontBroker(job,trajectory=trajectory,sync_host=bool(cfg.get('sync_downloaded_fonts_to_host',False)))
         self.trace=trace or AdminTrace(cfg,task,bridge.request if hasattr(bridge,'request') else lambda *a:{'ok':True},self.records)
         self.trajectory=trajectory
         self.render_source_identity=None
@@ -661,6 +662,21 @@ class Execution:
         library_specs=libraries.specs() if libraries else []
         inspiration=InspirationSources(self.cfg,root) if library_stage else None
         inspiration_specs=inspiration.specs() if inspiration else []
+        from font_preview import FontPreview, TOOL as FONT_PREVIEW_TOOL
+        from image_qa_broker import ImageQABroker, TOOL as IMAGE_QA_TOOL
+        creative_stage=(library_stage or (name.startswith('repair-') and root==self.job
+                        and not chat_ids and not getattr(self,'review_role',None)))
+        font_preview=(FontPreview(self.cfg,root,broker=self.fonts,trajectory=self.trajectory)
+                      if creative_stage else None)
+        font_preview_specs=font_preview.specs() if font_preview else []
+        image_qa_enabled=(creative_stage and not self.cfg.get('_single_codex')
+                          and not self.cfg.get('_customer_funded')
+                          and not (profile or {}).get('customer_funded'))
+        image_qa=(ImageQABroker(self.cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
+                                reporter=self.reporter if public else None,
+                                art_session=getattr(self,'_art_director_session',None))
+                  if image_qa_enabled else None)
+        image_qa_specs=image_qa.specs() if image_qa else []
         from reference_library import ReferenceLibrary, TOOL as LIBRARY_REF_TOOL, enabled as reflib_enabled
         reflib=(ReferenceLibrary(self.cfg,root,trajectory=self.trajectory)
                 if stage_role(name) in ('research','author') and root==self.job and not chat_ids
@@ -684,12 +700,18 @@ class Execution:
             if name.startswith('repair-'):
                 critique.grant_repair_call()
         critique_specs=critique.specs() if critique else []
-        specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+inspiration_specs+critique_specs+reflib_specs
+        specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+inspiration_specs+font_preview_specs+image_qa_specs+critique_specs+reflib_specs
         tool_options={'dynamic_tools':specs} if specs else {}
         def with_critique_feedback(response):
-            ready = critique.deliver() if critique is not None else ''
-            if ready:
-                response['contentItems'].append({'type': 'inputText', 'text': ready})
+            parts = []
+            if critique is not None:
+                ready = critique.deliver()
+                if ready: parts.append(ready)
+            if image_qa is not None:
+                qa_ready = image_qa.deliver()
+                if qa_ready: parts.append(qa_ready)
+            if parts:
+                response['contentItems'].append({'type': 'inputText', 'text': '\n'.join(parts)})
             return response
 
         def tool_call(params):
@@ -719,6 +741,10 @@ class Execution:
                 return _run_pumping_renders(lambda: libraries.handle(params))
             if inspiration_specs and params.get('tool')==INSPIRATION_TOOL:
                 return _run_pumping_renders(lambda: inspiration.handle(params))
+            if font_preview_specs and params.get('tool')==FONT_PREVIEW_TOOL:
+                return _run_pumping_renders(lambda: font_preview.handle(params))
+            if image_qa_specs and params.get('tool')==IMAGE_QA_TOOL:
+                return with_critique_feedback(_run_pumping_renders(lambda: image_qa.handle(params)))
             if critique_specs and params.get('tool')==CRITIQUE_TOOL:
                 return _run_pumping_renders(lambda: critique.handle(params))
             if browse_specs and params.get('tool')==BROWSE_TOOL:
@@ -735,6 +761,7 @@ class Execution:
         try:
             with ExitStack() as resources:
                 if browse:resources.callback(browse.close)
+                if image_qa:resources.callback(image_qa.close)
                 meter_options={'on_usage':meter.api_sink(name,profile)} if meter and profile else {}
                 selected,provider_env,api_calls=resources.enter_context(provider_session(profile,**meter_options))
                 config.update(selected)
@@ -1933,7 +1960,7 @@ def _repair_gap_sheets(run, review, number, images):
         required = {p for f in findings if f.get('severity') == 'required' for p in (f.get('pages') or []) if type(p) is int}
         nominated = {p for f in findings if f.get('id') in primary for p in (f.get('pages') or []) if type(p) is int}
         weak = {v['reference_id'] for v in (visual.get('reference_verdicts') or [])
-                if isinstance(v, dict) and v.get('reference_id') and v.get('verdict') in ('partial', 'copied', 'generic')}
+                if isinstance(v, dict) and v.get('reference_id') and v.get('verdict') in ('partial', 'over_copied', 'clashed', 'generic')}
         if not (required or nominated or weak):
             return []
         plan = read_json(run.job, 'decision-plan.json', 4 * 1024 * 1024)
@@ -2343,7 +2370,7 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
         pages=task.get('pages') if type(task.get('pages')) is int else 0
         restored=recovered_local_api_export(run,'author') if recovery.reason=='unfinished_author' else None
         if not restored:
-            run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(2700,min(9000,150*pages)))
+            run.phase('author',author+prepared_phase_context(cfg,job,'author'),timeout=max(3600,min(9000,450*pages)))
         authored=run.delivery()
         source=Path(authored['path']);relative=source.relative_to(job).as_posix() if source.is_absolute() else source.as_posix()
         artifact=read_scoped(job,relative,80*1024*1024) if decisions_required or restored else None

@@ -1,0 +1,524 @@
+"""Background image generation, independent visual QA, and bounded retries."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import tempfile
+import threading
+import uuid
+
+from PIL import Image
+
+import claude_vision
+from assets import AssetImporter
+from auxiliary_tools import AuxiliaryTools
+from font_assets import publish, scoped
+from progress import read_scoped
+from trajectory import record
+from trajectory_artifacts import directory_lock
+
+TOOL = 'pptx_generate_checked_image'
+DEFAULT_MAX_RETRIES = 2
+DEFAULT_MAX_IMAGES = 6
+MAX_IMAGES_CAP = 16
+MAX_CONCURRENT = 2
+MAX_PNG = 20 * 1024 * 1024
+ACTIVE = {'queued', 'generating', 'reviewing'}
+NOTIFIABLE = {'ready', 'needs_fallback', 'failed'}
+STYLES = ('photorealistic', 'editorial_illustration')
+ID = r'[0-9a-f]{32}'
+REFERENCE = r'^assets/[^/]+\.png$'
+QA_SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'required': ['passed', 'subject_match', 'realism_verdict', 'mood_match', 'tells', 'fix', 'fallback_plan'],
+    'properties': {
+        'passed': {'type': 'boolean'},
+        'subject_match': {'type': 'string', 'enum': ['exact', 'partial', 'mismatch']},
+        'realism_verdict': {'type': 'string', 'enum': ['convincing', 'some_tells', 'obviously_generated', 'style_fit']},
+        'mood_match': {'type': 'string', 'enum': ['coherent', 'slight_drift', 'clashes']},
+        'tells': {'type': 'array', 'maxItems': 8, 'items': {'type': 'string', 'maxLength': 180}},
+        'fix': {'type': 'string', 'maxLength': 600},
+        'fallback_plan': {'type': 'string', 'maxLength': 500},
+    },
+}
+GEN_TEXT = {'request': (1, 4000), 'subject_requirement': (1, 400), 'deck_mood': (0, 400), 'page_id': (1, 64)}
+GEN_OPTIONS = {*GEN_TEXT, 'style_mode', 'reference_files', 'max_retries'}
+
+
+class _Cancelled(RuntimeError):
+    pass
+
+
+def _bounded(cfg, key, default, *, upper=None):
+    value = cfg.get(key, default)
+    limit = default if upper is None else upper
+    return max(0, min(value, limit)) if type(value) is int else default
+
+
+def _checked_png(data):
+    if not AssetImporter.valid_png(data):
+        raise ValueError('Generation requires a valid PNG of at most 20 MB')
+    with io.BytesIO(data) as stream, Image.open(stream, formats=('PNG',)) as image:
+        image.verify()
+    with io.BytesIO(data) as stream, Image.open(stream, formats=('PNG',)) as image:
+        image.load()
+    return data
+
+
+def _check_review(value):
+    if not isinstance(value, dict) or value.keys() != QA_SCHEMA['properties'].keys():
+        raise ValueError('Review did not match the QA schema')
+    for name, spec in QA_SCHEMA['properties'].items():
+        field = value[name]
+        if spec['type'] == 'boolean':
+            valid = type(field) is bool
+        elif spec['type'] == 'array':
+            valid = (isinstance(field, list) and len(field) <= spec['maxItems']
+                     and all(isinstance(tell, str) and len(tell) <= spec['items']['maxLength'] for tell in field))
+        else:
+            valid = isinstance(field, str) and (field in spec['enum'] if 'enum' in spec
+                                                 else len(field) <= spec['maxLength'])
+        if not valid:
+            raise ValueError(f'Review returned an invalid {name}')
+    return deepcopy(value)
+
+
+def _passed(review, style):
+    realism = ('convincing',) if style == 'photorealistic' else ('convincing', 'style_fit')
+    return (review['passed'] is True and review['subject_match'] == 'exact'
+            and review['realism_verdict'] in realism and review['mood_match'] != 'clashes')
+
+
+def _candidate_rank(attempt, style):
+    review = attempt['qa']
+    realism = {'obviously_generated': 0, 'style_fit': 0, 'some_tells': 1, 'convincing': 2}
+    if style == 'editorial_illustration':
+        realism['style_fit'] = 2
+    return ({'mismatch': 0, 'partial': 1, 'exact': 2}[review['subject_match']],
+            realism[review['realism_verdict']],
+            {'clashes': 0, 'slight_drift': 1, 'coherent': 2}[review['mood_match']], attempt['attempt'])
+
+
+class ImageQABroker:
+    """Callbacks for offline use: generator(request, reference_files) -> PNG path,
+    and reviewer(prompt, image_path, schema) -> QA dict or a slot-like structured reply.
+    Callback reference paths are relative to the job, and image_path is a Path.
+    """
+
+    def __init__(self, cfg, job, *, importer=None, tick=None, trajectory=None, reporter=None,
+                 art_session=None, generator=None, reviewer=None):
+        self.cfg, self.job = cfg, Path(job).resolve(strict=True)
+        self.importer, self.tick, self.trajectory, self.reporter = importer, tick, trajectory, reporter
+        self.art_session, self.generator, self.reviewer = art_session, generator, reviewer
+        self.max_retries = _bounded(cfg, 'image_qa_max_retries', DEFAULT_MAX_RETRIES)
+        self.max_images = _bounded(cfg, 'image_qa_max_images', DEFAULT_MAX_IMAGES, upper=MAX_IMAGES_CAP)
+        self.lock = threading.RLock()
+        self.jobs, self.running = {}, {}
+        self.closed = False
+        self._restore()
+        self.pool = ThreadPoolExecutor(max_workers=MAX_CONCURRENT, thread_name_prefix='pptx-image-qa')
+
+    def specs(self):
+        identifier = {'type': 'string', 'pattern': '^' + ID + '$'}
+        return [{'type': 'function', 'name': TOOL,
+                 'description': ('Generate one task-specific image in the background and review subject accuracy, '
+                                 'realism and mood. Submit and continue working. Use status, get, or cancel with '
+                                 'the returned IDs. The review can prompt up to two redraws.'),
+                 'inputSchema': {
+                     'type': 'object', 'additionalProperties': False, 'required': ['action'],
+                     'properties': {
+                         'action': {'type': 'string', 'enum': ['submit', 'status', 'get', 'cancel']},
+                         **{key: {'type': 'string', 'minLength': low, 'maxLength': high}
+                            for key, (low, high) in GEN_TEXT.items()},
+                         'style_mode': {'type': 'string', 'enum': list(STYLES), 'default': STYLES[0]},
+                         'reference_files': {'type': 'array', 'maxItems': 3,
+                                             'items': {'type': 'string', 'pattern': REFERENCE}},
+                         'max_retries': {'type': 'integer', 'minimum': 0, 'maximum': DEFAULT_MAX_RETRIES},
+                         'id': identifier,
+                         'ids': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': identifier},
+                     },
+                     'if': {'properties': {'action': {'const': 'submit'}}},
+                     'then': {'required': ['request', 'subject_requirement'],
+                              'not': {'anyOf': [{'required': ['id']}, {'required': ['ids']}]}},
+                     'else': {'oneOf': [{'required': ['id']}, {'required': ['ids']}]},
+                 }}]
+
+    def _write_json(self, name, value):
+        publish(self.job, name, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+
+    @staticmethod
+    def _summary(row):
+        result = {key: row.get(key) for key in ('id', 'page_id', 'state', 'selected_file', 'best_candidate', 'error')}
+        return {**result, 'status': row['state'], 'attempt_count': len(row['attempts'])}
+
+    def _write_index(self):
+        self._write_json('image-qa/index.json', {'version': 1, 'jobs': [self._summary(row) for row in self.jobs.values()]})
+
+    def _save(self, row):
+        scoped(self.job, 'image-qa/index.json')
+        self._write_json(f"image-qa/{row['id']}.json", row)
+        self.jobs[row['id']] = row
+        self._write_index()
+
+    def _restore(self):
+        directory = scoped(self.job, 'image-qa')
+        interrupted = []
+        if not directory.exists():
+            return
+        for path in sorted(directory.iterdir()):
+            if path.suffix != '.json' or not re.fullmatch(ID, path.stem):
+                continue
+            row = json.loads(read_scoped(self.job, f'image-qa/{path.name}', 128 * 1024))
+            if not isinstance(row, dict) or row.get('id') != path.stem or not isinstance(row.get('attempts'), list):
+                raise ValueError(f'Invalid image QA receipt {path.name}')
+            self.jobs[path.stem] = row
+            if row['state'] in ACTIVE:
+                interrupted.append({**row, 'state': 'failed', 'error': 'Image QA was interrupted before completion'})
+        for row in interrupted:
+            self._save(row)
+        # The per-job receipts remain authoritative if the index write was interrupted.
+        if self.jobs and not interrupted:
+            self._write_index()
+
+    @staticmethod
+    def _reply(ok, value, previews=()):
+        items = [{'type': 'inputText', 'text': json.dumps(value, ensure_ascii=False)}]
+        items.extend({'type': 'inputImage', 'imageUrl': 'data:image/jpeg;base64,' + base64.b64encode(image).decode()}
+                     for image in previews)
+        return {'success': ok, 'contentItems': items}
+
+    def _submit_args(self, args):
+        if args.keys() - GEN_OPTIONS - {'action'}:
+            raise ValueError('Invalid submit arguments')
+        values = {}
+        for key, (low, high) in GEN_TEXT.items():
+            value = args.get(key, '')
+            if key == 'page_id' and key not in args:
+                continue
+            if not isinstance(value, str) or not low <= len(value) <= high or (low and not value.strip()):
+                raise ValueError(f'Invalid {key}')
+            values[key] = value
+        style = args.get('style_mode', STYLES[0])
+        retries = args.get('max_retries', self.max_retries)
+        references = args.get('reference_files', [])
+        if style not in STYLES or type(retries) is not int or not 0 <= retries <= DEFAULT_MAX_RETRIES:
+            raise ValueError('Invalid style mode or retry count')
+        if (not isinstance(references, list) or len(references) > 3
+                or any(not isinstance(path, str) or not re.fullmatch(REFERENCE, path) for path in references)
+                or len(set(references)) != len(references)):
+            raise ValueError('Use up to three distinct task-local assets/*.png references')
+        return {**values, 'style_mode': style, 'max_retries': retries, 'reference_files': references[:]}
+
+    def _submit(self, args):
+        values = self._submit_args(args)
+        with self.lock:
+            if self.closed:
+                raise ValueError('Image QA broker is closed')
+            if len(self.jobs) >= self.max_images:
+                raise ValueError(f'Image QA task limit reached ({self.max_images} per deck)')
+            ident = uuid.uuid4().hex
+            row = {**values, 'id': ident, 'state': 'queued', 'attempts': [], 'delivered': False}
+            self._save(row)
+            stop = threading.Event()
+            future = self.pool.submit(self._run, ident, values, stop)
+            self.running[ident] = (future, stop)
+            future.add_done_callback(lambda _: self._forget(ident))
+            record(self.trajectory, 'emit', 'image_qa.submitted', self._summary(row))
+            return self._reply(True, self._summary(row))
+
+    def _forget(self, ident):
+        with self.lock:
+            self.running.pop(ident, None)
+
+    def _cancel(self, ident):
+        row = self.jobs[ident]
+        if row['state'] in ACTIVE:
+            running = self.running.get(ident)
+            if running:
+                running[1].set()
+            self._save({**row, 'state': 'cancelled'})
+            if running:
+                running[0].cancel()
+        return self.jobs[ident]
+
+    @staticmethod
+    def _check_stop(stop):
+        if stop.is_set():
+            raise _Cancelled('Image QA cancelled')
+
+    def _make_request(self, values, previous):
+        text = (f"{values['request']}\nRequired subject: {values['subject_requirement']}\n"
+                f"Visual medium: {values['style_mode']}. Generate exactly ONE single PNG image. No text or watermarks in the image.")
+        if values['deck_mood']:
+            text += f"\nDeck mood: {values['deck_mood']}"
+        if previous:
+            tells = '\n'.join('- ' + tell for tell in previous['tells'])
+            text += (f"\nCreate a fresh version. Prior QA: subject {previous['subject_match']}, "
+                     f"realism {previous['realism_verdict']}, mood {previous['mood_match']}. "
+                     f"Correct these visible problems:\n{tells}\nRedraw instructions: {previous['fix']}")
+        return text
+
+    def _read_generated(self, path):
+        path = Path(path)
+        if not path.is_absolute():
+            return read_scoped(self.job, path, MAX_PNG)
+        # The trusted callback may return an external temporary file. Preserve
+        # no-follow traversal for the portion below the known host temp root.
+        roots = (self.job, Path(tempfile.gettempdir()), Path('/tmp'))
+        for root in roots:
+            real_root = root.resolve()
+            for alias in (root, real_root):
+                if path.is_relative_to(alias):
+                    return read_scoped(real_root, path.relative_to(alias), MAX_PNG)
+        raise ValueError('Generator must return a task-local or temporary PNG path')
+
+    def _generate_default(self, request, references, stop):
+        with tempfile.TemporaryDirectory(prefix='pptx-image-qa-') as temp:
+            stage = Path(temp).resolve(strict=True)
+            (stage / 'assets').mkdir()
+            for path in references:
+                publish(stage, path, _checked_png(read_scoped(self.job, path, MAX_PNG)))
+            tool = AuxiliaryTools(self.cfg, stage, tick=lambda: self._check_stop(stop),
+                                  trajectory=self.trajectory, reporter=self.reporter)
+            result = tool.handle({'tool': 'pptx_generate_image',
+                                  'arguments': {'request': request, 'reference_files': references}})
+            self._check_stop(stop)
+            raw = result['contentItems'][0]['text']
+            if not result['success']:
+                raise ValueError(raw[:300])
+            outputs = []
+            for item in json.loads(raw)['files']:
+                name = item.get('file', '')
+                relative = name if name.startswith('assets/') else 'assets/' + name
+                if re.fullmatch(REFERENCE, relative):
+                    data = read_scoped(stage, relative, MAX_PNG)
+                    if item.get('sha256') and hashlib.sha256(data).hexdigest() != item['sha256']:
+                        raise ValueError('Generated PNG differs from its import receipt')
+                    outputs.append(data)
+            if not outputs:
+                raise ValueError('Generator returned no task-local PNG')
+            return outputs
+
+    def _review_default(self, prompt, image):
+        if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
+            try:
+                return self.art_session.ask(prompt, [image], schema=QA_SCHEMA, stage='image_qa', timeout=180)
+            except claude_vision.ClaudeUnavailable:
+                pass
+        if not claude_vision.available(self.cfg, 'critique'):
+            raise claude_vision.ClaudeUnavailable('No critique slot available')
+        return claude_vision.ask(self.cfg, prompt, [image], QA_SCHEMA, timeout=180, slot='critique',
+                                 trajectory=self.trajectory, stage='image_qa')
+
+    def _review(self, values, draft, data):
+        prompt = (
+            'Inspect the supplied generated image. Judge only visible evidence. Compare the exact required '
+            'subject (including shape, objects and relationships), the requested medium, and the deck tone. '
+            'For a photograph, look for synthetic lighting, implausible materials, anatomy, geometry and '
+            'overprocessed color. For an editorial illustration, judge whether its medium is coherent and '
+            'the subject is clear. Require exact subject accuracy and explain specific visible tells. On every '
+            'failed result give concrete redraw instructions and a concrete alternative for this subject. '
+            'A partial or mismatched subject, unsuitable realism verdict, or clashing mood is a failed result. '
+            'Describe the framing and medium of an illustration or print, the exact object or detail to isolate, '
+            'or the elements of a typography-led layout.\n'
+            f"Brief: {values['request']}\nRequired subject: {values['subject_requirement']}\n"
+            f"Medium: {values['style_mode']}\nDeck mood: {values['deck_mood'] or 'unspecified'}"
+        )
+        if self.reviewer is not None:
+            answer = self.reviewer(prompt, self.job / draft, deepcopy(QA_SCHEMA))
+        else:
+            with tempfile.TemporaryDirectory(prefix='pptx-image-qa-review-') as temp:
+                image = Path(temp) / 'candidate.png'
+                image.write_bytes(data)
+                answer = self._review_default(prompt, image)
+        if isinstance(answer, dict) and 'structured' in answer:
+            answer = answer['structured']
+        return _check_review(answer)
+
+    def _publish_final(self, ident, attempt):
+        assets = scoped(self.job, 'assets')
+        assets.mkdir(mode=0o700, exist_ok=True)
+        name = f"generated-qa-{ident[:8]}-v{attempt['attempt']}.png"
+        relative = 'assets/' + name
+        data = read_scoped(self.job, attempt['file'], MAX_PNG)
+        if hashlib.sha256(data).hexdigest() != attempt['sha256']:
+            raise ValueError('Reviewed PNG changed before publication')
+        with directory_lock(assets):
+            try:
+                index = json.loads(read_scoped(self.job, 'assets/index.json', 2 * 1024 * 1024))
+            except FileNotFoundError:
+                index = {'images': []}
+            if not isinstance(index, dict) or not isinstance(index.get('images'), list):
+                raise ValueError('Invalid task asset index')
+            images = index['images']
+            qa_files = [item['file'] for item in images if isinstance(item, dict) and isinstance(item.get('file'), str)
+                        and re.fullmatch(r'generated-qa-[0-9a-f]{8}-v[1-3]\.png', item['file'])]
+            if name in qa_files or scoped(self.job, relative).exists():
+                raise ValueError('Image QA asset already exists')
+            if len(qa_files) >= self.max_images:
+                raise ValueError('Image QA publication limit reached')
+            entry = {'file': name, 'sha256': attempt['sha256'], 'source': 'built-in image generation'}
+            publish(self.job, relative, data)
+            self._write_json('assets/index.json', {**index, 'images': [*images, entry]})
+            if self.importer is not None:
+                self.importer.imported[name] = entry
+        return relative
+
+    def _run(self, ident, values, stop):
+        previous = None
+        draft_budget = values['max_retries'] + 1
+        draft_count = 0
+        try:
+            while draft_count < draft_budget:
+                with self.lock:
+                    self._check_stop(stop)
+                    self._save({**self.jobs[ident], 'state': 'generating'})
+                request = self._make_request(values, previous)
+                refs = values['reference_files'][:]
+                if self.generator is None:
+                    raw_batch = self._generate_default(request, refs, stop)
+                else:
+                    for reference in refs:
+                        _checked_png(read_scoped(self.job, reference, MAX_PNG))
+                    raw_out = self.generator(request, refs)
+                    raw_paths = raw_out if isinstance(raw_out, (list, tuple)) else [raw_out]
+                    raw_batch = [self._read_generated(p) for p in raw_paths]
+                if not raw_batch:
+                    raise ValueError('Generator returned no task-local PNG')
+                remaining = draft_budget - draft_count
+                batch = raw_batch[:remaining]
+                if len(raw_batch) > remaining:
+                    # Reject surplus beyond the strict per-job draft ceiling after keeping up to budget.
+                    overflow_note = f'Generator emitted {len(raw_batch)} PNGs with {remaining} draft slot(s) left; capped at {draft_budget}.'
+                else:
+                    overflow_note = None
+                for raw_data in batch:
+                    data = _checked_png(raw_data)
+                    draft_count += 1
+                    draft = f'image-qa/drafts/{ident}-attempt-{draft_count}.png'
+                    attempt = {'attempt': draft_count, 'file': draft, 'sha256': hashlib.sha256(data).hexdigest(), 'qa': None}
+                    with self.lock:
+                        self._check_stop(stop)
+                        if scoped(self.job, draft).exists():
+                            raise ValueError('Image QA draft already exists')
+                        publish(self.job, draft, data)
+                        row = self.jobs[ident]
+                        self._save({**row, 'state': 'reviewing', 'attempts': [*row['attempts'], attempt]})
+                    self._check_stop(stop)
+                    try:
+                        review = self._review(values, draft, data)
+                    except (claude_vision.ClaudeUnavailable, OSError, ValueError) as error:
+                        with self.lock:
+                            self._check_stop(stop)
+                            self._save({**self.jobs[ident], 'state': 'unreviewed', 'error': str(error)[:300]})
+                        return
+                    previous = review
+                    passed = _passed(review, values['style_mode'])
+                    with self.lock:
+                        self._check_stop(stop)
+                        row = self.jobs[ident]
+                        attempts = [*row['attempts'][:-1], {**attempt, 'qa': review, 'passed': passed}]
+                        self._save({**row, 'attempts': attempts})
+                        row = self.jobs[ident]
+                        if passed:
+                            selected = self._publish_final(ident, attempts[-1])
+                            self._save({**row, 'state': 'ready', 'selected_file': selected})
+                            return
+                        if draft_count >= draft_budget:
+                            best = max(attempts, key=lambda entry: _candidate_rank(entry, values['style_mode']))
+                            selected = self._publish_final(ident, best)
+                            error = overflow_note or (None if review['fallback_plan'].strip() else 'Critique did not supply a fallback plan')
+                            self._save({**row, 'state': 'needs_fallback', 'best_candidate': selected,
+                                        'best_attempt': best['attempt'], 'tells': review['tells'],
+                                        'fallback_plan': review['fallback_plan'], 'error': error})
+                            return
+        except _Cancelled:
+            return
+        except Exception as error:
+            with self.lock:
+                if not stop.is_set():
+                    self._save({**self.jobs[ident], 'state': 'failed', 'error': str(error)[:300] or type(error).__name__})
+
+    def _thumbnail(self, row):
+        path = row.get('selected_file') or row.get('best_candidate')
+        if path is None and row['state'] == 'unreviewed' and row['attempts']:
+            path = row['attempts'][-1]['file']
+        if path is None:
+            return None
+        try:
+            data = read_scoped(self.job, path, MAX_PNG)
+            with io.BytesIO(data) as source, Image.open(source, formats=('PNG',)) as image:
+                image.thumbnail((900, 900))
+                with image.convert('RGB') as rgb, io.BytesIO() as out:
+                    rgb.save(out, 'JPEG', quality=87)
+                    return out.getvalue()
+        except (OSError, ValueError):
+            return None
+
+    def handle(self, params):
+        args = params.get('arguments')
+        if params.get('tool') != TOOL or params.get('namespace') is not None:
+            return self._reply(False, {'error': 'Unsupported image QA tool'})
+        if self.cfg.get('_single_codex'):
+            return self._reply(False, {'error': 'Image generation is disabled in single-Codex mode'})
+        if self.cfg.get('_customer_funded') or (self.cfg.get('_model_profile') or {}).get('customer_funded'):
+            return self._reply(False, {'error': 'Image generation is unavailable in customer-funded mode'})
+        if not isinstance(args, dict):
+            return self._reply(False, {'error': 'Invalid image QA arguments'})
+        if self.tick is not None:
+            self.tick()
+        action = args.get('action')
+        try:
+            if action == 'submit':
+                return self._submit(args)
+            if action not in ('status', 'get', 'cancel') or args.keys() - {'action', 'id', 'ids'}:
+                raise ValueError('Use submit, status, get or cancel')
+            if ('ids' in args) == ('id' in args):
+                raise ValueError('Provide either id or ids')
+            ids = args['ids'] if 'ids' in args else [args['id']]
+            if (not isinstance(ids, list) or not 1 <= len(ids) <= 12
+                    or any(not isinstance(ident, str) or not re.fullmatch(ID, ident) for ident in ids)):
+                raise ValueError('Provide 1–12 valid image QA IDs')
+            with self.lock:
+                unknown = [ident for ident in ids if ident not in self.jobs]
+                if unknown:
+                    raise ValueError('Unknown image QA IDs: ' + ', '.join(unknown))
+                if action == 'cancel':
+                    for ident in ids:
+                        self._cancel(ident)
+                rows = [deepcopy(self.jobs[ident]) for ident in ids]
+            if action == 'get':
+                previews = [image for row in rows if (image := self._thumbnail(row))]
+                return self._reply(True, {'jobs': [{**row, 'status': row['state']} for row in rows]}, previews)
+            return self._reply(True, {'jobs': [self._summary(row) for row in rows]})
+        except (OSError, ValueError) as error:
+            return self._reply(False, {'error': str(error)[:400]})
+
+    def deliver(self):
+        """Drain completed, undelivered jobs as a text block with one line per job."""
+        with self.lock:
+            lines = []
+            for row in list(self.jobs.values()):
+                state = row['state']
+                if state not in NOTIFIABLE or row['delivered']:
+                    continue
+                detail = row.get('fallback_plan') or row.get('selected_file') or row.get('error') or ''
+                lines.append(f"Image QA {row['id']} {state}: {' '.join(detail.split())}")
+                self._save({**row, 'delivered': True})
+            return '\n'.join(lines)
+
+    def close(self):
+        try:
+            with self.lock:
+                self.closed = True
+                running = list(self.running.items())
+                for _, (_, stop) in running:
+                    stop.set()
+                for ident, _ in running:
+                    self._cancel(ident)
+        finally:
+            self.pool.shutdown(wait=True, cancel_futures=True)

@@ -92,27 +92,30 @@ def write_design_packet(cfg,job,packet,artifact):
     if not (Path(job)/'decision-plan.json').is_file():return
     raw=read_scoped(job,'decision-plan.json',policy.MAX_PLAN_BYTES)
     plan=json.loads(raw);report=policy.design_report(plan,artifact)
-    # 2026-11-29: the reviewer gets the advisor's reading, never the author's summary of it.
-    # Every round the plan paraphrased the principle into a composition sentence ("a big
-    # illustration beside a title"), the page implemented the paraphrase, and the review -
-    # comparing page with the paraphrase - passed it. The loss happened at the record.
-    receipts={}
-    receipt_file=Path(job)/'design-study'/'migrate.json'
-    if receipt_file.is_file():
-        try:receipts=json.loads(receipt_file.read_text())
-        except (OSError,ValueError):receipts={}
-    def key(value):return os.path.normpath(str(value or '').replace('\\','/')).lstrip('./')
-    by_key={key(k):v for k,v in receipts.items() if isinstance(v,dict)}
-    for entry in report.get('references',[]):
-        row=by_key.get(key(entry.get('source') or entry.get('evidence') or entry.get('id'))) or {}
-        entry.pop('borrowed',None)
-        for field in ('decision','principle'):
-            if row.get(field):entry[field]=row[field]
+    def read_study(name):
+        try:
+            value = json.loads(read_scoped(job, 'design-study/' + name, 4 * 1024 * 1024))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    synthesis = read_study('synthesis.json')
+    receipts = {**read_study('migrate.json'), **synthesis.get('references', {})}
+    def key(value):
+        return os.path.normpath(str(value or '').replace('\\', '/'))
+    by_key = {key(k): v for k, v in receipts.items() if isinstance(v, dict)}
+    for field in ('deck_synthesis', 'page_recipes'):
+        if field in synthesis or field in plan:
+            report[field] = synthesis.get(field, plan.get(field))
+    for entry in report.get('references', []):
+        row = next((by_key[key(entry.get(k))] for k in ('evidence', 'source', 'id') if key(entry.get(k)) in by_key), {})
+        entry.pop('borrowed', None)
+        for field in ('take', 'leave', 'why_it_works', 'adaptation', 'decision', 'principle'):
+            if field in row:
+                entry[field] = row[field]
         if row.get('migrations'):
             entry['migrations']=[{'distance':m.get('distance'),'page':m.get('page')}
                                  for m in row['migrations'] if isinstance(m,dict)]
-        entry['principle_is']='The advisor\'s reading of this work. Judge whether the page carries it, '
-        entry['principle_is']+='not whether the author named it.'
     for entry in report.get('references',[]):
         if entry['inspection']=='local_image':
             source=policy._local_file(job,entry['evidence'])

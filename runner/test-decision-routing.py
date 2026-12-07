@@ -129,6 +129,7 @@ class DecisionTests(unittest.TestCase):
         Image.new('RGB',(20,12),'blue').save(root/'reference.png')
         return {'id':'R1','kind':'artwork','title':'A fixture composition','creator':'Fixture designer',
                 'source':'https://museum.example/work','inspection':'local_image','evidence':'reference.png',
+                'take':[{'aspect':'scale_hierarchy','detail':'one dominant focal shape'}],
                 'observed':'A large blue field establishes one focus.','borrowed':'Scale contrast between focal type and the surrounding field.',
                 'applications':[{'pages':['intro'],'action':'Use one large phrase and an open surrounding field.'}]}
 
@@ -146,17 +147,19 @@ class DecisionTests(unittest.TestCase):
             if notes:after.writestr('ppt/notesSlides/notes1.xml',f'<p:notes xmlns:p="{P}" xmlns:a="{A}"><a:t>{escape(" | ".join(content))}</a:t></p:notes>')
         return stream.getvalue()
 
-    def test_inspected_work_and_application_must_survive_in_final_notes(self):
+    def test_inspected_work_and_application_reach_review_without_copying_into_notes(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);value=plan();value['references']=[self.reference(root)];value['pages'][0]['reference_ids']=['R1']
             self.check(value,root=root)
             self.check(value,root=root,stage='authored',artifact=self.reference_deck(value))
             for artifact in [self.reference_deck(value,notes=False),self.reference_deck(value,omit='creator'),self.reference_deck(value,omit='observed'),self.reference_deck(value,omit='borrowed')]:
-                with self.assertRaisesRegex(ValueError,'Final slide notes'):self.check(value,root=root,stage='authored',artifact=artifact)
+                self.assertEqual(self.check(value,root=root,stage='authored',artifact=artifact)['references_recorded'], 1)
             packet=root/'packet';packet.mkdir();(root/'decision-plan.json').write_text(json.dumps(value))
             write_design_packet({'plugin':str(PLUGIN)},root,packet,self.reference_deck(value))
             self.assertEqual((packet/'design-reference-images/R1.png').read_bytes(),(root/'reference.png').read_bytes())
             self.assertIn('A fixture composition',(packet/'audience-notes.json').read_text())
+            self.assertEqual(json.loads((packet/'design-references.json').read_text())['references'][0]['take'],
+                             value['references'][0]['take'])
 
     def test_unviewed_artwork_unknown_pages_and_false_applications_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

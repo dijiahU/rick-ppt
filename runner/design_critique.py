@@ -247,6 +247,24 @@ class DesignCritique:
         return (matching or fallback)[:3]
 
     def _borrowing_principles(self, applications):
+        synthesis = _read_object(self.job, 'design-study/synthesis.json')
+        if synthesis:
+            references = synthesis.get('references') or {}
+            pages = {page for _, targets in applications for page in targets}
+            rows = []
+            for ref, targets in applications:
+                receipt = next((references[path] for field in ('evidence', 'source')
+                                if isinstance(ref.get(field), str)
+                                and (path := os.path.normpath(ref[field].replace('\\', '/'))) in references), {})
+                if targets and receipt.get('take'):
+                    rows.append({'id': ref.get('id'), 'pages': targets,
+                                 **{k: receipt[k] for k in ('take', 'leave', 'why_it_works', 'adaptation',
+                                                           'recipes', 'files', 'page_job') if k in receipt}})
+            report = {'deck_synthesis': synthesis.get('deck_synthesis', {}),
+                      'page_recipes': [r for r in synthesis.get('page_recipes', [])
+                                       if not pages or r.get('page') in pages],
+                      'sources': synthesis.get('sources', {}), 'references': rows}
+            return 'APPLIED BORROWING PARTS:\n' + json.dumps(report, ensure_ascii=False) + '\n\n'
         receipts = _read_object(self.job, 'design-study/migrate.json')
         def key(path):
             return os.path.normpath(path.replace('\\', '/')) if isinstance(path, str) else None
@@ -416,20 +434,20 @@ class DesignCritique:
         with tempfile.TemporaryDirectory(prefix='pptx-critique-') as temp:
             work = Path(temp).resolve()
             copies = []; copies_source = []
-            for i, path in enumerate(references + images):
+            for i, path in enumerate(images + references):
                 target = work / f'{i:02d}{path.suffix.lower()}'; shutil.copyfile(path, target); copies.append(target)
                 copies_source.append((path, target.name))
             observed = []
             if self.trajectory is not None:
                 try:
-                    for page, source, staged in zip(pages, images, copies[len(references):]):
+                    for page, source, staged in zip(pages, images, copies[:len(images)]):
                         with staged.open('rb') as stream:
                             observed.append({'page': page, 'source_path': source.relative_to(self.job).as_posix(),
                                              'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()})
                 except OSError:
                     record(self.trajectory, 'gap', 'critique_input_hash_unavailable', ident)
-            ref_text = ('The first %d attached image(s) are real reference examples of this genre; the rest are the '
-                        'designer\'s pages.\n\n' % len(references)) if references else ''
+            ref_text = (f'Judge the first {len(images)} page image(s) independently with the remaining '
+                        'reference images hidden, then inspect those references.\n\n') if references else ''
             if references:
                 ref_text += 'Reference images in attachment order: ' + json.dumps(
                     [str(p.relative_to(self.job)) for p in references], ensure_ascii=False) + '.\n\n'
@@ -489,15 +507,18 @@ class DesignCritique:
                 session_images = copies
                 session_common = common
                 if len(images) >= 2:
-                    ref_copies, page_copies = copies[:len(references)], copies[len(references):]
+                    page_copies, ref_copies = copies[:len(images)], copies[len(images):]
+                    if ref_copies:
+                        session_common = {**common, 'references': 'Judge the labeled PAGE tiles first. Reference images follow: '
+                                          + json.dumps([str(p.relative_to(self.job)) for p in references], ensure_ascii=False)}
                     if len(ref_copies) >= 2:
                         ref_copies = build_labeled_collages(
                             [(f'REF {i}', path) for i, path in enumerate(ref_copies, 1)], work, prefix='critique-refs')
-                        session_common = {**common, 'references': 'First sheet, reference tiles in order: ' +
+                        session_common = {**common, 'references': 'After the independent canvas review, inspect the final reference tiles in order: ' +
                                           json.dumps([str(p.relative_to(self.job)) for p in references], ensure_ascii=False)}
-                    session_images = ref_copies + build_labeled_collages(
+                    session_images = build_labeled_collages(
                         [(f'PAGE {n}', p) for n, p in zip(pages, page_copies)], work, prefix='critique-pages',
-                        cols=3 if len(page_copies) > 4 else 2)
+                        cols=3 if len(page_copies) > 4 else 2) + ref_copies
                 try:
                     timeout = _critique_timeout(self.cfg)
                     with self.art_session.lock:

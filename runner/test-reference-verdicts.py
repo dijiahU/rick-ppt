@@ -33,7 +33,7 @@ class ReferenceVerdictSchemaTest(unittest.TestCase):
         self.assertEqual(verdicts['minItems'], 2)
         self.assertEqual(verdicts['items']['properties']['reference_id']['enum'], ['R1', 'R2'])
         self.assertEqual(verdicts['items']['properties']['verdict']['enum'],
-                         ['transferred', 'partial', 'copied', 'generic'])
+                         ['synthesized', 'partial', 'over_copied', 'clashed', 'generic'])
         self.assertEqual(verdicts['items']['required'], ['reference_id', 'verdict', 'where', 'kept', 'lost'])
         self.assertNotIn('reference_verdicts', BASE['required'])  # the caller's schema is not mutated
 
@@ -42,29 +42,14 @@ class ReferenceVerdictSchemaTest(unittest.TestCase):
             (Path(root) / 'design-references.json').write_text('{not json')
             self.assertIs(workflow.reference_verdict_schema(BASE, Path(root)), BASE)
 
-    def test_a_paraphrased_principle_is_reported_by_the_save_check(self):
-        import importlib.util
-        path = Path(__file__).resolve().parents[1] / 'pptx-agent/skills/pptx/scripts/candidate_save.py'
-        spec = importlib.util.spec_from_file_location('candidate_save_verdicts', path)
-        module = importlib.util.module_from_spec(spec)
-        sys.path.insert(0, str(path.parent))
-        spec.loader.exec_module(module)
-        plan = {'references': [{'source': 'references/a.jpg',
-                                'principle': '一大块暗底上放个大图，旁边排几行字',
-                                'applications': [{'pages': ['x']}]}]}
-        with tempfile.TemporaryDirectory() as root:
-            folder = Path(root) / 'design-study'; folder.mkdir()
-            (folder / 'migrate.json').write_text(json.dumps({'references/a.jpg': {
-                'status': 'reviewed',
-                'principle': '让承载信息的形体膨胀到吞掉本该当主角的那个形象，尺度倒置后由最大的面说最平的话'}}))
-            self.assertEqual(len(module.paraphrased_principles(plan, Path(root))), 1)
-            plan['references'][0]['principle'] = '让承载信息的形体膨胀到吞掉本该当主角的那个形象，尺度倒置后由最大的面说最平的话'
-            self.assertEqual(module.paraphrased_principles(plan, Path(root)), [])
-            plan['references'][0]['principle'] = '让承载信息的形体膨胀到吞掉本该当主角的那个形象, 尺度倒置后由最大的面说最平的话'
-            self.assertEqual(module.paraphrased_principles(plan, Path(root)), [],
-                             'punctuation and spacing differences are not a paraphrase')
-
-
+    def test_report_accepts_each_v2_verdict_and_rejects_retired_labels(self):
+        row = {'reference_id': 'R1', 'where': 'title', 'kept': 'framing', 'lost': 'warmth'}
+        report = {'summary': 'reviewed', 'pages_reviewed': [1], 'limitations': [], 'findings': []}
+        for label in ('synthesized', 'partial', 'over_copied', 'clashed', 'generic'):
+            workflow.validate_report({**report, 'reference_verdicts': [{**row, 'verdict': label}]}, 1)
+        for label in ('transferred', 'copied'):
+            with self.assertRaises(ValueError):
+                workflow.validate_report({**report, 'reference_verdicts': [{**row, 'verdict': label}]}, 1)
 
     def test_the_requirement_survives_the_completion_wrapper(self):
         """completion_schema rebuilds from VISUAL_REPORT_SCHEMA; the verdicts must be applied after it."""

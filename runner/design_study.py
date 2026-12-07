@@ -17,6 +17,7 @@ import threading
 import tempfile
 import uuid
 
+from jsonschema import Draft202012Validator
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 import design_prompts
@@ -294,8 +295,8 @@ def build_contact_sheets(job, candidates, out_dir, *, per_sheet=9) -> tuple[list
     out_dir = (job / out_dir).resolve()
     if not out_dir.is_relative_to(job) or not 1 <= per_sheet <= 9:
         raise ValueError('Use a task-local output directory and 1–9 tiles per sheet')
-    if not isinstance(candidates, list) or not 2 <= len(candidates) <= 16:
-        raise ValueError('Pass 2–16 candidate images')
+    if not isinstance(candidates, list) or not 2 <= len(candidates) <= 32:
+        raise ValueError('Pass 2–32 candidate images')
     manifest, tiles = [], []
     for i, item in enumerate(candidates, 1):
         if not isinstance(item, dict) or not isinstance(item.get('file'), str) or Path(item['file']).is_absolute():
@@ -343,15 +344,20 @@ def build_contact_sheets(job, candidates, out_dir, *, per_sheet=9) -> tuple[list
     return manifest, paths
 
 
-def _migrations(value):
-    rows = value.get('migrations') if isinstance(value, dict) else None
-    if not isinstance(rows, list) or len(rows) != 3 or not all(isinstance(r, dict) for r in rows):
-        return None
-    by_distance = {r['distance']: r for r in rows if isinstance(r.get('distance'), str)
-                   and isinstance(r.get('page'), str) and r['page'].strip()}
-    if set(by_distance) == {'near', 'middle', 'far'}:
-        return [by_distance[d] for d in ('near', 'middle', 'far')]
-    return None
+SYNTHESIS_SCHEMA = design_prompts.SYNTHESIS_SCHEMA
+
+
+def _validate(value, schema):
+    error = next(Draft202012Validator(schema).iter_errors(value), None)
+    if error:
+        raise ValueError(f'{error.json_path}: {error.message}')
+
+
+def _check_sources(recipes, valid_ids):
+    for recipe in recipes:
+        for part in recipe['parts_used']:
+            if part['ref_id'] not in valid_ids:
+                raise ValueError(f"Unknown recipe source {part['ref_id']}")
 
 
 class DesignStudy:
@@ -366,10 +372,8 @@ class DesignStudy:
             'light/mid/dark shapes with texture removed, thirds grid, a rough focal mark, the quiet space and the '
             'palette with area shares, so what the eye meets first is something you can point at. With compare (a '
             'task-relative render) reference and page sit side by side with both mass studies. '
-            'With migrate it is the borrowing step: a second model reads the picture, names the decision (what an '
-            'ordinary version of the same thing would not do), strips it to a principle with no subject left in it, '
-            'and returns near, middle and far versions of YOUR page with the roles mapped. Every reference you '
-            'apply on a new deck needs a migrate record; save_candidate refuses the deck otherwise. '
+            'Use curate or synthesize to review applied references: choose parts to take and leave, test their '
+            'preconditions and combine them for the actual audience need. Migrate is the single-image alias. '
             'asset_check shows a picture at placement size and reports whether the detail it must demonstrate is '
             'visible. Curate already checks photographic realism. Use asset_check(realism=true) only for '
             'uncurated or regenerated photos.'),
@@ -380,11 +384,18 @@ class DesignStudy:
                     'type': 'object', 'additionalProperties': False, 'required': ['candidates'],
                     'description': 'Select assets, review generated photos for realism, derive a palette and record borrowing decisions.',
                     'properties': {'goal': {'type': 'string'}, 'candidates': {
-                        'type': 'array', 'minItems': 2, 'maxItems': 16, 'items': {
+                        'type': 'array', 'minItems': 2, 'maxItems': 32, 'items': {
                             'type': 'object', 'additionalProperties': False, 'required': ['file'],
                             'properties': {'file': {'type': 'string'}, 'label': {'type': 'string'},
                                            'role': {'type': 'string'}, 'target_pages': {
                                                'type': 'array', 'items': {'type': 'integer', 'minimum': 1}}}}}}},
+                'synthesize': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['files', 'page_job'],
+                    'properties': {'files': {'type': 'array', 'minItems': 1, 'maxItems': 6, 'uniqueItems': True,
+                                             'items': {'type': 'string'}},
+                                   'page_job': {'type': 'string'}, 'content': {'type': 'string'},
+                                   'aspect_focus': {'type': 'array', 'items': {'type': 'string',
+                                                    'enum': list(design_prompts.BORROW_ASPECTS)}}}},
                 'migrate': {
                     'type': 'object', 'additionalProperties': False, 'required': ['file', 'page_job'],
                     'properties': {
@@ -393,8 +404,7 @@ class DesignStudy:
                                      'description': 'What this page must let the audience see or compare.'},
                         'content': {'type': 'string', 'description': "The page's actual facts, numbers or lines."},
                     },
-                    'description': 'Required before applying a reference to a page: the decision, the principle, '
-                                   'and near / middle / far versions of this page (references/art-direction.md).'},
+                    'description': 'Single-reference compatibility alias for synthesize.'},
                 'asset_check': {
                     'type': 'object', 'additionalProperties': False, 'required': ['file', 'detail'],
                     'properties': {
@@ -521,39 +531,71 @@ class DesignStudy:
         except claude_vision.ClaudeUnavailable as error:
             return {'status': 'self_check', 'checklist': checklist, 'note': str(error)[:200]}
 
-    MIGRATION_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['decision', 'principle', 'migrations'],
-        'properties': {
-            'decision': {'type': 'string', 'maxLength': 300,
-                         'description': 'What this work does that an ordinary version of the same thing would not.'},
-            'principle': {'type': 'string', 'maxLength': 300,
-                          'description': 'The relation behind it, stated with no subject from the source.'},
-            'migrations': {'type': 'array', 'minItems': 3, 'maxItems': 3, 'items': {
-                'type': 'object', 'additionalProperties': False, 'required': ['distance', 'roles', 'page'],
-                'properties': {
-                    'distance': {'type': 'string', 'enum': ['near', 'middle', 'far']},
-                    'roles': {'type': 'string', 'maxLength': 400,
-                              'description': 'Who or what plays each of the source\'s parts on this page.'},
-                    'page': {'type': 'string', 'maxLength': 600,
-                             'description': 'The concrete page: what is where, at what scale, with what colour or crop.'},
-                    'risk': {'type': 'string', 'maxLength': 200, 'description': 'What could make this unreadable.'}}}}}}
-
+    SYNTHESIS_SCHEMA = SYNTHESIS_SCHEMA
     RECEIPTS = 'design-study/migrate.json'
 
-    def _record(self, path, value):
-        """Keep one row per reference so save_candidate can require that the advisor ran."""
+    def _save_study(self, receipts, *, synthesis=None, curation=None, legacy=False):
         folder = self.job / 'design-study'
         folder.mkdir(exist_ok=True)
         if folder.is_symlink():
             raise ValueError('Use a task-local design-study directory')
         with _RECEIPT_LOCK:
+            updates = {}
+            originals = {}
+
+            def read(name):
+                try:
+                    body = read_scoped(self.job, 'design-study/' + name, 4 * 1024 * 1024)
+                except FileNotFoundError:
+                    body = None
+                originals[name] = body
+                old = json.loads(body) if body is not None else {}
+                if not isinstance(old, dict):
+                    raise ValueError('Invalid design-study/' + name)
+                return old
+
+            def merge(old):
+                if not isinstance(old, dict):
+                    raise ValueError('Invalid reference receipts')
+                merged = dict(old)
+                for path, row in receipts.items():
+                    prior = old.get(path)
+                    if row['status'] == 'reviewed' or not isinstance(prior, dict) or prior.get('status') != 'reviewed':
+                        merged[path] = row
+                return merged
+
+            if synthesis is not None:
+                old = read('synthesis.json')
+                merged_syn = {**old, **synthesis}
+                if isinstance(old.get('page_recipes'), list) and isinstance(synthesis.get('page_recipes'), list):
+                    by_page, extras = {}, []
+                    for recipe in (*old['page_recipes'], *synthesis['page_recipes']):
+                        if isinstance(recipe, dict) and type(recipe.get('page')) is int:
+                            by_page[recipe['page']] = recipe
+                        else:
+                            extras.append(recipe)
+                    merged_syn['page_recipes'] = [by_page[k] for k in sorted(by_page)] + extras
+                if isinstance(old.get('sources'), dict) and isinstance(synthesis.get('sources'), dict):
+                    merged_syn['sources'] = {**old['sources'], **synthesis['sources']}
+                merged_syn['references'] = merge(old.get('references', {}))
+                updates['synthesis.json'] = merged_syn
+            if legacy:
+                updates['migrate.json'] = merge(read('migrate.json'))
+            if curation is not None:
+                read('curation.json')
+                updates['curation.json'] = curation
+            written = []
             try:
-                data = json.loads(read_scoped(self.job, self.RECEIPTS, 400000))
-            except FileNotFoundError:
-                data = {}
-            if not isinstance(data, dict):
-                raise ValueError('Invalid design-study/migrate.json')
-            data[str(path.relative_to(self.job))] = value
-            write_plan_file(folder, 'migrate.json', json.dumps(data, ensure_ascii=False, indent=1).encode())
+                for name, value in updates.items():
+                    write_plan_file(folder, name, json.dumps(value, ensure_ascii=False, indent=1).encode())
+                    written.append(name)
+            except OSError:
+                for name in reversed(written):
+                    if originals[name] is None:
+                        (folder / name).unlink()
+                    else:
+                        write_plan_file(folder, name, originals[name])
+                raise
 
     def _has_advisor_session(self):
         return self.art_session is not None and self.art_session.can_serve(self.cfg, 'advisor')
@@ -584,32 +626,11 @@ class DesignStudy:
                 batch_id = uuid.uuid4().hex[:8]
                 paths = [folder / f'contact-sheet-{batch_id}-{idx}.jpg' for idx, _ in enumerate(sheets, 1)]
                 value['contact_sheets'] = [str(p.relative_to(self.job)) for p in paths]
-                with _RECEIPT_LOCK:
-                    try:
-                        existing_receipts = json.loads(read_scoped(self.job, self.RECEIPTS, 400000))
-                    except FileNotFoundError:
-                        existing_receipts = {}
-                    if not isinstance(existing_receipts, dict):
-                        raise ValueError('Invalid design-study/migrate.json')
-                    merged_receipts = dict(existing_receipts)
-                    recorded = []
-                    for rel, entry in pending_migrations:
-                        prior = merged_receipts.get(rel)
-                        if (isinstance(prior, dict) and prior.get('status') == 'reviewed'
-                                and entry.get('status') != 'reviewed'):
-                            recorded.append(rel)
-                            continue
-                        merged_receipts[rel] = entry
-                        recorded.append(rel)
-                    value['recorded_migrations'] = recorded
-                    curation_bytes = json.dumps(value, ensure_ascii=False, indent=2).encode()
-                    migrate_bytes = (json.dumps(merged_receipts, ensure_ascii=False, indent=1).encode()
-                                     if merged_receipts != existing_receipts else None)
-                    for src, dest in zip(sheets, paths):
-                        src.replace(dest)
-                    if migrate_bytes is not None:
-                        write_plan_file(folder, 'migrate.json', migrate_bytes)
-                    write_plan_file(folder, 'curation.json', curation_bytes)
+                for src, dest in zip(sheets, paths):
+                    src.replace(dest)
+                synthesis = {key: value[key] for key in ('deck_synthesis', 'page_recipes')}
+                synthesis['sources'] = {row['id']: row['file'] for row in value['selected']}
+                self._save_study(dict(pending_migrations), synthesis=synthesis, curation=value, legacy=True)
                 return self._reply(True, value, paths[0].read_bytes())
         except (OSError, ValueError, claude_vision.ClaudeUnavailable) as error:
             return self._reply(False, {'error': str(error)})
@@ -666,28 +687,38 @@ class DesignStudy:
             if isinstance(row, dict) and isinstance(row.get('id'), str) and row['id'] in by_id and row['id'] not in seen:
                 rejected.append(row)
                 seen.add(row['id'])
+        schema = design_prompts.CURATION_SCHEMA['properties']
+        _validate(result.get('deck_synthesis'), schema['deck_synthesis'])
+        recipes = result.get('page_recipes')
+        _validate(recipes, schema['page_recipes'])
+        selected_ids = {row['id'] for row in selected}
+        if not set(result['deck_synthesis']['source_ids']) <= selected_ids:
+            raise ValueError('deck_synthesis.source_ids must identify selected references')
+        _check_sources(recipes, selected_ids)
+        if len(selected) > 16 or len(rejected) > 32:
+            raise ValueError('Too many selected or rejected items')
         pending_migrations = []
         for row in selected:
-            if row.get('role') != 'reference_design' or not isinstance(row.get('principle'), str) or not row['principle'].strip():
-                continue
-            migrations = _migrations(row)
-            if migrations and not all(isinstance(m.get('roles'), str) and m['roles'].strip() for m in migrations):
-                migrations = None
-            rel = row['file']
-            pending_migrations.append((rel, {'status': 'reviewed' if migrations else 'partial',
-                         'reference': rel, 'decision': row.get('decision'), 'principle': row['principle'],
-                         'migrations': migrations or [], 'by': by, 'source': 'curation'}))
-            recorded.append(rel)
-        value = {'selected': selected,
-                 'file_sha256': {row['file']: by_id[str(row['id'])]['sha256'] for row in selected},
+            _validate({k: v for k, v in row.items() if k != 'sha256'}, schema['selected']['items'])
+            if row['role'] == 'reference_design' or row['take']:
+                rel = row['file']
+                pending_migrations.append((rel, {**row, 'status': 'reviewed', 'reference': rel,
+                                                 'by': by, 'source': 'curation'}))
+                recorded.append(rel)
+        value = {'selected': selected, 'file_sha256': {row['file']: row['sha256'] for row in selected},
                  'rejected': rejected, 'refined_palette': result['refined_palette'],
+                 'deck_synthesis': result['deck_synthesis'], 'page_recipes': recipes,
                  'recorded_migrations': recorded, 'by': by}
         upgrades = result.get('blueprint_upgrades')
+        if 'blueprint_upgrades' not in result:
+            upgrades = [{'page': r['page'], 'upgraded_idea': r['synthesis_idea'],
+                         'inspired_by': ', '.join(dict.fromkeys(p['ref_id'] for p in r['parts_used']))}
+                        for r in recipes]
         if isinstance(upgrades, list):
             selected_ids = {str(r.get('id')) for r in selected}
             cleaned = []
             for row in upgrades:
-                if len(cleaned) >= 6:
+                if len(cleaned) >= 16:
                     break
                 if not isinstance(row, dict):
                     continue
@@ -710,57 +741,71 @@ class DesignStudy:
         return value, pending_migrations
 
     def _migrate(self, args):
-        """A second model's reading of the reference and three migrations of its decision (2026-11-26)."""
-        path = (self.job / str(args.get('file') or '')).resolve()
-        if not path.is_relative_to(self.job) or not path.is_file():
-            return self._reply(False, {'status': 'not_found', 'hint': 'Use a saved picture inside the task.'})
-        page_job = args.get('page_job')
-        content = args.get('content') or ''
-        if not isinstance(page_job, str) or not page_job.strip():
-            return self._reply(False, {'status': 'invalid', 'hint': 'Say what the page must let the audience see.'})
-        protocol = ('Name the decision (what an ordinary version would not do), strip it to a principle with no '
-                    'subject, map its parts onto this page, then try it at near, middle and far distance '
-                    '(references/art-direction.md).')
-        if not self._has_advisor_session() and not claude_vision.available(self.cfg, 'advisor'):
-            self._record(path, {'status': 'self_work', 'file': str(path.relative_to(self.job))})
-            return self._reply(True, {'status': 'self_work', 'protocol': protocol,
-                                      'prompt_to_answer_twice': ['What is the decision?', 'What principle?',
-                                                                 'Who plays each role here?', 'Near / middle / far?']})
-        try:
-            style = json.loads(read_scoped(self.job, 'deck-style.json', 20000))
-        except (OSError, ValueError):
-            style = None
-        prompt = design_prompts.build_advisor_prompt(page_job, content, deck_style=style,
-                                                     director_brief=read_director_brief(self.job))
+        return self._synthesize({**args, 'files': [args.get('file')]}, legacy=True)
 
+    def _synthesize(self, args, *, legacy=False):
         try:
-            def ask(text):
-                return self._ask_advisor(lambda persistent: text, [path], self.MIGRATION_SCHEMA, stage='migrate', timeout=300)
-            answer = ask(prompt)
-            value = answer.get('structured') or {}
-            rows = _migrations(value)
-            if rows is None:  # The relay does not validate the schema: ask once more for the three distances.
-                answer = ask(prompt + '\nYour previous reply did not give exactly three migrations '
-                             'with distances near, middle and far. Reply again with all three.')
-                value = answer.get('structured') or {}
-                rows = _migrations(value)
-            result = {'status': 'reviewed', 'reference': str(path.relative_to(self.job)),
-                      'decision': value.get('decision'), 'principle': value.get('principle'),
-                      'migrations': rows or value.get('migrations'),
-                      'by': str(answer.get('adapter') or 'claude') + ':' + answer['model']}
-            if rows is None:
-                result['partial'] = True
-                result['meaning'] = ('The advisor did not return three clean distances; use what is usable and work '
-                                     'the missing distances yourself: ' + protocol)
-            self._record(path, {'status': 'reviewed' if rows else 'partial', **result})
-            return self._reply(True, result)
-        except claude_vision.ClaudeUnavailable as error:
-            return self._reply(True, {'status': 'self_work', 'protocol': protocol, 'note': str(error)[:200]})
+            files = args.get('files')
+            if not isinstance(files, list) or not 1 <= len(files) <= 6:
+                raise ValueError('Pass 1–6 distinct task-relative reference image files')
+            paths = []
+            for name in files:
+                if not isinstance(name, str) or Path(name).is_absolute():
+                    raise ValueError('Use task-relative reference image files')
+                path = (self.job / name).resolve(strict=True)
+                if not path.is_relative_to(self.job) or not path.is_file() or path in paths:
+                    raise ValueError('Use distinct reference images inside the task')
+                with Image.open(path) as picture:
+                    picture.verify()
+                paths.append(path)
+            ids = {f'#{n:02d}': path.relative_to(self.job).as_posix() for n, path in enumerate(paths, 1)}
+            page_job, content = args.get('page_job'), args.get('content', '')
+            if not isinstance(page_job, str) or not page_job.strip() or not isinstance(content, str):
+                raise ValueError('Specify the audience job and textual page content')
+            focus = args.get('aspect_focus', [])
+            if not isinstance(focus, list) or any(v not in design_prompts.BORROW_ASPECTS for v in focus):
+                raise ValueError('aspect_focus must list borrow aspects')
+            try:
+                style = json.loads(read_scoped(self.job, 'deck-style.json', 20000))
+            except (OSError, ValueError):
+                style = None
+            prompt = design_prompts.build_advisor_prompt(page_job, content, deck_style=style,
+                                                         director_brief=read_director_brief(self.job))
+            prompt += '\nImages in attachment order: ' + json.dumps(ids, ensure_ascii=False)
+            if focus:
+                prompt += '\nRequested aspects: ' + ', '.join(focus)
+            stage = 'migrate' if legacy else 'synthesize'
+            try:
+                answer = self._ask_advisor(lambda _: prompt, paths, SYNTHESIS_SCHEMA, stage=stage, timeout=300)
+            except claude_vision.ClaudeUnavailable as error:
+                rows = {rel: {'status': 'self_work', 'file': rel} for rel in ids.values()}
+                self._save_study(rows, synthesis={}, legacy=legacy)
+                return self._reply(True, {'status': 'self_work', 'protocol': prompt, 'note': str(error)[:200]})
+            result = answer.get('structured')
+            _validate(result, SYNTHESIS_SCHEMA)
+            if sorted(part['ref_id'] for part in result['parts']) != sorted(ids):
+                raise ValueError('Return one parts entry per supplied reference')
+            _check_sources(result['recipes'], ids)
+            by = str(answer.get('adapter') or 'claude') + ':' + answer['model']
+            value = {**result, 'status': 'reviewed', 'by': by, 'files': ids, 'page_job': page_job}
+            rows = {ids[part['ref_id']]: {**part, 'reference': ids[part['ref_id']], 'status': 'reviewed',
+                                          'by': by, 'recipes': result['recipes'], 'files': ids, 'page_job': page_job}
+                    for part in result['parts']}
+            if legacy:
+                value.update(rows[ids['#01']])
+                rows[ids['#01']] = value
+            self._save_study(rows, synthesis={'parts': result['parts'], 'recipes': result['recipes'],
+                                              'files': ids, 'page_job': page_job}, legacy=legacy)
+            return self._reply(True, value)
+        except (OSError, ValueError) as error:
+            return self._reply(False, {'error': str(error)})
 
     def handle(self, params):
         args = params.get('arguments') or {}
         if isinstance(args.get('curate'), dict):
             return self._curate(args['curate'])
+        if isinstance(args.get('synthesize'), dict):
+            return self._synthesize(args['synthesize'])
         if isinstance(args.get('migrate'), dict):
             return self._migrate(args['migrate'])
         if isinstance(args.get('asset_check'), dict):

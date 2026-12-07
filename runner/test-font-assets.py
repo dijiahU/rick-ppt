@@ -127,7 +127,7 @@ class FontsTests(unittest.TestCase):
     def test_broker_queue_downloads_font_and_publishes_verified_reply(self):
         queue=self.root/'font-requests';queue.mkdir();ident='a'*32
         (queue/(ident+'.request.json')).write_text(json.dumps({'font_id':'fixture',**self.spec,'text':'ABC中'}))
-        broker=FontBroker(self.root)
+        broker=FontBroker(self.root,cache_dir=self.root/'unused-cache')
         try:
             with patch('font_broker.download',side_effect=self.download):
                 until=time.monotonic()+3
@@ -135,6 +135,123 @@ class FontsTests(unittest.TestCase):
             reply=json.loads((queue/(ident+'.reply.json')).read_text());self.assertTrue(reply['ok']);self.assertEqual(reply['font']['missing_characters'],['中'])
             self.assertEqual(f.verified_files(self.root)[reply['font']['file']],self.font)
         finally:broker.close()
+    def test_downloaded_family_accepts_legacy_typographic_and_full_names(self):
+        from fontTools.ttLib import TTFont
+
+        with io.BytesIO(self.font) as source, TTFont(source) as face, io.BytesIO() as out:
+            for name, name_id in (('WenKai Demo Medium', 1), ('WenKai Demo', 16), ('WenKai Demo Medium Display', 4)):
+                face['name'].setName(name, name_id, 3, 1, 0x409)
+                face['name'].setName(name, name_id, 1, 0, 0)
+            face.save(out)
+            self.font = out.getvalue()
+        for i, alias in enumerate(('  WENKAI DEMO MEDIUM ', 'WenKai Demo', 'wenkai demo medium display')):
+            with self.subTest(alias=alias):
+                item = f.install(self.root, f'alias-{i}', descriptor={**self.spec, 'family': alias},
+                                 downloader=self.download)
+                self.assertEqual(item['weight'], 400)
+                self.assertEqual(item['id'], f'alias-{i}')
+        for ident in ('alias-0', 'fake'):
+            with self.subTest(ident=ident), self.assertRaisesRegex(ValueError, 'differs'):
+                f.install(self.root, ident, descriptor={**self.spec, 'family': 'False claim'}, downloader=self.download)
+
+    def test_cache_reuses_custom_fonts_without_download_and_preserves_existing_hash(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        jobs = [self.root / f'job-{i}' for i in range(4)]
+        for job in jobs:
+            job.mkdir()
+        brokers = [FontBroker(job, cache_dir=cache) for job in jobs]
+        for broker in brokers:
+            self.addCleanup(broker.close)
+        request = {'font_id': 'fixture', **self.spec}
+        with patch('font_broker.download', side_effect=self.download) as download:
+            first = brokers[0].fetch(request)
+            self.assertTrue(first['ok'], first)
+            self.assertEqual(download.call_count, 2)
+        with patch('font_broker.download', side_effect=AssertionError('network forbidden')):
+            second = brokers[1].fetch({**request, 'text': '中'})
+            self.assertEqual(second['font']['sha256'], first['font']['sha256'])
+            self.assertEqual(second['font']['missing_characters'], ['中'])
+        self.font = font_bytes(chars='ABCD123')
+        with patch('font_broker.download', side_effect=self.download):
+            other = brokers[2].fetch({**request, 'url': 'https://fonts.example/other.ttf'})
+        self.assertNotEqual(other['font']['sha256'], first['font']['sha256'])
+        with patch('font_broker.download', side_effect=AssertionError('network forbidden')):
+            self.assertEqual(brokers[3].fetch(request)['font']['sha256'], first['font']['sha256'])
+
+    def test_cache_oserror_is_nonfatal_and_catalog_can_reuse_verified_bytes(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        job = self.root / 'job'
+        job.mkdir()
+        regular = FontBroker(self.root, cache_dir=cache)
+        later = FontBroker(job, cache_dir=cache)
+        self.addCleanup(regular.close)
+        self.addCleanup(later.close)
+        with patch.object(f, 'catalog', return_value={'fonts': [{'id': 'fixture', **self.spec}]}), \
+             patch('font_broker.catalog', side_effect=f.catalog):
+            with patch('font_broker.download', side_effect=self.download), \
+                 patch.object(regular, '_cache_lock', side_effect=PermissionError('read-only')):
+                self.assertTrue(regular.fetch({'font_id': 'fixture'})['ok'])
+            self.assertEqual(list(cache.iterdir()), [])
+            self.assertTrue(regular.fetch({'font_id': 'fixture'})['ok'])
+            with patch('font_broker.download', side_effect=AssertionError('network forbidden')):
+                self.assertTrue(later.fetch({'font_id': 'fixture'})['ok'])
+
+    def test_macos_sync_is_opt_in_and_clears_render_font_cache_for_ofl_only(self):
+        home = self.root / 'fake-home'
+        host_font = self.root / 'times.ttf'
+        host_font.write_bytes(font_bytes('Times New Roman'))
+        request = {'font_id': 'fixture', **self.spec}
+        broker = FontBroker(self.root, cache_dir=self.root/'unused-cache')
+        self.addCleanup(broker.close)
+        with patch.object(Path, 'home', return_value=home), patch('font_broker.sys.platform', 'darwin'), \
+             patch('font_broker.download', side_effect=self.download), \
+             patch.object(f, 'system_font_candidates', return_value=[host_font]), \
+             patch('macos_powerpoint_render.installed_font_families') as render_fonts, \
+             patch('macos_powerpoint_render.mark_fonts_updated') as mark_updated:
+            self.assertFalse(broker.fetch(request)['synced_to_host'])
+            self.assertFalse(home.exists())
+            synced = broker.fetch_for_preview(request, sync_host=True)
+            self.assertTrue(synced['synced_to_host'], synced)
+            render_fonts.cache_clear.assert_called_once()
+            mark_updated.assert_called_once_with(clear_cache=False)
+            # Re-syncing identical bytes must not request another PowerPoint restart.
+            again = broker.fetch_for_preview(request, sync_host=True)
+            self.assertTrue(again['synced_to_host'], again)
+            mark_updated.assert_called_once_with(clear_cache=False)
+            host = broker.fetch_for_preview({'font_id': 'times-new-roman-regular'}, sync_host=True)
+            self.assertTrue(host['ok'], host)
+            self.assertFalse(host['synced_to_host'])
+            self.assertEqual([p.read_bytes() for p in (home/'Library/Fonts').glob('rick-ppt-*')], [self.font])
+            self.assertEqual(render_fonts.cache_clear.call_count, 2)
+
+    def test_linux_catalog_overlap_downloads_ofl_on_macos(self):
+        noto = font_bytes('Noto Serif CJK SC', '中文')
+        def dl(url):
+            return (noto if url.endswith(('.otf', '.ttf')) else self.license, url, '')
+        with patch.object(f.os.sys, 'platform', 'darwin'), \
+             patch.object(f, 'system_font_candidates', return_value=[]):
+            item = f.install(self.root, 'noto-serif-sc-regular', downloader=dl, text='中文')
+            self.assertEqual(item['license'], 'OFL-1.1')
+            self.assertEqual(item['family'], 'Noto Serif CJK SC')
+            with self.assertRaises(FileNotFoundError):
+                f.install(self.root, 'dejavu-serif-regular', downloader=dl)
+
+    def test_catalog_mirrors_unique_ids_and_default_preview_guidance(self):
+        source = Path(__file__).with_name('font-catalog.json')
+        mirror = source.parents[1] / 'pptx-agent/skills/pptx/assets/font-catalog.json'
+        self.assertEqual(source.read_bytes(), mirror.read_bytes())
+        data = json.loads(source.read_bytes())
+        for group, count in (('fonts', 33), ('pairings', 9)):
+            self.assertEqual(len(data[group]), count)
+            self.assertEqual(len({entry['id'] for entry in data[group]}), count)
+        self.assertTrue(all(entry['mood'] and entry['use'] for entry in data['fonts'][13:]))
+        self.assertIn('cjk-kai: lxgw-wenkai-regular, lxgw-wenkai-medium', f.catalog_summary())
+        self.assertEqual(f.deployment_defaults('darwin')['east_asian'], 'SimSun')
+        self.assertEqual(f.deployment_defaults('linux')['east_asian'], 'Noto Serif CJK SC')
+        for platform in ('darwin', 'linux'):
+            self.assertIn('pptx_font_preview', f.deployment_defaults(platform)['optional'])
     def test_mixed_native_text_uses_medium_and_semibold_legacy_names(self):
         from fontTools.ttLib import TTFont
         scripts=Path(__file__).parents[1]/'pptx-agent/skills/pptx/scripts';sys.path.insert(0,str(scripts));import native_canvas as canvas

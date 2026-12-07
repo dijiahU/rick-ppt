@@ -117,6 +117,226 @@
       "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/OFL.txt",
       "source_page": "https://rsms.me/inter/",
       "role": "latin-sans"
+    },
+    {
+      "id": "noto-serif-sc-light",
+      "family": "Noto Serif CJK SC",
+      "weight": 300,
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Light.otf",
+      "license_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/LICENSE",
+      "source_page": "https://github.com/notofonts/noto-cjk",
+      "role": "cjk-serif",
+      "mood": "清雅、轻盈、文学感",
+      "use": "散文引文与留白充足的标题"
+    },
+    {
+      "id": "noto-serif-sc-semibold",
+      "family": "Noto Serif CJK SC",
+      "weight": 600,
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-SemiBold.otf",
+      "license_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/LICENSE",
+      "source_page": "https://github.com/notofonts/noto-cjk",
+      "role": "cjk-serif",
+      "mood": "厚重、书卷、纪录片标题",
+      "use": "人文纪录片章节标题"
+    },
+    {
+      "id": "noto-serif-sc-black",
+      "family": "Noto Serif CJK SC",
+      "weight": 900,
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Black.otf",
+      "license_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/LICENSE",
+      "source_page": "https://github.com/notofonts/noto-cjk",
+      "role": "cjk-serif",
+      "mood": "锋利、庄重、电影海报超大标题",
+      "use": "短句封面和大幅海报标题"
+    },
+    {
+      "id": "noto-sans-sc-light",
+      "family": "Noto Sans CJK SC",
+      "weight": 300,
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Light.otf",
+      "license_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE",
+      "source_page": "https://github.com/notofonts/noto-cjk",
+      "role": "cjk-sans",
+      "mood": "极简、克制、现代画廊",
+      "use": "画廊导览和宽松的副标题"
+    },
+    {
+      "id": "noto-sans-sc-black",
+      "family": "Noto Sans CJK SC",
+      "weight": 900,
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Black.otf",
+      "license_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE",
+      "source_page": "https://github.com/notofonts/noto-cjk",
+      "role": "cjk-sans",
+      "mood": "强冲击、广告/宣言大字",
+      "use": "宣言、广告或单行封面大字"
+    },
+    {
+      "id": "lxgw-wenkai-regular",
+      "family": "LXGW WenKai",
+      "weight": 400,
+      "url": "https://github.com/lxgw/LxgwWenKai/releases/download/v1.501/LXGWWenKai-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/OFL.txt",
+      "source_page": "https://github.com/lxgw/LxgwWenKai",
+      "role": "cjk-kai",
+      "mood": "温润、人文随笔、烟火气楷书",
+      "use": "人文随笔正文与口述引语"
+    },
+    {
+      "id": "lxgw-wenkai-medium",
+      "family": "LXGW WenKai",
+      "weight": 500,
+      "url": "https://github.com/lxgw/LxgwWenKai/releases/download/v1.501/LXGWWenKai-Medium.ttf",
+      "license_url": "https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/OFL.txt",
+      "source_page": "https://github.com/lxgw/LxgwWenKai",
+      "role": "cjk-kai",
+      "mood": "温润有力、人文/旅行/美食标题",
+      "use": "地方风物和美食纪录片标题"
+    },
+    {
+      "id": "zcool-xiaowei-regular",
+      "family": "ZCOOL XiaoWei",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolxiaowei/ZCOOLXiaoWei-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolxiaowei/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/ZCOOL+XiaoWei",
+      "role": "cjk-editorial-serif",
+      "mood": "优雅修长、杂志/时尚/美学标题",
+      "use": "时装刊物、展览或艺术简报的章节页"
+    },
+    {
+      "id": "zcool-qingke-huangyou-regular",
+      "family": "ZCOOL QingKe HuangYou",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolqingkehuangyou/ZCOOLQingKeHuangYou-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolqingkehuangyou/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/ZCOOL+QingKe+HuangYou",
+      "role": "cjk-display-sans",
+      "mood": "硬朗几何、青年文化/海报/潮流",
+      "use": "文化活动海报和短标题"
+    },
+    {
+      "id": "zcool-kuaile-regular",
+      "family": "ZCOOL KuaiLe",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolkuaile/ZCOOLKuaiLe-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolkuaile/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/ZCOOL+KuaiLe",
+      "role": "cjk-playful",
+      "mood": "轻松俏皮、市井趣味/亲子/手账",
+      "use": "亲子内容、生活手账和短注释"
+    },
+    {
+      "id": "ma-shan-zheng-regular",
+      "family": "Ma Shan Zheng",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/mashanzheng/MaShanZheng-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/mashanzheng/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Ma+Shan+Zheng",
+      "role": "cjk-brush",
+      "mood": "豪迈毛笔楷书、美食纪录片/传统文化/节气封面",
+      "use": "节气封面、菜名与主题题字"
+    },
+    {
+      "id": "zhi-mang-xing-regular",
+      "family": "Zhi Mang Xing",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zhimangxing/ZhiMangXing-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zhimangxing/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Zhi+Mang+Xing",
+      "role": "cjk-calligraphy",
+      "mood": "洒脱行书、诗意题字/东方美学点睛",
+      "use": "短诗题字或水墨风点缀"
+    },
+    {
+      "id": "long-cang-regular",
+      "family": "Long Cang",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/longcang/LongCang-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/longcang/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Long+Cang",
+      "role": "cjk-handwriting",
+      "mood": "松弛手写、日记/旅行手记/散文金句",
+      "use": "旅行日记和手写引语"
+    },
+    {
+      "id": "liu-jian-mao-cao-regular",
+      "family": "Liu Jian Mao Cao",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/liujianmaocao/LiuJianMaoCao-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/liujianmaocao/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Liu+Jian+Mao+Cao",
+      "role": "cjk-cursive",
+      "mood": "狂放草书、极简艺术封面/单字视觉符号",
+      "use": "极简封面的单字和短题字"
+    },
+    {
+      "id": "playfair-display-bold",
+      "family": "Playfair Display",
+      "weight": 700,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Playfair+Display",
+      "role": "latin-editorial-serif",
+      "mood": "高反差、古典刊头",
+      "use": "杂志封面、时尚或艺术标题"
+    },
+    {
+      "id": "cormorant-garamond-regular",
+      "family": "Cormorant Garamond",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond%5Bwght%5D.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Cormorant+Garamond",
+      "role": "latin-literary-serif",
+      "mood": "细腻、古典、文学感",
+      "use": "诗歌、引语和人文展览副标题"
+    },
+    {
+      "id": "dm-serif-display-regular",
+      "family": "DM Serif Display",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/dmserifdisplay/DMSerifDisplay-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/dmserifdisplay/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/DM+Serif+Display",
+      "role": "latin-display-serif",
+      "mood": "饱满、直接",
+      "use": "短封面标题与章节题字"
+    },
+    {
+      "id": "instrument-serif-regular",
+      "family": "Instrument Serif",
+      "weight": 400,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/InstrumentSerif-Regular.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Instrument+Serif",
+      "role": "latin-display-serif",
+      "mood": "纤细紧致、画廊感",
+      "use": "展览目录和美学专题标题"
+    },
+    {
+      "id": "space-grotesk-bold",
+      "family": "Space Grotesk",
+      "weight": 700,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Space+Grotesk",
+      "role": "latin-display-sans",
+      "mood": "几何、锐利、现代",
+      "use": "实验海报、数据强调与显示数字"
+    },
+    {
+      "id": "fraunces-bold",
+      "family": "Fraunces",
+      "weight": 700,
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/fraunces/Fraunces%5BSOFT,WONK,opsz,wght%5D.ttf",
+      "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/fraunces/OFL.txt",
+      "source_page": "https://fonts.google.com/specimen/Fraunces",
+      "role": "latin-editorial-serif",
+      "mood": "柔和复古、俏皮",
+      "use": "美食刊物和生活方式封面"
     }
   ],
   "pairings": [
@@ -137,7 +357,43 @@
       "east_asian": "Noto Sans CJK SC",
       "latin": "Source Sans 3",
       "use": "Longer explanatory text and warm, open Latin forms."
+    },
+    {
+      "id": "documentary-food",
+      "east_asian": "LXGW WenKai",
+      "latin": "Fraunces",
+      "use": "温暖的美食和地方纪录片，试用文楷 Medium 与 Fraunces Bold。"
+    },
+    {
+      "id": "humanities-kai",
+      "east_asian": "LXGW WenKai",
+      "latin": "Cormorant Garamond",
+      "use": "人文访谈、散文和引语。"
+    },
+    {
+      "id": "magazine-grace",
+      "east_asian": "ZCOOL XiaoWei",
+      "latin": "Instrument Serif",
+      "use": "修长的编辑风标题与画廊版面。"
+    },
+    {
+      "id": "brush-accent",
+      "east_asian": "Ma Shan Zheng",
+      "latin": "DM Serif Display",
+      "use": "传统文化或节气页短题字，正文另选易读字形。"
+    },
+    {
+      "id": "modern-poster",
+      "east_asian": "ZCOOL QingKe HuangYou",
+      "latin": "Space Grotesk",
+      "use": "文化活动与现代几何海报。"
+    },
+    {
+      "id": "bold-judicial",
+      "east_asian": "Noto Serif CJK SC",
+      "latin": "Playfair Display",
+      "use": "庄重的法律或历史封面，试用 Noto Serif Black。"
     }
   ],
-  "selection": "Choose for the brief, existing template and actual text. These are starting points, not a font rotation or mandatory house style."
+  "selection": "按题材、现有模板和实际文字选择字体。此目录仅为免搜索高速快捷库，不是白名单上限；模型可凭世界知识上网搜索任意公开 HTTPS OFL `.ttf`/`.otf` 字体直链并下载对比预览。"
 }

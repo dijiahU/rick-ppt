@@ -507,6 +507,81 @@ def _export_once(source, output, deadline, tick):
         os.close(writer)
 
 
+def _render_root() -> Path | None:
+    container = OFFICE_GROUP_CONTAINER
+    if container.resolve(strict=True) != container or not container.is_dir():
+        return None
+    root = container / '.rick-ppt-render'
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return root
+
+
+def _read_stamp(path: Path) -> float | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        raw = os.read(fd, 64).decode('ascii', errors='strict').strip()
+        return float(raw) if raw else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _write_stamp(root: Path, name: str, value: float) -> None:
+    tmp = root / f'.{name}.{uuid.uuid4().hex}.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            os.write(fd, f'{value:.6f}'.encode('ascii'))
+        finally:
+            os.close(fd)
+        os.replace(tmp, root / name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def mark_fonts_updated(*, clear_cache: bool = True) -> bool:
+    """Signal that new user fonts were synced so idle PowerPoint restarts once before export."""
+    if clear_cache:
+        installed_font_families.cache_clear()
+    try:
+        root = _render_root()
+        if root is None:
+            return False
+        _write_stamp(root, '.fonts-updated', time.time())
+        return True
+    except OSError:
+        return False
+
+
+def _reload_for_new_fonts(render_root: Path, deadline: float) -> bool:
+    """Quit an idle PowerPoint once after new user fonts arrive so CoreText picks them up."""
+    updated = _read_stamp(render_root / '.fonts-updated')
+    if updated is None:
+        return False
+    loaded = _read_stamp(render_root / '.fonts-loaded')
+    if loaded is not None and loaded >= updated:
+        return False
+    try:
+        cap = min(6.0, max(1.0, _remaining(deadline) / 2))
+        result = subprocess.run(['osascript', '-e', _QUIT_IDLE_SCRIPT], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=cap)
+        if result.returncode == 0 and result.stdout.strip() == b'idle':
+            _write_stamp(render_root, '.fonts-loaded', updated)
+            installed_font_families.cache_clear()
+            return True
+    except (OSError, TimeoutError, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def _export(source, output, deadline, tick) -> str:
     # Include lock contention in the same budget as the actual Apple events.
     while not _LOCK.acquire(timeout=min(.25, _remaining(deadline))):
@@ -529,6 +604,7 @@ def _export(source, output, deadline, tick) -> str:
                     time.sleep(min(.15, _remaining(deadline)))
             if _in_cooldown():
                 return 'cooldown'
+            _reload_for_new_fonts(source.parent.parent, deadline)
             try:
                 code = _export_once(source, output, deadline, tick)
                 if code == '-9074' and _recover_idle(lock_fd, deadline):

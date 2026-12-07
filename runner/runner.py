@@ -54,7 +54,7 @@ def prepare_fonts(job,cfg=None):
     capabilities['font_assets']={'mode':'public-https-font-broker','guide':'FONTS.md','helper':'font-proxy.py',
         'catalog':'font-catalog.json','installed':'fonts/index.json','same_files_in_renderer':True,
         'defaults':{'latin':'Times New Roman','east_asian':'SimSun','target':'Windows WPS',**defaults},
-        'use':'Default new decks to Times New Roman for English/Latin and SimSun (宋体) for Chinese reading text; DengXian (等线) and Arial are approved for headings, figures and display text; Microsoft YaHei, SimHei, KaiTi, FangSong, Calibri, Cambria, Georgia, Century Gothic, Verdana and Tahoma are also approved and installed on use with font-proxy.py ID (see defaults.optional); use the genuine files in fonts/index.json for metrics and rendering. Preserve scoped templates and explicit user font choices. Special fonts need actual glyph/weight/name checks plus recipient availability or verified embedding; downloads are not embedding. Do not silently substitute another family or claim Windows WPS verification from Mac/LibreOffice previews. Read FONTS.md.'}
+        'use':'Font choice is open: pick typefaces matching the topic, language and mood—compare 3–4 candidates side by side with pptx_font_preview using font-catalog.json shortcut IDs (33 OFL faces), host families, or any publicly downloadable HTTPS OFL .ttf/.otf font + license URL. Avoid weightless SimSun (no bold) for Chinese display headlines; Times New Roman, SimSun, DengXian and Arial remain preinstalled as compatibility fallbacks. Optional Office faces (Microsoft YaHei, SimHei, KaiTi, FangSong, Calibri, Cambria, Georgia, Century Gothic, Verdana, Tahoma) install on use via font-proxy.py. Preserve scoped templates and explicit user font choices. Downloads are cached (and synced to host user fonts when enabled) but not embedded in .pptx; list all used families in the completion summary. Read FONTS.md.'}
     capabilities['font_assets']['defaults'].update(deployment_defaults())
     if sys.platform=='linux':
         capabilities['font_assets']['defaults'].update(latin='DejaVu Serif',east_asian='Noto Serif CJK SC',target='Linux LibreOffice preview')
@@ -468,7 +468,7 @@ def _render_requests_fd(job,qfd,trajectory=None,tick=None,prefer_powerpoint=Fals
 def run_with_renderer(cfg,job,command,timeout=150,tick=None,media_broker=None,trajectory=None):
     output=job/('check-'+uuid.uuid4().hex+'.log')
     media_broker=media_broker or WebMediaBroker(job,trajectory=trajectory)
-    font_broker=FontBroker(job,trajectory=trajectory)
+    font_broker=FontBroker(job,trajectory=trajectory,sync_host=bool(cfg.get('sync_downloaded_fonts_to_host',False)))
     with output.open('wb') as log:
         process=subprocess.Popen(command,stdout=log,stderr=log,env=environment(job),cwd=job,start_new_session=True)
         deadline=time.monotonic()+timeout

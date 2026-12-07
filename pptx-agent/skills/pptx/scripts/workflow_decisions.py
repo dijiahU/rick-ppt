@@ -14,7 +14,7 @@ from pathlib import Path
 import posixpath
 from xml.etree import ElementTree as ET
 import zipfile
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 CATALOG = Path(__file__).resolve().parents[1] / 'assets/workflow-choices.json'
 MAX_PLAN_BYTES = 512 * 1024
@@ -120,14 +120,60 @@ def _historical_plan(plan, mode):
     return plan
 
 
-def _references(plan, expected, root, catalog):
+BORROW_ASPECTS = tuple(load_catalog()['reference']['borrow_aspects'])
+
+
+def _aspects(values):
+    if not isinstance(values, list):
+        raise ValueError('aspects must be a list')
+    for aspect in values:
+        _enum(aspect, BORROW_ASPECTS, 'aspect')
+
+
+def _aspect_part(part, field):
+    if not isinstance(part, dict):
+        raise ValueError(field + ' must contain objects')
+    _enum(part.get('aspect'), BORROW_ASPECTS, field + '.aspect')
+    if part['aspect'] == 'other' or 'custom_aspect' in part:
+        _text(part.get('custom_aspect'), field + '.custom_aspect')
+
+
+def _page_recipes(plan, expected, references):
+    if 'deck_synthesis' in plan and not isinstance(plan['deck_synthesis'], dict):
+        raise ValueError('deck_synthesis must be an object')
+    recipes = plan.get('page_recipes', [])
+    if not isinstance(recipes, list):
+        raise ValueError('page_recipes must list page recipes')
+    for recipe in recipes:
+        if not isinstance(recipe, dict):
+            raise ValueError('Each page recipe must be an object')
+        page = recipe.get('page', recipe.get('page_id'))
+        if page not in expected and not (type(page) is int and 1 <= page <= len(expected)):
+            raise ValueError('Recipe must identify a current page')
+        if 'aspects' in recipe:
+            _aspects(recipe['aspects'])
+        ids = recipe.get('reference_ids', [])
+        if not isinstance(ids, list):
+            raise ValueError('Recipe reference_ids must be a list')
+        ids = list(ids)
+        parts = recipe.get('parts_used', [])
+        if not isinstance(parts, list):
+            raise ValueError('Recipe parts_used must be a list')
+        for part in parts:
+            _aspect_part(part, 'parts_used')
+            ids.append(part.get('ref_id'))
+        if not ids or any(not isinstance(i, str) or i not in references for i in ids):
+            raise ValueError('Recipe must use registered reference IDs')
+
+
+def _references(plan, expected, root, catalog, allow_legacy):
     _text(plan['design_direction'], 'design_direction', 2400)
     entries = plan['references']
     if not isinstance(entries,list) or len(entries)>64:raise ValueError('Invalid design reference register')
     lookup={}
     for entry in entries:
         _keys(entry, ('id','kind','title','creator','source','inspection','evidence','observed','borrowed','applications'),
-              ('borrow_kind','principle','distance'))
+              ('borrow_kind','principle','distance','aspects','take','leave','why_it_works','adaptation'))
         ident=entry['id']
         if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',ident) or ident in lookup:
             raise ValueError('Missing, duplicate or unsafe reference ID')
@@ -157,14 +203,20 @@ def _references(plan, expected, root, catalog):
         if inspection=='unavailable' and (entry['borrowed'] is not None or apps):
             raise ValueError('Unavailable work cannot claim borrowed ideas or page applications')
         if entry.get('distance') is not None:
-            _enum(entry['distance'],['near','middle','far'],'reference.distance')
+            if entry['distance'] == 'near' and not allow_legacy:
+                raise ValueError('不要近距离照搬单张参考图，请拆取零件并结合本页需求做 synthesized/middle/far 融合')
+            _enum(entry['distance'], ('near', 'synthesized', 'middle', 'far'), 'reference.distance')
+        if 'aspects' in entry:
+            _aspects(entry['aspects'])
+        take = entry.get('take', [])
+        if not isinstance(take, list):
+            raise ValueError('reference.take must be a list')
+        for part in take:
+            _aspect_part(part, 'reference.take')
         if entry.get('principle') is not None:
-            _text(entry['principle'],'reference.principle',1600)
-        if apps and not entry.get('principle'):
-            raise ValueError('An applied reference must carry the advisor principle verbatim '
-                             '(pptx_study_reference curate or migrate) and the distance used: near, middle or far')
-        if apps and entry.get('distance') is None:
-            raise ValueError('Say which migration you used: distance near, middle or far')
+            _text(entry['principle'], 'reference.principle', 1600)
+        if apps and not (take or entry.get('principle')):
+            raise ValueError('An applied reference requires take or a principle')
         if apps:
             if entry['kind'] in ('artwork','design_work') and inspection not in ('local_image','hosted_visual'):
                 raise ValueError('Inspect the actual work before claiming an artistic visual application')
@@ -284,7 +336,9 @@ def _page_evidence(data):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         presentation = ET.fromstring(archive.read('ppt/presentation.xml'))
         relationships = ET.fromstring(archive.read('ppt/_rels/presentation.xml.rels'))
-        resolve = lambda parent, target: posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join(parent, target))
+        def resolve(parent, target):
+            path = unquote(urlsplit(target).path)
+            return posixpath.normpath(path.lstrip('/') if path.startswith('/') else posixpath.join(parent, path))
         targets = {item.get('Id'): resolve('ppt', item.get('Target', ''))
                    for item in relationships if item.get('TargetMode') != 'External'}
         for slide in presentation.findall(f'{{{p}}}sldIdLst/{{{p}}}sldId'):
@@ -383,7 +437,7 @@ def validate_plan(plan, outline, *, stage='planning', root=None, artifact=None,
     free_design = plan['version'] >= 4
     catalog = current if free_design else load_catalog(3)
     _keys(plan, ('version', 'task', 'pages', 'design_direction', 'references'),
-          ('template_preservation',) if free_design else ())
+          ('deck_synthesis', 'page_recipes') + (('template_preservation',) if free_design else ()))
     if free_design:
         preservation = plan.get('template_preservation')
         if not isinstance(preservation, list) or len(preservation) > 64:
@@ -409,7 +463,8 @@ def validate_plan(plan, outline, *, stage='planning', root=None, artifact=None,
         raise ValueError('Decision pages must cover the exact outline')
     if any(not isinstance(page, dict) for page in pages) or [page.get('id') for page in pages] != expected:
         raise ValueError('Decision page IDs/order must match the current outline')
-    references=_references(plan,expected,root,catalog)
+    references=_references(plan,expected,root,catalog,allow_legacy)
+    _page_recipes(plan, expected, references)
     evidence = None
     if artifact is not None:
         data = artifact if isinstance(artifact, bytes) else Path(artifact).read_bytes()
@@ -497,11 +552,11 @@ def validate_plan(plan, outline, *, stage='planning', root=None, artifact=None,
                                 import io as _io
                                 from PIL import Image as _Image
                                 if __package__:
-                                    from .native_canvas import _compressed_png
+                                    from .pptx_core.package import _slim_png
                                 else:
-                                    from native_canvas import _compressed_png
+                                    from pptx_core.package import _slim_png
                                 with _Image.open(_io.BytesIO(raw_bytes)) as _im:
-                                    _jpg = _compressed_png(_im, len(raw_bytes))
+                                    _jpg = _slim_png(_im, len(raw_bytes))
                                 if _jpg is not None:
                                     entry[1] = hashlib.sha256(_jpg).hexdigest()
                             except Exception:

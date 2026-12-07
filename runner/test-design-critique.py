@@ -42,7 +42,7 @@ class Tests(unittest.TestCase):
             for path in images:
                 with Image.open(path) as im:
                     sizes.append(im.size)
-            self.assertEqual(sizes, [(1920, 568), (2880, 1136)])
+            self.assertEqual(sizes, [(2880, 1136), (1920, 568)])  # Page sheet precedes reference sheet.
             return {'model': 'fake', 'text': 'FIX_NOW: None'}
         session.ask.side_effect = inspect
         args = dict(images=[f'r/page-{n}.png' for n in range(1, 7)], pages=list(range(1, 7)),
@@ -233,7 +233,7 @@ class Tests(unittest.TestCase):
             {'id': 'R2', 'inspection': 'read_text', 'evidence': 'references/notes.md'}]}))
         self.assertTrue(self.call(images=['r/page-1.png'])['success'])
         self.assertEqual(FakeServer.seen['images'], ['00.png', '01.png'])
-        self.assertIn('real reference examples', FakeServer.seen['prompt'])
+        self.assertIn('reference images hidden', FakeServer.seen['prompt'])
 
     def test_deck_style_reaches_the_critic(self):
         (self.job / 'deck-style.json').write_text(json.dumps({'register': 'restrained', 'colors': {'primary': '1F5FBF'}}))
@@ -455,6 +455,20 @@ class Tests(unittest.TestCase):
                                  'distance': 'middle', 'migration_page': 'middle方案4', 'evidence': './references/ref4.png'}])
         for excluded in ('paraphrased', 'near方案', 'far方案', '原句 0'):
             self.assertNotIn(excluded, prompt)
+
+    def test_synthesis_shows_preconditions_and_recipe_for_reviewed_page(self):
+        folder = self.job / 'design-study'
+        folder.mkdir()
+        row = {'take': [{'aspect': 'color_ratio', 'detail': 'gold accents'}], 'leave': ['poster title'],
+               'why_it_works': 'matte paper', 'adaptation': 'boost projection contrast'}
+        (folder / 'synthesis.json').write_text(json.dumps({'references': {'ref.jpg': row},
+            'deck_synthesis': {'rhythm_plan': 'alternate near and wide views'},
+            'page_recipes': [{'page': 1, 'synthesis_idea': 'wrong page'}, {'page': 2, 'synthesis_idea': 'actual bowl'}]}))
+        report = self.tool._borrowing_principles([({'id': 'R1', 'evidence': './ref.jpg'}, [2])])
+        for phrase in ('gold accents', 'poster title', 'matte paper', 'boost projection contrast',
+                       'alternate near and wide views', 'actual bowl'):
+            self.assertIn(phrase, report)
+        self.assertNotIn('wrong page', report)
 
 
 if __name__ == '__main__': unittest.main()

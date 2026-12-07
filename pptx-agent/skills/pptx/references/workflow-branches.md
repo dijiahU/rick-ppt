@@ -32,16 +32,21 @@
   "title": "Exact work title", "creator": "Creator (or unknown)",
   "source": "https://original.source/work", "inspection": "local_image",
   "evidence": "references/work.png", "observed": "What is visible",
-  "borrowed": "Distinctive non-generic decision taken",
-  "principle": "EXACT verbatim principle from curate/migrate in design-study/migrate.json",
-  "distance": "middle",
+  "borrowed": "Distinctive non-generic part(s) taken and adapted",
+  "take": [{"aspect": "mood_light", "detail": "What specific quality/part is kept"}],
+  "leave": ["What must NOT be copied (original subject, vertical-poster dead void, etc.)"],
+  "why_it_works": "Key precondition in the source work",
+  "adaptation": "How it is adapted for 16:9 slide screen, language, palette and real assets",
+  "distance": "synthesized",
   "applications": [{"pages": ["method"], "action": "Concrete placement, scale, crop, or seam"}]
 }
 ```
 - `kind`: `artwork` | `design_work` | `teaching` | `supplied_system`.
 - `borrow_kind`: `structure` | `visual_grammar` | `treatment` | `motif` | `mood` | `idea`.
+- `take[].aspect` (13 + `other` catch-all): `mood_light`, `color_ratio`, `texture_material`, `typography_voice`, `type_image_interplay`, `framing_crop`, `scale_hierarchy`, `layout_relation`, `whitespace_tension`, `visual_metaphor`, `graphic_device`, `info_encoding`, `rhythm_pacing`, or `other` (must supply non-empty `custom_aspect`).
+- `distance` (optional): `synthesized` | `middle` | `far` (`near` literal copying is rejected on new create plans).
 - `inspection`: `local_image` | `hosted_visual` | `read_text` | `unavailable` (then `evidence`/`borrowed` null, `applications: []`).
-- Record only works whose pixels you actually inspected. Copy `principle` verbatim (paraphrases are rejected by `candidate_save.py`).
+- Record only works whose pixels you actually inspected. Applied external references require an advisor receipt from `pptx_study_reference` (`curate` / `synthesize` / `migrate`); verbatim copying of `principle` is NOT required (supply `take` or a concise `principle`). Optional top-level `deck_synthesis` and `page_recipes` record multi-reference fusion.
 
 ## 3. Validation Checks
 `planning_commit.py` (or `workflow_decisions.py --stage planning`), then `workflow_decisions.py --stage authored --artifact YOUR_EXPORT`. Historical v1–v3 records remain readable with `--allow-legacy`.

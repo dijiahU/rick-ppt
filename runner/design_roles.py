@@ -131,7 +131,7 @@ def style_context_instruction(cfg, stage):
         'author': ('Before page 1 follow art-direction.md "Deck direction" and write deck-style.json; use its @tokens for new designs. '
                    'For the cover, key pages and closing page fill the page design sheet (see art-direction.md calibration table); follow '
                    '"Every page" for search, '
-                   +('borrowing (migrate, then apply one distance)' if reference_transfer_enabled(cfg)
+                   +('borrowing & multi-reference synthesis (curate/synthesize, taking chosen parts without near copying)' if reference_transfer_enabled(cfg)
                      else 'the reference reading')+' and render checks. '),
         'render': 'Does it match the chosen register and deck-style.json, look like a real example of this kind of deck, and stay coherent with earlier pages? ',
     }[stage]
@@ -156,15 +156,19 @@ def visual_presence_instruction(cfg, stage):
                          'with short core queries, `page`, `orientation`, `min_px=1200`, and `photo_only`, or `image_query` for '
                          'clean public web topic photos. Gather enough cohesive images to support the visual pages you plan '
                          '(skip visible stock watermarks; for non-commercial personal decks do NOT paste forced CC footers, '
-                         'and NEVER paste copyrighted design-reference captures from `references/` into slides). Use built-in '
-                         'image generation when original illustration or a bespoke visual genuinely fits better, keeping the '
-                         'deck\'s visual medium cohesive. Icons come from `pptx_icons`. '),
-            'author': ('Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
+                         'and NEVER paste copyrighted design-reference captures from `references/` into slides). When real libraries '
+                         'yield no subject-accurate, clean, tone-fitting photograph, plan async AI fallback via `pptx_generate_checked_image` '
+                         '(automatic Gemini subject + realism QA, up to 2 retries, up to the host deck image budget), keeping the '
+                         'deck\'s visual medium cohesive (never fake real news/historical proof). Icons come from `pptx_icons`. '),
+            'author': ('Fonts: compare 3–4 topic-matched candidates side-by-side via `pptx_font_preview` (shortcut `font-catalog.json`, host faces, or newly searched online OFL HTTPS URLs) on the actual deck title—avoid weightless `SimSun` for Chinese display headlines. '
+                       'Images: when no accurate real photo exists, submit `pptx_generate_checked_image(action="submit")` asynchronously while building other pages (do not substitute mismatched stand-in photos or drop visuals into bare text slides). '
+                       'Icons: pptx_icons, one consistent set, placed with native_canvas.add_icon or batch op icon in the deck palette. '
                        'Do not assemble pictograms (people, phones, calendars, gears, coins) from primitive shapes. Before placing '
                        'an anatomical or scientific figure that needs callouts, verify every named structure is visible in the '
                        'pixels and free of leftover foreign labels. Non-commercial clean canvases: do NOT paste forced CC-license '
                        'footers or redundant "AI 生成 / 生成示意 / 概念插画" small-text labels onto slides. Do NOT leave bare single-sentence '
-                       'empty slides, and do NOT slide into generic AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted cards + '
+                       'empty slides (including two- or multi-color hard-split solid canvases with only 1–2 lines), do NOT stack a later-click '
+                       'full-slide opaque rectangle covering earlier photos/content (split onto a new slide instead), and do NOT slide into generic AI defaults (unmotivated warm-cream `#F5F2EC` + pale tinted cards + '
                        'navy/terracotta or dusty-sage palettes, waxy AI faces, glass prisms/glowing wires, or conflicting mixed media). '
                        'Tool balance: compose from existing `native_batch` '
                        'primitives (including `table` and `chart`) whenever they can cleanly express the design; when a design exceeds '
@@ -218,15 +222,19 @@ def role_contract(cfg,stage):
 
 
 CURATION_INSTRUCTION = (
-    'After gathering candidate references, templates, and photos (2–16 files matching this deck\'s topic and tone), '
-    'call pptx_study_reference curate ONCE so the art director selects from contact sheets, returns refined_palette, '
-    'and records migrate.json borrowing receipts in one turn—avoid serial migrate calls. For generated photos used '
-    'prominently, still verify photographic realism at placement scale via asset_check(realism=true). ')
+    'Search widely for rich cross-domain inspiration covering ALL distinct slide roles across the deck (openers, narrative/story scenes, '
+    'evidence/comparisons, maps/timelines, quiet spreads, and closing—not just 1–2 cover images), gathering candidate references and photos '
+    '(up to 32 files per batch; call curate a second time if gathering extra mid-deck inspirations—later batches merge into synthesis.json by page). '
+    'In pptx_study_reference curate, extract borrowable parts (13 aspects + other, with take/leave/why_it_works/adaptation), return refined_palette + '
+    'one cohesive deck_synthesis + per-page multi-ref page_recipes covering EVERY slide (1..N; up to 24 recipes on very long decks) so every page '
+    'receives the same single-page design rigor without turning into clashing standalone posters. For unreviewed generated photos, verify realism '
+    'at placement scale via asset_check(realism=true) or use pptx_generate_checked_image. ')
 DETAIL_INSTRUCTION = (
-    'Before coding a key page that borrows a reference, inspect the reference pixels directly and note what actually '
-    'makes it work for this occasion: focal dominance, tonal balance, visual carrier, typography, spacing, and copy '
-    'economy suited to the viewing mode. Available native_canvas/native_batch tools include `gradient`, `shadow`, '
-    '`corner_radius`, `fill_opacity`/`stroke_opacity`, and `dash`—use only what fits the deck\'s chosen style (for '
+    'Treat EVERY slide with single-page showcase rigor: before coding each page, check its multi-ref `page_recipes` entry and inspect the '
+    'actual reference pixels to note what makes the chosen part work (focal dominance, tonal balance, visual carrier, typography, spacing, and copy '
+    'economy). If any mid-deck slide still lacks a fresh visual spark, fetch targeted extra inspiration (`pptx_inspiration` / `pptx_browse`) and run '
+    '`pptx_study_reference(synthesize=...)` (1–6 files) for that page before drawing. Available native_canvas/native_batch tools include `gradient`, '
+    '`shadow`, `corner_radius`, `fill_opacity`/`stroke_opacity`, and `dash`—use only what fits the deck\'s chosen style (for '
     'example, clean bright academic slides rarely need heavy dark panels or glassy effects). Add an optional '
     'one-sentence detail_watch in page_plan. ')
 
@@ -261,7 +269,7 @@ def role_instruction(cfg,stage):
     ]
     if transfer:
         lines.append('- ' + CURATION_INSTRUCTION.strip())
-        lines.append('- For any uncurated applied reference, call `pptx_study_reference` (`migrate`) and apply one distance (`near`/`middle`/`far`). Inspect key assets at placement crop via `asset_check` (`realism=true` for generated photos).')
+        lines.append('- For any slide needing extra targeted inspiration or uncurated applied references, fetch more references and call `pptx_study_reference` (`synthesize` with 1–6 `files`, blending chosen parts without literal `near` copying, or a second `curate` batch). Inspect key assets at placement crop via `asset_check` (`realism=true` for unreviewed generated photos).')
     if page_tools and cfg.get('_harness_transport') != 'dsh-sdk':
         lines.append('- Before building, use deck_plan to state the occasion, what the audience expects to see and how they should feel, then submit page_plan for each slide explicitly rejecting both mediocre/AI layout (`average`) and mediocre/AI palette/tints (`rejected_palette`) along with exact `page_colors` (for cover, key, and closing pages, submit the design sheet with page_plan before building).')
         lines.append('- ' + DETAIL_INSTRUCTION.strip())

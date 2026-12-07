@@ -67,6 +67,22 @@
       "motif",
       "mood",
       "idea"
+    ],
+    "borrow_aspects": [
+      "mood_light",
+      "color_ratio",
+      "texture_material",
+      "typography_voice",
+      "type_image_interplay",
+      "framing_crop",
+      "scale_hierarchy",
+      "layout_relation",
+      "whitespace_tension",
+      "visual_metaphor",
+      "graphic_device",
+      "info_encoding",
+      "rhythm_pacing",
+      "other"
     ]
   }
 }

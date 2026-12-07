@@ -12,6 +12,7 @@ try:
 except ImportError:
     from .pptx_core import portable_lock as fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -24,19 +25,19 @@ from lxml import etree
 if __package__:
     from . import deck_style
     from .page_design import scoped, read
-    from .pptx_core.common import NS, PptxError, sha256
+    from .pptx_core.common import NS, PptxError, parse, part_path, sha256
     from .pptx_core.package import select, export
-    from .pptx_core.relationships import rels_part, resolve_target
+    from .pptx_core.relationships import relationships, rels_part, resolve_target, slide_parts
     from .workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from .layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
+    from .layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues, _box, _overlap
 else:
     import deck_style
     from page_design import scoped, read
-    from pptx_core.common import NS, PptxError, sha256
+    from pptx_core.common import NS, PptxError, parse, part_path, sha256
     from pptx_core.package import select, export
-    from pptx_core.relationships import rels_part, resolve_target
+    from pptx_core.relationships import relationships, rels_part, resolve_target, slide_parts
     from workflow_decisions import validate_plan, MAX_PLAN_BYTES
-    from layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues
+    from layout_checks import LAYOUT_CLUE_KINDS, background, is_cream, plain_pages, slide_size, surface_audit, layout_clues, _box, _overlap
 
 ALLOW_CREAM = ('米白', '奶油', '象牙', '米色', 'cream', 'ivory', 'beige')
 # Fonts that ship with Windows and Office for Mac (fonts.md); anything else falls back on recipients' machines.
@@ -632,12 +633,17 @@ def unreviewed_references(plan, root):
     refs = [r for r in plan.get('references') or [] if isinstance(r, dict) and r.get('applications')]
     if not refs:
         return [], []
-    path = scoped(root, RECEIPTS)
-    try:
-        rows = json.loads(read(root, RECEIPTS, 400000)) if path.exists() else {}
-    except (OSError, ValueError):
-        rows = {}
-    seen = {_reference_key(k): v for k, v in rows.items() if isinstance(v, dict)}
+    seen = {}
+    for name in (RECEIPTS, 'design-study/synthesis.json'):
+        try:
+            rows = json.loads(read(root, name, 4 * 1024 * 1024))
+        except (OSError, ValueError):
+            continue
+        if name.endswith('synthesis.json') and isinstance(rows, dict):
+            rows = rows.get('references', {})
+        if isinstance(rows, dict):
+            seen.update({_reference_key(k): v for k, v in rows.items() if isinstance(v, dict)
+                         and (v.get('status') == 'reviewed' or _reference_key(k) not in seen)})
     missing, fallback = [], []
     for ref in refs:
         source = _receipt_key(ref, seen)
@@ -709,6 +715,203 @@ def poster_move_gaps(root, count):
     return sorted(set(gaps))
 
 
+def _click_entrances(tree):
+    """Map shape/group IDs to their first entrance in the main click sequence."""
+    steps = {}
+    main = tree.find('.//p:timing//p:cTn[@nodeType="mainSeq"]/p:childTnLst', NS)
+    if main is None:
+        return steps
+    click = 0
+    for group in main:
+        effects = group.xpath('descendant-or-self::p:cTn[@presetClass]', namespaces=NS)
+        if any(e.get('nodeType') == 'clickEffect' for e in effects):
+            click += 1
+        for effect in effects:
+            if effect.get('presetClass') == 'entr':
+                for target in effect.findall('.//p:spTgt', NS):
+                    if target.find('p:txEl', NS) is None:  # A paragraph entrance does not reveal its shape fill.
+                        steps.setdefault(target.get('spid'), click)
+    return steps
+
+
+def _opaque_rectangle(shape):
+    props = shape.find('p:spPr', NS)
+    if props is None or props.find('a:custGeom', NS) is not None:
+        return False
+    geometry = props.find('a:prstGeom', NS)
+    if geometry is not None and geometry.get('prst') != 'rect':
+        return False
+    solid = props.find('a:solidFill', NS)
+    colors = [solid] if solid is not None else props.findall('a:gradFill/a:gsLst/a:gs', NS)
+    for color in colors:
+        if not len(color):
+            return False
+        alpha = 100000
+        for transform in color[0]:
+            if transform.tag == '{%s}alpha' % NS['a']:
+                alpha = int(transform.get('val'))
+            elif transform.tag == '{%s}alphaMod' % NS['a']:
+                alpha = min(100000, alpha * int(transform.get('val')) / 100000)
+            elif transform.tag == '{%s}alphaOff' % NS['a']:
+                alpha = min(100000, max(0, alpha + int(transform.get('val'))))
+        if alpha < 90000:
+            return False
+    return bool(colors)
+
+
+def _inherited_boxes(root, slide):
+    """Placeholder geometry may live on the layout or its master."""
+    part = slide
+    layouts = {}
+    masters = {}
+    for kind, placeholders in (('slideLayout', layouts), ('slideMaster', masters)):
+        part = next((r['resolved'] for r in relationships(root, part)
+                     if not r['external'] and r['type'].endswith('/' + kind)), None)
+        if part is None:
+            break
+        for sp in parse(part_path(root, part)).findall('p:cSld/p:spTree/p:sp', NS):
+            ph = sp.find('p:nvSpPr/p:nvPr/p:ph', NS)
+            if ph is not None:
+                role = ph.get('type', 'obj')
+                key = ph.get('idx', '0') if kind == 'slideLayout' else role
+                placeholders[key] = (_box(sp), role)
+    return {idx: box or masters.get(role, (None,))[0] for idx, (box, role) in layouts.items()}
+
+
+def _rotate_points(points, transform, box):
+    if transform is None:
+        return points
+    angle = math.radians(int(transform.get('rot', '0')) / 60000)
+    flip_x = -1 if transform.get('flipH') in ('1', 'true') else 1
+    flip_y = -1 if transform.get('flipV') in ('1', 'true') else 1
+    if not angle and flip_x == flip_y == 1:
+        return points
+    mx, my = box[0] + box[2] / 2, box[1] + box[3] / 2
+    c, s = math.cos(angle), math.sin(angle)
+    return [(mx + (x-mx)*flip_x*c - (y-my)*flip_y*s, my + (x-mx)*flip_x*s + (y-my)*flip_y*c)
+            for x, y in points]
+
+
+def _signed_area(poly):
+    return 0.5 * sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+                     for i in range(len(poly))) if len(poly) >= 3 else 0.0
+
+
+def _ccw(poly):
+    return list(reversed(poly)) if _signed_area(poly) < 0 else list(poly)
+
+
+def _clip_convex(subject, clipper):
+    """Exact Sutherland-Hodgman intersection of two convex polygons."""
+    out = _ccw(subject)
+    clip = _ccw(clipper)
+    for i in range(len(clip)):
+        if not out:
+            return []
+        ax, ay = clip[i]
+        bx, by = clip[(i + 1) % len(clip)]
+        ex, ey = bx - ax, by - ay
+        inp = out
+        out = []
+        s = inp[-1]
+        s_in = ex * (s[1] - ay) - ey * (s[0] - ax) >= 0
+        for e in inp:
+            e_in = ex * (e[1] - ay) - ey * (e[0] - ax) >= 0
+            if e_in:
+                if not s_in:
+                    dx, dy = e[0] - s[0], e[1] - s[1]
+                    denom = ex * dy - ey * dx
+                    if denom:
+                        t = (ex * (ay - s[1]) - ey * (ax - s[0])) / denom
+                        out.append((s[0] + t * dx, s[1] + t * dy))
+                out.append(e)
+            elif s_in:
+                dx, dy = e[0] - s[0], e[1] - s[1]
+                denom = ex * dy - ey * dx
+                if denom:
+                    t = (ex * (ay - s[1]) - ey * (ax - s[0])) / denom
+                    out.append((s[0] + t * dx, s[1] + t * dy))
+            s, s_in = e, e_in
+    return out
+
+
+def _poly_overlap(poly_a, poly_b):
+    return abs(_signed_area(_clip_convex(poly_a, poly_b)))
+
+
+def _overlay_shapes(shapes, clicks, root, slide):
+    inherited = None
+    for node in shapes.iter('{%s}sp' % NS['p'], '{%s}pic' % NS['p']):
+        info = node.find('*/p:cNvPr', NS)
+        if info is None:
+            continue
+        box = _box(node)
+        if box is None:
+            ph = node.find('*/p:nvPr/p:ph', NS)
+            if ph is None:
+                continue
+            if inherited is None:
+                inherited = _inherited_boxes(root, slide)
+            box = inherited.get(ph.get('idx', '0'))
+        if box is None or min(box[2:]) <= 0:
+            continue
+        x, y, w, h = box
+        points = _rotate_points([(x,y), (x+w,y), (x+w,y+h), (x,y+h)], node.find('p:spPr/a:xfrm', NS), box)
+        area = w * h
+        step = clicks.get(info.get('id'), 0)
+        for group in node.iterancestors('{%s}grpSp' % NS['p']):
+            parent = group.find('p:nvGrpSpPr/p:cNvPr', NS)
+            if parent is not None:
+                step = max(step, clicks.get(parent.get('id'), 0))
+            xf = group.find('p:grpSpPr/a:xfrm', NS)
+            outer = _box(group)
+            if xf is None or outer is None:
+                continue
+            off, ext = xf.find('a:chOff', NS), xf.find('a:chExt', NS)
+            if off is None or ext is None or min(int(ext.get('cx')), int(ext.get('cy'))) <= 0:
+                continue
+            sx, sy = outer[2] / int(ext.get('cx')), outer[3] / int(ext.get('cy'))
+            points = [(outer[0] + (px-int(off.get('x'))) * sx, outer[1] + (py-int(off.get('y'))) * sy)
+                      for px, py in points]
+            points = _rotate_points(points, xf, outer)
+            area *= sx * sy
+        xs, ys = zip(*points)
+        bounds = (min(xs), min(ys), max(xs)-min(xs), max(ys)-min(ys))
+        if min(bounds[2:]) > 0 and area > 0:
+            yield node, info, step, points, area
+
+
+def _full_slide_overlays(workspace):
+    root = Path(workspace) if isinstance(workspace, (str, os.PathLike)) else workspace.root
+    size = slide_size(parse(part_path(root, 'ppt/presentation.xml')))
+    frame_poly = [(0.0, 0.0), (float(size[0]), 0.0), (float(size[0]), float(size[1])), (0.0, float(size[1]))]
+    for page, part in enumerate(slide_parts(root), 1):
+        tree = parse(part_path(root, part))
+        clicks = _click_entrances(tree)
+        shapes = tree.find('p:cSld/p:spTree', NS)
+        if not clicks or shapes is None:
+            continue
+        earlier = []
+        for shape, info, click, points, area in _overlay_shapes(shapes, clicks, root, part):
+            sid = info.get('id')
+            is_shape = shape.tag == '{%s}sp' % NS['p']
+            coverage = _poly_overlap(points, frame_poly) / (size[0] * size[1])
+            if click and is_shape and coverage >= 0.65 and _opaque_rectangle(shape):
+                covered = [(picture, chars) for step, e_pts, e_area, picture, chars in earlier
+                           if step < click and _poly_overlap(e_pts, points) >= e_area * 0.5]
+                if any(pic for pic, _ in covered) or len(covered) >= 2 or any(ch >= 6 for _, ch in covered):
+                    yield click, {'slide': page, 'shape_id': sid, 'name': info.get('name') or sid,
+                                  'coverage': round(coverage, 3), 'occluded_count': len(covered)}
+            picture = shape.tag == '{%s}pic' % NS['p']
+            chars = sum(len(''.join((t.text or '').split())) for t in shape.findall('.//a:t', NS)) if is_shape else 0
+            if picture or chars > 0:
+                earlier.append((click, points, area, picture, chars))
+
+
+def find_full_slide_click_overlays(workspace):
+    return [hit for _, hit in _full_slide_overlays(workspace)]
+
+
 def save_candidate(task_root, workspace, output, *, allow_legacy=False):
     root = Path(task_root).resolve(strict=True)
     ws = select(scoped(root, workspace))
@@ -731,6 +934,12 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
         if new_deck:
             scoped(root, deck_style.FILE)
             deck_style.load(root, require_quiet=True)
+        overlays = find_full_slide_click_overlays(ws.root)
+        if overlays:
+            click_numbers = {(h['slide'], h['shape_id']): n for n, h in _full_slide_overlays(ws.root)}
+            raise ValueError('；'.join(
+                f"第 {h['slide']} 页对象 {h['name']} 的不透明遮罩覆盖 {h['coverage']:.1%}，"
+                f"请将第 {click_numbers[h['slide'], h['shape_id']]} 击内容拆分为独立一页" for h in overlays))
         # A new path is created by native export; existing exports are immutable.
         artifact = export(ws, destination)
         with artifact.open('rb') as stream, zipfile.ZipFile(stream) as archive:
@@ -799,21 +1008,10 @@ def save_candidate(task_root, workspace, output, *, allow_legacy=False):
                              'decision-plan.json with the decision you borrow, apply it where this content needs it, '
                              'then save again. For a supplied-only brief, set task.research to supplied_only.')
         missing, self_worked = unreviewed_references(plan, root) if new_deck and has_plan else ([], [])
-        paraphrased = paraphrased_principles(plan, root) if new_deck and has_plan else []
-        if paraphrased:
-            raise ValueError('These references record a paraphrase of the advisor principle: '
-                             + ', '.join(paraphrased) + '. Copy the advisor sentence from '
-                             'design-study/migrate.json into the reference\'s "principle" word for word, '
-                             'say which migration you used in "distance" (near/middle/far), and build the '
-                             'page from that sentence: a rewritten summary drops the relation the borrowing '
-                             'depends on, and the page follows the summary.')
         if missing:
             raise ValueError('These applied references were never read by the borrowing advisor: '
-                             + ', '.join(missing) + '. Call pptx_study_reference with '
-                             'migrate={"file": "<that path>", "page_job": "<what the page must let the audience '
-                             'see>", "content": "<the page\'s actual facts>"}. It returns the decision (what an '
-                             'ordinary version of this page would not do), the principle, and near / middle / far '
-                             'versions of your page; apply one of them, then save again.')
+                             + ', '.join(missing) + '. Call pptx_study_reference curate, synthesize or migrate. '
+                             'Record what to take and leave and how its preconditions change on this page.')
         try:
             skeleton = skeleton_report(artifact) if new_deck else {'runs': [], 'same_opener': []}
         except (KeyError, ValueError, etree.XMLSyntaxError, zipfile.BadZipFile):

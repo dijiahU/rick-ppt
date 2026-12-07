@@ -251,7 +251,8 @@ class ArtDirectorSession:
                     attempt_index += 1
                     observation = ExternalTurn(self.trajectory, session_id=self.session_id, retry_of=retry_of,
                                                stage=stage, attempt_index=attempt_index, phase_id=phase_id,
-                                               slot={'curate': 'advisor', 'migrate': 'advisor', 'realism': 'critique',
+                                               slot={'curate': 'advisor', 'migrate': 'advisor', 'synthesize': 'advisor',
+                                                     'realism': 'critique', 'image_qa': 'critique',
                                                      'critique': 'critique', 'director': 'director'}.get(stage, self.slot), persistent=True)
                     observation.prepare('agy_cli', self.config['model'], prompt, schema, staged, 'host_staged_for_read')
                     retry_of = observation.identity['request_id']

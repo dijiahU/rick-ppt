@@ -366,6 +366,10 @@ class DurableOptionalTests(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('designer_durable_fixture',Path(__file__).with_name('test-repair-recovery.py'))
   m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
   fixture=m.RepairRecoveryTests(methodName='runTest');fixture.setUp();self.addCleanup(fixture.doCleanups)
+  # Reuse on the second recovery opens the frozen artifact with the real copyright guard.
+  if completed:
+   fixture.original=(ROOT/'pptx-agent/skills/pptx/assets/blank.pptx').read_bytes()
+   (fixture.job/'original.pptx').write_bytes(fixture.original)
   original=m.findings
   def optional(*a,**k):
    v=original(*a,**k);v['review_mode']='substantive';v['content']['findings'][0]['severity']='suggestion'
@@ -416,9 +420,7 @@ class DurableOptionalTests(unittest.TestCase):
   self.assertTrue((run.job/'repaired.pptx').is_file())
   # A further process loss reuses the committed, reviewed delivery itself.
   recovered,bridge,reporter=f.restore()
-  # This fixture deliberately uses non-ZIP plumbing bytes. Native package
-  # validation is independently exercised by NativeBaselineTests below.
-  with patch('office_policy.validate_delivery'):result,review=f.execute(recovered,bridge,reporter)
+  result,review=f.execute(recovered,bridge,reporter)
   self.assertEqual(result['artifact'],f.original);self.assertTrue(result['reused_validated_delivery'])
   self.assertEqual(recovered.review.call_count,0)
  def test_resumed_optional_pause_keeps_recovery_pending(self):

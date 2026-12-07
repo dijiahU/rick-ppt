@@ -99,7 +99,7 @@ class CollageTests(unittest.TestCase):
                                                                 'pages': [{'id': i} for i in ids]}))
         findings = self.job / 'review.json'
         review = {'round': 1, 'input_revision': 0, 'artifact_sha256': 'a'*64, 'review_mode': 'substantive',
-                  'content': {'findings': []}, 'visual': {'reference_verdicts': [{'reference_id':'R1','verdict':'copied'}],
+                  'content': {'findings': []}, 'visual': {'reference_verdicts': [{'reference_id':'R1','verdict':'over_copied'}],
                   'design_assessment': {'primary_findings':['V']}, 'findings': [
                       {'id':'V','severity':'required','pages':[3], 'route':'native_repair',
                        'observation':'Small caption under the diagram.'}]}}
@@ -121,10 +121,10 @@ class CollageTests(unittest.TestCase):
             self.assertIn('SIDE-BY-SIDE VISUAL GAP SHEET(S) ATTACHED', prompt)
             self.assertIn('SLIDE-TO-NOTES SYNC', prompt)
             review['visual']['findings'] = []
-            for verdict in ('partial', 'copied', 'generic', 'dropped', 'transferred'):
+            for verdict in ('partial', 'over_copied', 'clashed', 'generic', 'dropped', 'synthesized'):
                 review['visual']['reference_verdicts'][0]['verdict'] = verdict
                 prompt, images = repair()
-                self.assertEqual(len(images), 3 if verdict in ('partial', 'copied', 'generic') else 1)
+                self.assertEqual(len(images), 3 if verdict in ('partial', 'over_copied', 'clashed', 'generic') else 1)
                 self.assertNotIn(self.job/'repair-gap-r1/gap-page-2.jpg', images)
             review['visual']['findings'] = [{'id':'V','severity':'suggestion','pages':[3],'route':'native_repair'}]
             retry_images = repair()[1]

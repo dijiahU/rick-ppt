@@ -61,3 +61,36 @@ def test_cleanup_removes_old_blocks_without_adding_reference_notes(reference_tas
     before = first.read_bytes(), third.read_bytes()
     assert tool.apply(ws.root, plan, outline, root=tmp_path)['pages_updated'] == []
     assert (first.read_bytes(), third.read_bytes()) == before
+
+
+def test_synthesis_plan_validates_parts_sources_and_legacy_distance(reference_task, tmp_path):
+    ws, plan, outline = reference_task
+    options = dict(root=tmp_path, require_click_reveal=False)
+    ref = plan['references'][0]
+    del ref['principle'], ref['distance']
+    take = {'aspect': 'other', 'custom_aspect': 'paper lift', 'detail': 'a fine lifted edge'}
+    ref.update(take=[take], aspects=['texture_material'], leave=['poster subject'],
+               adaptation='lift the chart legend', why_it_works='real paper')
+    plan.update(deck_synthesis={'color_ratio': '70/25/5'}, page_recipes=[
+        {'page': 1, 'parts_used': [{'ref_id': 'R1', **take}]}])
+    validate_plan(plan, outline, allow_legacy=False, **options)
+    ref['distance'] = 'near'
+    with pytest.raises(ValueError, match='不要近距离照搬'):
+        validate_plan(plan, outline, allow_legacy=False, **options)
+    validate_plan(plan, outline, allow_legacy=True, **options)
+    del ref['distance']
+    del take['custom_aspect']
+    with pytest.raises(ValueError, match='custom_aspect'):
+        validate_plan(plan, outline, **options)
+    take['custom_aspect'] = 'paper lift'
+    ref['aspects'] = ['unknown']
+    with pytest.raises(ValueError, match='aspect'):
+        validate_plan(plan, outline, **options)
+    ref['aspects'] = ['color_ratio']
+    plan['page_recipes'][0]['parts_used'][0]['ref_id'] = 'R2'
+    with pytest.raises(ValueError, match='registered reference IDs'):
+        validate_plan(plan, outline, **options)
+    del plan['page_recipes']
+    ref['take'] = []
+    with pytest.raises(ValueError, match='take or a principle'):
+        validate_plan(plan, outline, **options)

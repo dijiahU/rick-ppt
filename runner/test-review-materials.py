@@ -34,12 +34,15 @@ class ReviewMaterialsTests(unittest.TestCase):
         (self.root / 'design-references.json').write_text(json.dumps({'references': [
             {'id': 'R1', 'review_image': 'design-reference-images/R1.jpg',
              'principle': 'the band is the same colour as the sky', 'borrowed': 'AUTHOR SUMMARY',
-             'decision': 'ADVISOR VERDICT'}]}))
+             'take': [{'aspect': 'color_ratio', 'detail': 'sky blue'}], 'leave': ['poster margins'],
+             'adaptation': 'wider crop', 'decision': 'ADVISOR VERDICT'}]}))
         prompt, images = prepare_review_materials(self.root, 'visual')
         self.assertIn('design-reference-images/R1.jpg', images)
         self.assertIn('reference_verdicts', prompt)
         self.assertIn('the band is the same colour as the sky', prompt)
-        self.assertIn('Inspect the candidate and reference pictures before', prompt)
+        self.assertLess(prompt.index('with the reference images hidden'), prompt.index('give reference_verdicts'))
+        for word in ('sky blue', 'poster margins', 'wider crop', 'over_copied', 'clashed'):
+            self.assertIn(word, prompt)
         self.assertNotIn('ADVISOR VERDICT', prompt)
         self.assertNotIn('AUTHOR SUMMARY', prompt, 'the author summary must not reach the reviewer')
         _, blind = prepare_review_materials(self.root, 'content-first')

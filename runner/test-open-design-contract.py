@@ -113,10 +113,10 @@ class OpenDesignTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'native behavior'):
                 self.check(plan(),stage='authored',artifact=rewrite(data,{'ppt/slides/slide9.xml':body}))
 
-    def test_art_record_cannot_replace_actual_notes_or_claim_unviewed_work(self):
+    def test_art_record_can_stay_in_plan_but_cannot_claim_unviewed_work(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);p=plan();entry=f.DecisionTests().reference(root);p['references']=[entry]
-            with self.assertRaisesRegex(ValueError,'Final slide notes'):self.check(p,root=root,stage='authored',artifact=f.deck(clicks=True))
+            self.assertEqual(self.check(p,root=root,stage='authored',artifact=f.deck(clicks=True))['references_recorded'], 1)
             entry.update(inspection='read_text',evidence='Only a description')
             with self.assertRaisesRegex(ValueError,'actual work'):self.check(p,root=root)
 

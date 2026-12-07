@@ -345,6 +345,27 @@ def _legacy_layout_clues(slide, tree, size, number):
     return clues
 
 
+def _is_flat_backdrop_band(node, box, size):
+    """Unlabelled solid-fill full-bleed bands (e.g. 2- or 3-color hard splits) do not rescue a bare slide."""
+    sp_pr = node.find(P + 'spPr')
+    if sp_pr is None or sp_pr.find(A + 'custGeom') is not None or sp_pr.find(A + 'blipFill') is not None:
+        return False
+    preset = sp_pr.find(A + 'prstGeom')
+    prst = preset.get('prst') if preset is not None else 'rect'
+    if prst != 'rect':
+        return False
+    if sp_pr.find(A + 'solidFill') is None and sp_pr.find(A + 'gradFill') is None:
+        return False
+    ln = sp_pr.find(A + 'ln')
+    if ln is not None and ln.find(A + 'noFill') is None and ln.find(A + 'solidFill') is not None:
+        return False
+    width, height = size
+    x, y, w, h = box
+    full_w = w >= 0.85 * width and h >= 0.12 * height and x <= 0.1 * width
+    full_h = h >= 0.85 * height and w >= 0.12 * width and y <= 0.1 * height
+    return full_w or full_h
+
+
 def _bare_slide(slide, shapes, size, number):
     if number is not None and number < 2:
         return []
@@ -356,11 +377,16 @@ def _bare_slide(slide, shapes, size, number):
     page_area = width * height
     frame = (0, 0, width, height)
     char_counts = []
+    backdrop_bands = 0
     for node, box in shapes:
         _, y, w, h = box
         text = _text(node) if node.tag == P+'sp' else ''
         if not text and _overlap(box, frame) >= 0.9 * page_area:
             continue
+        if not text and node.tag == P+'sp' and _is_flat_backdrop_band(node, box, size):
+            backdrop_bands += 1
+            if backdrop_bands <= 4:
+                continue
         if y >= height * 0.86 and (h <= height * 0.035 or max(_sizes(node) or [99]) <= 12):
             continue
         if text:
@@ -373,7 +399,8 @@ def _bare_slide(slide, shapes, size, number):
                     or (prst not in ('line', 'lineInv', 'straightConnector1') and w * h >= 0.03 * page_area)):
                 return []
     count, chars = len(char_counts), sum(char_counts)
-    if chars <= 45 and (count <= 2 or (count <= 4 and sum(n >= 8 for n in char_counts) <= 1)):
+    if (chars <= 45 and (count <= 2 or (count <= 4 and sum(n >= 8 for n in char_counts) <= 1))) or (
+            backdrop_bands >= 1 and chars <= 70 and count <= 5):
         return [{'kind': 'bare_slide', 'object': 'page',
                  'detail': f'{count} body text boxes, {chars} non-whitespace characters'}]
     return []

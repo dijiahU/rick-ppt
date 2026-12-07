@@ -57,16 +57,16 @@ STARTER_IDS=tuple(LINUX_SYSTEM_FONTS) if os.sys.platform=='linux' else tuple(SYS
 SYSTEM_FONTS={**SYSTEM_FONTS,**OPTIONAL_SYSTEM_FONTS}  # all host faces; only STARTER_IDS are preinstalled
 
 def deployment_defaults(platform=None):
+    optional = ('Choose candidates for the subject, language, and actual slide text, then compare them with '
+                'pptx_font_preview. Use font-proxy.py with a catalog ID, an installed family, or a verified OFL '
+                'font URL to acquire the actual files. List the families used so recipients can install missing fonts.')
     if (platform or os.sys.platform)=='linux':
-        return {'latin':'DejaVu Serif','east_asian':'Noto Serif CJK SC','target':'Linux LibreOffice preview'}
+        return {'latin':'DejaVu Serif','east_asian':'Noto Serif CJK SC','target':'Linux LibreOffice preview',
+                'optional':optional}
     return {'latin':'Times New Roman','east_asian':'SimSun','target':'Windows WPS',
-            'display_east_asian':'DengXian (等线: light, regular, bold) for headings, figures and display text',
+            'display_east_asian':'Compare faces with a real display weight, e.g. DengXian (等线). SimSun is a reading face.',
             'display_latin':'Arial for Latin numerals and labels',
-            'optional':'Font choice is open: any other family suits when it serves the language, register or requested '
-                       'style (Japanese text in a Japanese face such as Yu Mincho, Yu Gothic or Hiragino; a handwriting or '
-                       'bitmap face for a requested hand-drawn or pixel style). Install the actual file so previews match '
-                       '(font-proxy.py host --family NAME, or a catalog ID such as microsoft-yahei-regular, kaiti-regular) '
-                       'and list every family used in the completion summary; recipients are told to install missing fonts'}
+            'optional':optional}
 
 def system_font_candidates(font_id):
     if font_id in LINUX_SYSTEM_FONTS:return [Path(LINUX_SYSTEM_FONTS[font_id][1])]
@@ -81,6 +81,12 @@ def catalog_path():
 
 def catalog():
     return json.loads(catalog_path().read_text())
+
+def catalog_summary():
+    data=catalog(); groups={}
+    for item in data['fonts']:
+        groups.setdefault(item['role'],[]).append(item['id'])
+    return '\n'.join([data['selection'], *(f"{role}: {', '.join(ids)}" for role,ids in groups.items())])
 
 def scoped(root,name):
     root=Path(root).resolve(strict=True);path=root/name
@@ -143,10 +149,17 @@ def inspect(data,text=''):
         cmap=font.getBestCmap() or {};weight=font['OS/2'].usWeightClass;bits=font['OS/2'].fsType
         if not cmap or not 1<=weight<=1000:raise ValueError('Invalid font metadata')
         missing=sorted({c for c in text if not c.isspace() and ord(c) not in cmap})
-        return {'family':family,'style':style,'weight':weight,'format':'otf' if data[:4]==b'OTTO' else 'ttf',
+        return {'family':family,'typographic_family':names.getDebugName(16),'full_name':names.getDebugName(4),
+                'style':style,'weight':weight,'format':'otf' if data[:4]==b'OTTO' else 'ttf',
                 'glyphs':len(cmap),'embedding_flags':bits,'subsetting_allowed':not bool(bits & 0x100),
                 'editable_embedding_allowed':not bool(bits & 0x206),'missing_characters':missing,
                 'sha256':hashlib.sha256(data).hexdigest(),'size':len(data)}
+
+def check_download_family(meta,family):
+    names = {name.strip().casefold() for key in ('family','typographic_family','full_name')
+             if (name := meta.get(key)) and name.strip()}
+    if not isinstance(family,str) or family.strip().casefold() not in names:
+        raise ValueError('Downloaded family differs from requested family')
 
 def static_font(data,weight):
     from fontTools.ttLib import TTFont
@@ -161,7 +174,10 @@ def static_font(data,weight):
 
 def direct_download(url):
     # Standalone catalog URLs only. Production injects its pinned public-HTTPS broker.
-    if urlsplit(url).scheme!='https' or urlsplit(url).hostname!='raw.githubusercontent.com':raise ValueError('Standalone downloads use the official catalog; use host broker for another source')
+    link=urlsplit(url)
+    lxgw_release=(link.netloc=='github.com' and link.path.startswith('/lxgw/LxgwWenKai/releases/download/')
+                  and any(item['url']==url for item in catalog()['fonts']))
+    if link.scheme!='https' or (link.netloc!='raw.githubusercontent.com' and not lxgw_release):raise ValueError('Standalone downloads use the official catalog; use host broker for another source')
     with urlopen(url,timeout=60) as response:
         if urlsplit(response.geturl()).scheme!='https':raise ValueError('HTTPS required')
         data=response.read(MAX_FONT+1)
@@ -176,11 +192,23 @@ def install(root,font_id,*,downloader=direct_download,descriptor=None,text=''):
     if existing:
         meta=inspect(read(root,existing['file']),text)
         if meta['sha256']!=existing['sha256']:raise ValueError('Installed font changed; refusing silent substitution')
+        if descriptor:
+            if existing.get('license')!='OFL-1.1':raise ValueError('Host font IDs cannot be replaced by a download descriptor')
+            check_download_family(meta,descriptor.get('family'))
+            expected={'requested_url':descriptor.get('url'),'requested_license_url':descriptor.get('license_url'),
+                      'requested_weight':descriptor.get('weight',400)}
+            if any(key in existing and existing[key]!=value for key,value in expected.items()):
+                raise ValueError('Installed font ID already has a different download descriptor')
         return {**existing,'missing_characters':meta['missing_characters'],'cache_hit':True}
-    if font_id in SYSTEM_FONTS or font_id in LINUX_SYSTEM_FONTS:
+    if font_id in SYSTEM_FONTS or (
+        font_id in LINUX_SYSTEM_FONTS
+        and (os.sys.platform=='linux' or any(p.is_file() for p in system_font_candidates(font_id)))
+    ):
         if descriptor:raise ValueError('Host font IDs cannot be replaced by a download descriptor')
         return install_system_font(root,font_id,text=text)
     spec=descriptor or next((x for x in catalog()['fonts'] if x['id']==font_id),None)
+    if not spec and font_id in LINUX_SYSTEM_FONTS:
+        return install_system_font(root,font_id,text=text)
     if not spec:raise ValueError('Unknown font; supply a direct official font URL and OFL license URL')
     license_data,license_url,_=downloader(spec['license_url'])
     if len(license_data)>128*1024:raise ValueError('Font license exceeds size limit')
@@ -189,12 +217,13 @@ def install(root,font_id,*,downloader=direct_download,descriptor=None,text=''):
     original,source_url,_=downloader(spec['url'])
     data=static_font(original,spec.get('weight',400));meta=inspect(data,text)
     if sum(x.get('size',0) for x in index['fonts'])+len(data)>MAX_TOTAL or len(index['fonts'])>=32:raise ValueError('Task font limit reached')
-    if descriptor and spec.get('family') not in (meta['family'],):raise ValueError('Downloaded family differs from requested family')
+    if descriptor:check_download_family(meta,spec.get('family'))
     filename='fonts/'+font_id+'-'+meta['sha256'][:12]+'.'+meta['format']
     license_file='fonts/'+font_id+'-OFL.txt'
     record={**meta,'id':font_id,'file':filename,'license_file':license_file,'license':'OFL-1.1','license_url':license_url,
             'license_sha256':hashlib.sha256(license_data).hexdigest(),'source_url':source_url,'source_page':spec.get('source_page',source_url),
-            'source_sha256':hashlib.sha256(original).hexdigest(),'instantiated_static':data!=original}
+            'source_sha256':hashlib.sha256(original).hexdigest(),'instantiated_static':data!=original,
+            'requested_url':spec['url'],'requested_license_url':spec['license_url'],'requested_weight':spec.get('weight',400)}
     record.pop('missing_characters')
     publish(root,filename,data);publish(root,license_file,license_data)
     index['fonts'].append(record);publish(root,'fonts/index.json',json.dumps(index,ensure_ascii=False,indent=2).encode())

@@ -159,7 +159,7 @@ DIRECTOR_SCHEMA = {
         'outside_reference_directions': {
             'type': 'array',
             'minItems': 2,
-            'maxItems': 4,
+            'maxItems': 6,
             'items': {'type': 'string', 'maxLength': 360},
         },
         'vault_inspirations': {
@@ -238,6 +238,9 @@ Write all human-readable fields in {language} (keep proper names, code, and hex 
 User request:
 {req_json}
 {attachments}{vault_block}
+Compose around the real material. Choose parts across references and check the original conditions in 16:9.
+Treat a single colour or hard-cut blocks of several colours holding only one or two lines without imagery or accomplished display typography as bare_slide. An opaque click cover hiding the underlying hero is a required fix. Judge the canvas with references hidden before assessing synthesis.
+
 Creative mandate & guardrails:
 1. **One topic, one yardstick — decode THIS subject's own nature FIRST (`core_concept` + `blind_genre_test`)**:
    - **Never force a topic into a rigid preset bucket** (e.g. "TED/live talk = dark blue-black", "lifestyle = must be warm", "serious = must be dry"). Not all talks, stories, courses, or arts share one mood! Instead, derive this specific deck's coordinates fresh from its **subject matter, speaker voice, sensory world, audience, and occasion**:
@@ -272,7 +275,7 @@ Creative mandate & guardrails:
    - `research_needs`: Specify exact verified facts/numbers, real examples, and distinct photography/visual leads (never invent unverified facts—flag what needs verification).
 4. **Live outside reference search directions (`outside_reference_directions`)**:
    - Remember: you are writing this initial blueprint *before* seeing external reference images—and in Turn 2 curation you will inspect real captured pages/pins and **upgrade** these ideas with your eyes open!
-   - Propose 2–4 sharp, non-generic search directions targeted to the **best-fit lane** of our curated inspiration library (pick only what genuinely suits *this* topic—do NOT list everything!):
+   - Propose 2–6 sharp, non-generic search directions covering the deck's distinct page roles (openers, key scenes/stories, evidence/comparisons, maps/timelines, quiet spreads, closing) targeted to the **best-fit lane** of our curated inspiration library (pick only what genuinely suits *this* topic—do NOT list everything!):
      - *Cinema 16:9 stills, lighting & color grading*: `Film-Grab` (`film-grab.com`, JSON API), `Shot.cafe`, `StudioBinder`, `Frame.io Blog`
      - *Documentary, fine-art photography & color processing*: `World Press Photo`, `1x.com`, `PIXLS.US Play Raw` (JSON API)
      - *Editorial, print, typography & brand systems*: `BP&O` (JSON API), `The Brand Identity`, `Fonts In Use`, `It's Nice That`, `Mindsparkle Mag`, `AIGA Eye on Design`
@@ -293,64 +296,79 @@ Creative mandate & guardrails:
 Be vivid, concrete, and executable in `core_concept`, `signature_devices`, and `visual_idea` (skip generic filler words; give your engineer real artistic direction to build!). Return ONLY the JSON object matching the provided schema.'''
 
 
+BORROW_ASPECTS = (
+    'mood_light', 'color_ratio', 'texture_material', 'typography_voice', 'type_image_interplay',
+    'framing_crop', 'scale_hierarchy', 'layout_relation', 'whitespace_tension', 'visual_metaphor',
+    'graphic_device', 'info_encoding', 'rhythm_pacing', 'other',
+)
+VERDICT_ENUM = ('synthesized', 'partial', 'over_copied', 'clashed', 'generic')
+
+
+def _object(properties, optional=()):
+    return {'type': 'object', 'additionalProperties': False, 'properties': properties,
+            'required': [key for key in properties if key not in optional]}
+
+
+def _array(items, minimum=0, maximum=None):
+    return {'type': 'array', 'items': items, 'minItems': minimum,
+            **({'maxItems': maximum} if maximum is not None else {})}
+
+
+def _string(limit=None):
+    return {'type': 'string', 'pattern': r'\S', **({'maxLength': limit} if limit is not None else {})}
+
+
+def _aspect(properties):
+    return {**_object({'aspect': {'type': 'string', 'enum': list(BORROW_ASPECTS)},
+                        'custom_aspect': _string(), **properties}, optional=('custom_aspect',)),
+            'if': {'properties': {'aspect': {'const': 'other'}}},
+            'then': {'required': ['custom_aspect']}}
+
+
+_REF_ID = {'type': 'string', 'pattern': '^#[0-9]{2}$'}
+_PAGE = {'type': 'integer', 'minimum': 1}
+_CHOICES = {'take': _array(_aspect({'detail': _string(280)}), 0, 4),
+            'leave': _array(_string(), 0, 4),
+            'why_it_works': _string(300), 'adaptation': _string(400)}
+_REFERENCE_CHOICES = {'required': list(_CHOICES), 'properties': {field: {'minItems': 1} for field in ('take', 'leave')}}
+_PARTS_USED = _array(_aspect({'ref_id': _REF_ID, 'borrow': _string()}), 1, 5)
+DECK_SYNTHESIS_SCHEMA = _object({
+    'mood_and_light': _string(320), 'color_ratio': _string(240), 'typography_voice': _string(280),
+    'rhythm_plan': _string(320), 'tensions_resolved': _string(320), 'source_ids': _array(_REF_ID),
+})
+PAGE_RECIPE_SCHEMA = _object({'page': _PAGE, 'parts_used': _PARTS_USED, 'leave_behind': _string(240),
+                              'synthesis_idea': _string(560), 'adapted_for_16_9': _string(240)})
+SYNTHESIS_SCHEMA = _object({
+    'parts': _array({**_object({'ref_id': _REF_ID, **_CHOICES}), 'allOf': [_REFERENCE_CHOICES]}, 1, 6),
+    'recipes': _array(_object({
+        'distance': {'type': 'string', 'enum': ['synthesized', 'middle', 'far']},
+        'parts_used': _PARTS_USED, 'leave_behind': _string(240), 'page': _string(560),
+        'precondition_check': _string(400), 'risk': _string(240)}), 2, 3),
+})
+
+
 CURATION_SCHEMA = {
     'type': 'object',
     'additionalProperties': False,
-    'required': ['selected', 'rejected', 'refined_palette'],
+    'required': ['selected', 'rejected', 'refined_palette', 'deck_synthesis', 'page_recipes'],
     'properties': {
-        'selected': {
-            'type': 'array',
-            'minItems': 1,
-            'maxItems': 8,
-            'items': {
-                'type': 'object',
-                'additionalProperties': False,
-                'required': ['id', 'file', 'role', 'target_pages', 'why', 'decision', 'principle', 'migrations'],
-                'properties': {
-                    'id': {'type': 'string', 'maxLength': 16},
-                    'file': {'type': 'string', 'maxLength': 260},
-                    'role': {'type': 'string', 'enum': ['reference_design', 'hero_photo', 'visual_evidence']},
-                    'target_pages': {
-                        'type': 'array',
-                        'minItems': 1,
-                        'maxItems': 12,
-                        'items': {'type': 'integer', 'minimum': 1},
-                    },
-                    'why': {'type': 'string', 'maxLength': 280},
-                    'realism_verdict': {
-                        'type': 'string',
-                        'enum': ['convincing', 'some_tells', 'obviously_generated', 'not_applicable'],
-                    },
-                    'realism_tells': {
-                        'type': 'array',
-                        'maxItems': 5,
-                        'items': {'type': 'string', 'maxLength': 140},
-                    },
-                    'decision': {'type': 'string', 'maxLength': 300},
-                    'principle': {'type': 'string', 'maxLength': 300},
-                    'migrations': {
-                        'type': 'array',
-                        'minItems': 0,
-                        'maxItems': 3,
-                        'items': {
-                            'type': 'object',
-                            'additionalProperties': False,
-                            'required': ['distance', 'roles', 'page'],
-                            'properties': {
-                                'distance': {'type': 'string', 'enum': ['near', 'middle', 'far']},
-                                'roles': {'type': 'string', 'maxLength': 400},
-                                'page': {'type': 'string', 'maxLength': 600},
-                                'risk': {'type': 'string', 'maxLength': 200},
-                            },
-                        },
-                    },
-                },
-            },
-        },
+        'deck_synthesis': DECK_SYNTHESIS_SCHEMA,
+        'page_recipes': _array(PAGE_RECIPE_SCHEMA, 0, 24),
+        'selected': _array({
+            **_object({
+                'id': _REF_ID, 'file': _string(260),
+                'role': {'type': 'string', 'enum': ['reference_design', 'hero_photo', 'visual_evidence']},
+                'target_pages': _array(_PAGE, 1, 50), 'why': _string(280),
+                'realism_verdict': {'type': 'string', 'enum': ['convincing', 'some_tells', 'obviously_generated', 'not_applicable']},
+                'realism_tells': _array(_string(140), 0, 5), **_CHOICES,
+                'decision': _string(300), 'principle': _string(300),
+            }, optional=('decision', 'principle', 'why_it_works', 'adaptation')),
+            'if': {'properties': {'role': {'const': 'reference_design'}}}, 'then': _REFERENCE_CHOICES,
+        }, 1, 16),
         'rejected': {
             'type': 'array',
             'minItems': 0,
-            'maxItems': 16,
+            'maxItems': 32,
             'items': {
                 'type': 'object',
                 'additionalProperties': False,
@@ -377,7 +395,7 @@ CURATION_SCHEMA = {
         'blueprint_upgrades': {
             'type': 'array',
             'minItems': 0,
-            'maxItems': 6,
+            'maxItems': 16,
             'items': {
                 'type': 'object',
                 'additionalProperties': False,
@@ -426,16 +444,17 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         + context_note
         + '\n\nInspect EVERY numbered tile on the attached contact sheet(s) carefully and do FIVE things in ONE pass:\n'
         '1. **Curate ruthlessly (`selected` vs `rejected`) — favor real outside design works over generic templates**: '
-        'Pick the strongest 2–7 candidates that genuinely spark fresh visual craft (editorial layouts, posters, data stories, '
+        'Pick up to 16 candidates that genuinely spark fresh visual craft across the deck\'s distinct slide roles (editorial layouts, posters, cinema stills, packaging/print craft, data stories, '
         'Pinterest / Fonts In Use / Pudding / BP&O captures, evocative photography, or crisp scientific figures). '
         'Prefer distinctive external design specimens over bland built-in slide templates whenever available. '
         'Reject generic stock, watermarked/cluttered templates, AI-plastic visuals, or off-tone pieces with one concrete reason.\n'
-        '2. **Translate design references immediately**: For EVERY selected item with `role: "reference_design"`, write '
-        'its exact non-obvious `decision` (what an ordinary slide would NOT dare do), subject-free structural `principle`, '
-        'and ALL THREE concrete `migrations` (`near`, `middle`, `far` with `roles`, `page`, and `risk`) tailored to '
-        '`target_pages`. Data-fidelity & shape-fit red line: verify the borrowed geometry fits the real data shape without '
-        'inverting quantitative values. For `hero_photo` or `visual_evidence`, specify bold framing/crop/type-meets-image '
-        'treatment in `decision` and `principle` (you may leave `migrations` as `[]`).\n'
+        '2. Start with the audience need. Browse 12–20 cross-disciplinary works together when available. For each '
+        'selection name the specific parts to take and leave, why the technique works there, and its adaptation '
+        'to this topic, language, actual assets and 16:9 projection. Borrow light, atmosphere, colour proportions, '
+        'weight contrast or texture alone. For other give a nonblank custom_aspect. Never copy a whole poster or spread. '
+        'Test the preconditions of an 80% empty vertical poster before converting it to a grey or black widescreen field. '
+        'Abandon moves whose preconditions fail. Cinema, close-ups and asymmetrical spreads can suit food, people and brands. '
+        'For business or scholarship prioritize the conclusion, accurate data and complete legible charts.\n'
         '3. **Check photographic realism in this same pass**: For every selected `hero_photo` or `visual_evidence` '
         'candidate meant to read as a photograph (especially generated images), set `realism_verdict` (`convincing`, '
         '`some_tells`, or `obviously_generated`) and list concrete visible tells in `realism_tells` (empty list if '
@@ -449,9 +468,16 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
         'visuals, and state the adjustment in `rationale`. Avoid formulaic AI recycling in BOTH directions (neither '
         'unmotivated `#F5F2EC` cream + pale beige card boxes + navy/terracotta, nor indiscriminate cold ink blue-black '
         '`#0F1419`/`#0E1520` on warm/lively topics). Keep `muted` legible at 4-meter projection distance and keep medium cohesive.\n'
-        '5. **Design with your eyes open (`blueprint_upgrades`, 0–6 entries)**: Your Turn-1 `design-brief.json` was written '
+        '5. Write deck_synthesis with shared lighting, colour area ratios, voice, pace, resolved tensions and source_ids. '
+        'Give EVERY slide in the deck (pages 1..N; up to 24 entries on very long decks) its own `page_recipes` entry '
+        'combining distinct borrowable aspects from two or more references around that slide\'s actual material—never stop at '
+        'only 2–3 cover/peak slides and let the remaining body pages fall back to plain templates! Keep every page recipe '
+        'anchored inside the SAME cohesive `deck_synthesis` world (shared color temperature, typographic voice, and rhythm) so '
+        'the deck reads like one authored monograph rather than disconnected clashing posters. '
+        'Describe the new composition around actual evidence, what stays behind, and its widescreen balance. '
+        'Optional compatible summary: **Design with your eyes open (`blueprint_upgrades`, 0–16 entries)**: Your Turn-1 `design-brief.json` was written '
         '*blind* before seeing these real references and photographs. Now that the actual visual sparks are in front of you, '
-        'sharpen and **elevate** up to 6 key/peak pages (or skip with `[]` if none add value on a tiny/strictly scoped deck)—'
+        'sharpen and **elevate** up to 16 slides across the whole deck (or skip with `[]` if none add value on a tiny/strictly scoped deck)—'
         'cite selected `#id`(s) from `selected` (`inspired_by`) and replace any safe, cramped, awkward, or tone-mismatched '
         'sketch (e.g. shrunk photos trapped in boxes, gimmicky clipped corners, cold monochrome on lively topics, rigid '
         'report-header shells on expressive/editorial stories, sparse floating Bezier arrows on 2–4 short words, or dry '
@@ -512,6 +538,9 @@ def build_persistent_critique_prompt(
         'baseline, NEVER an 8+.** (Scale: `6` = draft OR safe/timid page that flattened a bold idea into plain boxes/lists; '
         '`7` = clean, usable, error-free, but predictable/forgettable; `8` = genuinely authored craft with real visual '
         'invention, tension, emotional resonance, and memorable peak presence; `9+` = award-caliber).\n'
+        'With references hidden judge the page first, then judge synthesis. Flag bare_slide even on hard-cut colour '
+        'blocks with only one or two lines and no strong imagery or display design. An opaque click cover hiding '
+        'the underlying main picture requires FIX_NOW. '
         'Check these four essentials:\n'
         '- **Topic-native mood, real beauty & authenticity FIRST (challenge even your own Turn-1 premise!)**: Blur the text '
         'mentally—do the background color, warmth/coolness, brightness, and imagery **immediately feel like THIS topic**? '
@@ -558,7 +587,7 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
             if k in deck_style
         }
         context_blocks.append(
-            'Deck visual language (deck-style.json — keep migrations harmonious with this world unless the principle intentionally breaks it for a peak page):\n'
+            'Deck visual language (deck-style.json — coordinate the borrowed parts with this palette and typography):\n'
             + json.dumps(slim_style, ensure_ascii=False)
         )
     if isinstance(director_brief, dict) and director_brief:
@@ -581,32 +610,14 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
             )
     deck_context = ('\n\n' + '\n\n'.join(context_blocks) + '\n') if context_blocks else ''
     return (
-        'You are a demanding Design Director helping an author borrow a distinctive visual decision from a reference '
-        'work without copying its template or subject.\n'
-        'The attached picture is the reference work.\n'
-        'Target page job: ' + page_job.strip() + '\n'
-        "Target page's actual content: " + (content.strip() or '(not supplied)')
-        + deck_context + '\n'
-        'Work in three disciplined steps:\n'
-        '1. **Decision**: Inspect the reference pixels closely and name the ONE specific compositional, typographic, '
-        'colour-seam, scale, or framing move that a competent but ordinary version of the same work would NOT have '
-        'made. Reject generic labels ("clear hierarchy", "good whitespace", "big image beside text") — if the sentence '
-        'could describe any tidy slide, look deeper until you find the actual structural tension or inversion.\n'
-        '2. **Principle**: Distill that decision into ONE crisp, unforgettable structural relation with ZERO words '
-        'from the reference\'s original subject. Keep it concrete enough to execute directly on a canvas (who carries '
-        'the evidence, what bleeds/overlaps/inverts/scales, how type meets image).\n'
-        '3. **Three migrations (`near`, `middle`, `far`)**:\n'
-        '   - `near`: keeps the source\'s kind of visual object while replacing all content with the author\'s facts.\n'
-        '   - `middle`: carries the exact same structural relation using an object native to the author\'s topic and '
-        'harmonized with the deck\'s existing palette, register, and signature devices.\n'
-        '   - `far`: only the pure principle survives in a fresh form this page has not used yet, fully native to '
-        'this deck\'s visual language.\n'
-        'For each migration, specify exact `roles` (who plays each part from the reference), concrete `page` '
-        'execution (exact region, scale/proportion, colour token or treatment, crop/bleed, type placement), and the '
-        'real readability `risk` to watch out for. Data-fidelity & shape-fit override visual metaphor: never distort bar '
-        'heights, widths, or scales in a way that contradicts the slide\'s actual numbers; if a poster\'s local motif '
-        'conflicts with the data shape, keep its grid/alignment/whitespace discipline and explicitly drop the conflicting '
-        'motif. Be concrete to THIS content; a migration that fits any slide is useless.'
+        'Read the numbered references against this audience need: ' + page_job.strip()
+        + '\nActual facts and materials: ' + (content.strip() or '(not supplied)') + deck_context
+        + '\nFor each ref_id give parts to take and leave, the original preconditions and an adaptation '
+        'for this topic, language, evidence and widescreen projection. Light, texture, colour ratio or typography '
+        'alone can carry a reading. Name custom_aspect for other. Give 2–3 distinct recipes that combine different '
+        'dimensions from the works when useful. Specify the actual page composition, parts_used, leave_behind, '
+        'precondition_check and risk. Distances: synthesized, middle, far. Never trace a whole page, stretch '
+        'poster emptiness across a screen or distort chart values. Drop an idea when its preconditions fail.'
     )
 
 
@@ -618,7 +629,7 @@ The deck: {brief}
 {references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
 - **Topic-native fit, real appeal & anti-formula originality**: Derive your standard dynamically from THIS specific topic—never assume one preset mood fits all talks, stories, or technical decks—for restrained genres and expressive genres alike. Run the **blur-the-text gut-check**: do ground brightness, color temperature, and imagery genuinely evoke THIS topic's world and look **genuinely attractive and inviting to its real audience**—not merely "non-formulaic" or "consistent"? Flag BOTH timid AI defaults (unmotivated `#F5F2EC` warm-cream + pale tinted card boxes + navy/terracotta, indiscriminate cold ink blue-black `#0F1419`/`#0E1520` slapped onto warm/lively topics, purple-blue gradients) AND over-worked awkwardness (good real photos shrunk into dark nested boxes, gimmicky notched/clipped corners, arbitrary monochrome/anonymous silhouettes draining real warmth, or dry quadrants/Venn diagrams forced onto human stories). Check whether rendered pixels honored fitting `core_concept` / `blueprint_upgrades` (catching flattened plain boxy tables/lists) and each page's `page_plan` rejections (`average` AND `rejected_palette`). Flag abrupt **cover-to-body mood/brightness whiplash** or conflicting mixed media. Reserve `8+` for genuinely appealing, memorable, topic-true craft (`7` = tidy & error-free but forgettable).
 - **No AI slop, bare slides, dead voids, formatting breaks, or ugly arrows**: Flag **bare/empty slides** (`bare_slide`: flat solid-color canvas holding only an isolated sentence or two, with or without a tiny accent dash), generic consulting/SaaS template flatness on emotional/live talks (3-column summary grids, uniform flat pale-tinted text rectangles impersonating diagrams, identical card grids, repeated split skeletons), unrelated abstract props (glass prisms, glowing wires), waxy AI portraits, primitive-shape pictograms, visible stock watermarks, redundant `"AI 生成 / 生成示意"` caption stamps or forced CC-license footers, **objective formatting breaks** (column header misaligned with its data column, accidental inconsistent indentation, chart label colliding with axis ticks or placed on the wrong side of a reference line, footer baseline drift), unfinished half-width diagrams leaving a dead empty side (`lopsided_band`), and thin (`< 2pt`) slanted converging straight arrows (`diagonal_thin_connector` → orthogonal `elbow` bends or bold `>= 2pt` clear arrows).
-- **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. If APPLIED BORROWING PRINCIPLES are listed, verify whether the structural relation actually transferred (`transferred` / `partial` / `generic`). Check contrast of all footers/labels over photos.
+- **Authentic visuals & borrowing**: For organic/figurative subjects, use real photographs, authentic scientific figures, or fitting illustrations—never crude hand-drawn Bezier shapes. First hide the references and judge each page's appeal, empty space, balance and topic fit. Then assess synthesized / partial / over_copied / clashed / generic against the actual sources and their preconditions. Flag bare_slide for one or two lonely lines on single-colour or hard-cut multicolour fields without imagery or accomplished layout and display type. An opaque full-slide click cover hiding the underlying hero requires FIX_NOW. Check contrast of all footers/labels over photos.
 - **Hard constraints**: Font choice is open ({fonts}; script must match language—e.g. Japanese needs a Japanese face, never SimSun). Tinted or warm grounds are fine when set as the deck's declared background in `deck-style.json`. Slides stay native and editable. Do not invent factual content changes.
 </principles>
 
@@ -733,8 +744,10 @@ def build_visual_review_addon(
         'peak concepts that leave the whole deck dull and template-like (`visual_expression: 6`), bare empty slides, '
         'cover-to-body whiplash, or objective formatting breaks, return `needs_revision` with concrete `native_repair` '
         'actions (naming exact objects/regions and an inventive, executable upgrade). Score '
-        '`reference_verdicts` as `transferred` when a reference\'s distinctive structural/spatial decision clearly elevates '
-        'the page. Keep every JSON text field crisp and non-repetitive.'
+        '`reference_verdicts` only after independently judging each canvas with the references hidden. Use synthesized, '
+        'partial, over_copied, clashed or generic. Resemblance cannot excuse dead space. Explain the failed precondition '
+        'for over_copied and report actual harm in findings. Treat opaque click covers hiding a main picture as required. '
+        'Hard-cut multicolour fields with only a line or two and no imagery or accomplished display design count as bare_slide.'
     ]
     if has_director_brief:
         parts.append(
