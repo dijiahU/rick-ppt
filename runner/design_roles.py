@@ -258,12 +258,15 @@ def role_instruction(cfg,stage):
             lines.append('- State the audience task before searching references; record what each chosen work contributes.')
             if cfg.get('wave_authoring'):
                 lines.append(
-                    '- Staged wave authoring is active: keep Wave-0 research focused and lean—verify deck facts, write '
-                    '`outline.json`, `source-notes.md`, `decision-plan.json`, lock the shared deck font pairing via '
-                    '`pptx_font_preview` (3–4 candidates on the actual title) and `deck-style.json`, and curate a small '
-                    'seed set (4–8 anchor references) for the shared `deck_synthesis` world. Do NOT over-fetch 30+ '
-                    'per-slide references upfront; each individual slide specialist will run its own targeted 2–4 '
-                    'reference search + `synthesize` when crafting that slide!'
+                    '- **Layer-1 Global Research & Skeleton (V18 staged wave authoring active)**: '
+                    'Own 100% of factual verification, full-deck narrative arc, and anti-collision allocation—keep reference downloading light!\n'
+                    '  1. Verify ALL key deck facts, eras, names, and numbers thoroughly upfront (route statistical scope/year caveats & archive cross-checks into **speaker notes**, NEVER printed audit disclaimers on stage slides!).\n'
+                    '  2. Write `outline.json`, `source-notes.md`, and `decision-plan.json` with explicit per-slide **起承转合 beat metadata** '
+                    '(narrative role `setup/build/turn/pause/climax/resolution`, light/dark `surface_mood` avoiding 3+ consecutive flat white slides, `density`, `transition_hook`, opening↔closing callback motif), '
+                    '**unique per-slide primary visual subject** (so parallel slide workers never grab duplicate photos!), and **AI image-generation priority** (`generate_high` only for slides that genuinely lack strong real photography).\n'
+                    '  3. Lock the shared deck font pairing via `pptx_font_preview` (3–4 candidates on the actual title) and `deck-style.json`.\n'
+                    '  4. Curate ONLY **3–5 global seed anchor references** for the shared visual world. Do NOT over-fetch 30+ per-slide references upfront; '
+                    'each slide receives dedicated **Layer-2 Gemini Art Scout** targeted multi-source discovery & curation before building!'
                 )
             else:
                 lines.append('- ' + CURATION_INSTRUCTION.strip())

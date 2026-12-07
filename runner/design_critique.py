@@ -107,6 +107,9 @@ class DesignCritique:
 
     def _call_limit(self, checkpoints):
         with self.lock:
+            hard_cap = self.cfg.get('design_critique_hard_cap')
+            if type(hard_cap) is int and hard_cap >= 0:
+                return max(hard_cap, self.previous) + self.repair_bonus
             # A recovered task may already have receipts for an earlier repair's bonus call.
             return max(int(self.cfg.get('design_critique_max_calls', MAX_CALLS)),
                        len(checkpoints), self.previous) + self.repair_bonus

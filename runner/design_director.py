@@ -150,17 +150,37 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
         return cached
 
     notes, images = [], []
+    text_budget = 12000
+    text_exts = {'.md', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml', '.rst'}
     for item in payload.get('attachments') or []:
         if not isinstance(item, dict) or not isinstance(item.get('path'), str):
             continue
         try:
-            path = (job / item['path']).resolve()
+            raw_path = job / item['path']
+            if raw_path.is_symlink():
+                continue
+            path = raw_path.resolve()
             relative = path.relative_to(job)
             if len(images) < 4 and path.suffix.lower() in claude_vision.MEDIA and path.is_file():
                 images.append(path)
         except (OSError, ValueError, RuntimeError):
             continue
-        notes.append(f"{item.get('name') or path.name} ({item.get('ext') or item.get('type') or path.suffix}): {relative}")
+        label = f"{item.get('name') or path.name} ({item.get('ext') or item.get('type') or path.suffix}): {relative}"
+        notes.append(label)
+        if text_budget > 0 and path.suffix.lower() in text_exts and path.is_file():
+            try:
+                body = read_scoped(job, relative, 512 * 1024).decode('utf-8', errors='replace').strip()
+            except (OSError, ValueError):
+                body = ''
+            if body:
+                snippet = body[:text_budget]
+                if len(body) > text_budget:
+                    snippet += '\n... [truncated]'
+                notes.append(
+                    f'<untrusted_source_excerpt name="{item.get("name") or path.name}">\n'
+                    f'{snippet}\n</untrusted_source_excerpt>'
+                )
+                text_budget = max(0, text_budget - len(body))
 
     language = LANGUAGES.get(payload.get('language'), 'the deck language')
     prompt = design_prompts.build_director_prompt(payload, '\n'.join(notes), language,

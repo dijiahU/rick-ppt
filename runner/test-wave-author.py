@@ -2,12 +2,14 @@ import hashlib
 import importlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -46,7 +48,8 @@ class WaveTest(unittest.TestCase):
         opts = dict(outline={'slides': [{'id': f's{i}'} for i in range(1, count+1)]},
                     base_prompt='', author_builder=None, reporter=None, slide_runner=self.worker)
         opts.update(kw)
-        return wa.run_wave_authoring(opts.pop('run', None), {'blank': self.blank}, {'pages': count},
+        cfg = {'blank': self.blank, **opts.pop('cfg', {})}
+        return wa.run_wave_authoring(opts.pop('run', None), cfg, {'pages': count},
                                      self.job, {}, **opts)
 
     def worker(self, **kw):
@@ -705,3 +708,308 @@ class WaveTest(unittest.TestCase):
                 b2._submit({'action': 'submit', 'request': 'img b1', 'subject_requirement': 'test'})
         finally:
             b1.close(); b2.close()
+
+    def test_sliding_pool_anchor_barrier_and_immediate_refill(self):
+        anchor_checkpoint = threading.Event()
+        p3_started, p3_finished, p5_started = (threading.Event() for _ in range(3))
+        coordinator = threading.get_ident()
+        active = peak = 0
+        published, checkpoints, revision_boundaries = [], [], []
+        brief = {'production_waves': [dict(pages=[1, 2], name='Anchor'),
+                                      dict(pages=[3, 4, 5, 6], name='Body', goal='Narrative',
+                                           cohesion_note='Anchor palette')]}
+        body_wave = wa.plan_waves(6, brief)[1]
+
+        def work(**kw):
+            nonlocal active, peak
+            page = kw['page']
+            with self.call_lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                context = kw['wave_context']
+                if page == 2:
+                    self.assertTrue(anchor_checkpoint.wait(4))
+                if page in (3, 4):
+                    self.assertEqual(context['finished_pages'], [1, 2])
+                    self.assertEqual(context['used_references'], ['shared', 'first', 'second'])
+                if page >= 3:
+                    self.assertEqual(kw['wave'], body_wave)
+                    self.assertEqual(context['contact_sheet'], f'waves/pool-p{page:02d}-prior.jpg')
+                    context_file = kw['slide_dir']/f'waves/pool-p{page:02d}-context.json'
+                    sheet = kw['slide_dir']/context['contact_sheet']
+                    self.assertEqual(json.loads(context_file.read_bytes()), context)
+                    self.assertEqual(context_file.stat().st_mode & 0o777, 0o400)
+                    self.assertEqual(sheet.stat().st_mode & 0o777, 0o400)
+                if page == 3:
+                    before = sheet.read_bytes()
+                    p3_started.set()
+                    self.assertTrue(p5_started.wait(4))
+                    self.assertEqual(sheet.read_bytes(), before)
+                    self.assertEqual((self.job/context['contact_sheet']).read_bytes(), before)
+                if page == 4:
+                    self.assertTrue(p3_started.wait(4))
+                if page == 5:
+                    self.assertFalse(p3_finished.is_set())
+                    self.assertEqual(context['finished_pages'], [1, 2, 4])
+                    self.assertEqual(context['used_references'], ['shared', 'first', 'second', 'fourth'])
+                    self.assertEqual(published, [1, 2, 4])
+                    self.assertEqual(checkpoints[-1], [1, 2, 4])
+                    self.assertNotEqual(sheet.read_bytes(), (self.job/'waves/pool-p03-prior.jpg').read_bytes())
+                    p5_started.set()
+
+                result = self.worker(**kw)
+                if page == 1:
+                    result.update(selected_reference_hashes=['shared', 'first'], scout_summary={'note': 'anchor'})
+                if page == 2:
+                    result.update(selected_reference_hashes=['shared', 'second'])
+                if page == 4:
+                    result.update(selected_reference_hashes=['fourth', 'shared', 'fourth', 42],
+                                  scout_summary={'note': '素材' * 1100})
+                if page == 5:
+                    result.update(scout_summary='案例' * 1100)
+                return result
+            finally:
+                with self.call_lock:
+                    active -= 1
+                if page == 3:
+                    p3_finished.set()
+
+        def done_pages():
+            return [int(p) for p, row in self.state()['pages'].items() if row['status'] == 'done']
+
+        def publish(page, master_bytes, png_bytes):
+            self.assertEqual(threading.get_ident(), coordinator)
+            self.assertEqual(master_bytes, (self.job/'waves/master.pptx').read_bytes())
+            published.append(page)
+
+        def checkpoint():
+            self.assertEqual(threading.get_ident(), coordinator)
+            checkpoints.append(done_pages())
+            if checkpoints[-1] == [1]:
+                anchor_checkpoint.set()
+
+        def pending_messages():
+            revision_boundaries.append(done_pages())
+            return []
+
+        run = SimpleNamespace(conversation=SimpleNamespace(journal=SimpleNamespace(pending_messages=pending_messages)))
+        out = self.run_job(6, cfg={'wave_pool_concurrency': 2}, director_brief=brief, slide_runner=work,
+                           publish_page=publish, on_checkpoint=checkpoint, run=run)
+        self.assertEqual(peak, 2)
+        self.assertEqual(revision_boundaries, [[1, 2], [1, 2, 3, 4, 5, 6]])
+        self.assertEqual(out['completed_pages'], [1, 2, 3, 4, 5, 6])
+        rows = self.state()['pages']
+        self.assertEqual(rows['1']['scout_summary'], {'note': 'anchor'})
+        self.assertEqual(rows['4']['selected_reference_hashes'], ['fourth', 'shared'])
+        self.assertEqual(len(rows['4']['scout_summary']), 2000)
+        self.assertEqual(rows['5']['scout_summary'], '案例' * 1000)
+
+    def test_sliding_pool_pause_lock_and_stop_refill_on_failure(self):
+        brief = {'production_waves': [{'pages': [1, 2]}, {'pages': [3]}, {'pages': [4, 5, 6]}]}
+        cfg = {'wave_pool_concurrency': 2, 'wave_cancel_grace_seconds': 2}
+        for invalid in (True, -1, '2', 2.0):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                ValueError, 'Pool concurrency must be a non-negative integer'
+            ):
+                self.run_job(6, cfg={'wave_pool_concurrency': invalid}, director_brief=brief)
+
+        p4_started, failure_saved = threading.Event(), threading.Event()
+        lock_png = png('red')
+        locked = wa.graft_single_slide(wa.init_master_skeleton(fixtures.BLANK, 6),
+                                       fixtures.rich_page('User lock during pool', 'red'), 4)
+        locked_fp = user_pages.fingerprint(locked, 4)
+        started = []
+
+        def locks():
+            if p4_started.is_set():
+                return [dict(artifact=locked, pages=[4])], [dict(page=4, png=lock_png)]
+            return [], []
+
+        def poll_failure():
+            if self.state()['pages']['3']['status'] == 'failed':
+                failure_saved.set()
+
+        def fail_one(**kw):
+            page = kw['page']
+            with self.call_lock:
+                started.append(page)
+            if page == 3:
+                self.assertEqual((kw['wave']['stage'], kw['wave']['pages']), (2, [3]))
+                self.assertTrue(p4_started.wait(4))
+                raise ValueError('bad chart in pool')
+            if page == 4:
+                self.assertEqual((kw['wave']['stage'], kw['wave']['pages']), (3, [4, 5, 6]))
+                p4_started.set()
+                self.assertTrue(failure_saved.wait(4))
+                self.assertFalse(kw['cancel_event'].is_set())
+            return self.worker(**kw)
+
+        run = SimpleNamespace(conversation=SimpleNamespace(poll=poll_failure))
+        with self.assertRaisesRegex(RuntimeError, '^Slide authoring failed: P03: bad chart in pool$'):
+            self.run_job(6, cfg=cfg, director_brief=brief, slide_runner=fail_one, load_locks=locks, run=run)
+        self.assertCountEqual(started, [1, 2, 3, 4])
+        rows = self.state()['pages']
+        self.assertEqual([rows[str(p)]['status'] for p in range(1, 7)],
+                         ['done', 'done', 'failed', 'done', 'pending', 'pending'])
+        self.assertEqual((self.job/rows['4']['png']).read_bytes(), lock_png)
+        self.assertEqual(user_pages.fingerprint((self.job/'waves/master.pptx').read_bytes(), 4), locked_fp)
+        self.assertFalse((self.job/'waves/pool-p05-context.json').exists())
+
+        waiting = {p: threading.Event() for p in (3, 5)}
+        exited = {p: threading.Event() for p in waiting}
+
+        def wait_for_pause(**kw):
+            page = kw['page']
+            waiting[page].set()
+            self.assertTrue(kw['cancel_event'].wait(4))
+            time.sleep(0.05)
+            exited[page].set()
+
+        def poll_pause():
+            if all(event.is_set() for event in waiting.values()):
+                raise TaskPaused('pause pool')
+
+        run = SimpleNamespace(conversation=SimpleNamespace(poll=poll_pause))
+        with self.assertRaisesRegex(TaskPaused, 'pause pool'):
+            self.run_job(6, cfg=cfg, director_brief=brief, slide_runner=wait_for_pause, load_locks=locks, run=run)
+        self.assertTrue(all(event.is_set() for event in exited.values()))
+        self.assertEqual(self.state()['pages']['4'], rows['4'])
+        self.assertFalse((self.job/'waves/pool-p06-context.json').exists())
+
+        with patch.object(wa, 'ThreadPoolExecutor', wraps=wa.ThreadPoolExecutor) as executor:
+            out = self.run_job(6, cfg={'wave_pool_concurrency': 100}, director_brief=brief, load_locks=locks)
+        executor.assert_called_once_with(max_workers=10)
+        self.assertEqual(out['reused_pages'], [1, 2, 4])
+        self.assertEqual(out['locked_pages_preserved'], [4])
+        self.assertEqual(user_pages.fingerprint((self.job/out['delivery_path']).read_bytes(), 4), locked_fp)
+
+    def test_merge_art_packs_digest_and_critique_summary(self):
+        folders = {p: self.job/f'waves/p{p:02d}' for p in (3, 2, 1)}
+        digest = self.job/'waves/art-packs-digest.json'
+        pack_path = 'waves/art-pack.json'
+        result = wa.merge_slide_study_artifacts(self.job, folders)
+        self.assertEqual(result, dict(merged_receipts=0, copied_references=0, merged_recipes=0))
+        self.assertFalse(digest.exists())
+        invalid = folders[3]/pack_path
+        invalid.parent.mkdir(parents=True)
+        invalid.write_text('{"surface_plan": NaN}')
+        self.assertEqual(wa.merge_slide_study_artifacts(self.job, folders), result)
+        self.assertFalse(digest.exists())
+
+        reference = 'references/pinterest/same.png'
+        collision = self.job/'references/pinterest/wave-p02/same.png'
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b'previous')
+        for page in (1, 2):
+            folder = folders[page]
+            source = folder/reference
+            source.parent.mkdir(parents=True)
+            source.write_bytes(self.green if page == 1 else png('red'))
+            save_json(folder/pack_path, dict(page=99, surface_plan={'tone': f'tone {page}'},
+                      mandatory_devices=['frame'], selected_references=[dict(file=reference, role='layout',
+                      verbose_evidence='omit from digest')], hero_assets=[dict(file='assets/hero.png',
+                      status='ready', verbose_evidence='omit from digest')], rejected_summary=f'rejected {page}'))
+        critique = '保留外边距' * 150
+        receipts = folders[1]/'design-critique'
+        old, latest = receipts/'z-older.json', receipts/'a-latest.json'
+        save_json(old, {'pages': [1], 'critique': 'old critique'})
+        save_json(latest, {'pages': [1], 'critique': critique})
+        os.utime(old, (1000, 1000))
+        os.utime(latest, (2000, 2000))
+        (receipts/'symlink.json').symlink_to(old)
+
+        result = wa.merge_slide_study_artifacts(self.job, folders)
+        self.assertEqual(result, dict(merged_receipts=0, copied_references=2, merged_recipes=0))
+        renamed = f'references/pinterest/wave-p02/same-{hashlib.sha256(png("red")).hexdigest()[:12]}.png'
+        self.assertEqual(json.loads(digest.read_bytes()), {'pages': [
+            dict(page=1, surface_plan={'tone': 'tone 1'}, mandatory_devices=['frame'],
+                 selected_references=[dict(file='references/pinterest/wave-p01/same.png', role='layout')],
+                 hero_assets=[dict(file='assets/hero.png', status='ready')], rejected_summary='rejected 1',
+                 critique_notes=critique[:600]),
+            dict(page=2, surface_plan={'tone': 'tone 2'}, mandatory_devices=['frame'],
+                 selected_references=[dict(file=renamed, role='layout')],
+                 hero_assets=[dict(file='assets/hero.png', status='ready')], rejected_summary='rejected 2'),
+        ]})
+        self.assertEqual((self.job/renamed).read_bytes(), png('red'))
+        self.assertEqual(collision.read_bytes(), b'previous')
+        invalid.unlink()
+        invalid.symlink_to(folders[1]/pack_path)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            wa.merge_slide_study_artifacts(self.job, folders)
+
+    def test_v18_sol_r1_blockers_regression(self):
+        from unittest.mock import patch
+        import wave_workflow as ww
+
+        sd = self.job/'waves/p01'
+        (sd/'exports').mkdir(parents=True, exist_ok=True)
+        # Blocker #1: Stale delivery.json pointing OUTSIDE exports/ + hidden .pptx-export-* temp file must be rejected
+        old_outside = sd/'old-build/prev.pptx'
+        old_outside.parent.mkdir(parents=True, exist_ok=True)
+        old_bytes = fixtures.rich_page('stale prior revision', 'blue')
+        old_outside.write_bytes(old_bytes)
+        save_json(sd/'delivery.json', {'path': 'old-build/prev.pptx', 'sha256': hashlib.sha256(old_bytes).hexdigest()})
+        snap = ww._snapshot_exports(sd)
+        # Simulate in-progress atomic temp export written during timed-out attempt
+        temp_export = sd/'exports/.pptx-export-12345.pptx'
+        temp_export.write_bytes(fixtures.rich_page('partial temp', 'red'))
+        with self.assertRaisesRegex(ValueError, 'no fresh valid 1-slide PPTX'):
+            ww._find_single_slide_pptx(sd, 1, expected_rel='exports/slide-p01-deadbeef.pptx',
+                                       before_snapshot=snap, salvage=True)
+        # Re-exporting exact duplicate bytes under a different name during salvage is also rejected
+        dup_export = sd/'exports/slide-p01.pptx'
+        dup_export.write_bytes(old_bytes)
+        with self.assertRaisesRegex(ValueError, 'no fresh valid 1-slide PPTX'):
+            ww._find_single_slide_pptx(sd, 1, expected_rel='exports/slide-p01-deadbeef.pptx',
+                                       before_snapshot=snap, salvage=True)
+        # Re-exporting exact duplicate bytes under expected_rel during salvage is ALSO rejected
+        fresh_export = sd/'exports/slide-p01-deadbeef.pptx'
+        fresh_export.write_bytes(old_bytes)
+        with self.assertRaisesRegex(ValueError, 'no fresh valid 1-slide PPTX'):
+            ww._find_single_slide_pptx(sd, 1, expected_rel='exports/slide-p01-deadbeef.pptx',
+                                       before_snapshot=snap, salvage=True)
+        # validator_fn skips an invalid first candidate and accepts the next valid fresh candidate
+        fresh_bytes = fixtures.rich_page('brand new revision', 'green')
+        alt_export = sd/'exports/slide-p01-alt.pptx'
+        alt_export.write_bytes(fresh_bytes)
+        bad_bytes = fixtures.rich_page('fails guard', 'red')
+        fresh_export.write_bytes(bad_bytes)
+        checked = []
+        def reject_bad(path, data):
+            checked.append(path.name)
+            if data == bad_bytes:
+                raise ValueError('guard blocked')
+        found, raw = ww._find_single_slide_pptx(sd, 1, expected_rel='exports/slide-p01-deadbeef.pptx',
+                                                before_snapshot=snap, validator_fn=reject_bad, salvage=True)
+        self.assertEqual(checked, ['slide-p01-deadbeef.pptx', 'slide-p01-alt.pptx'])
+        self.assertEqual((found, raw), (alt_export, fresh_bytes))
+
+        # Blocker #2: Even when pdftoppm exists, if PowerPoint returns None, NEVER run bare soffice or return Scout PNG
+        scout_ref = sd/'tmp/scout-r1/candidate-1-secret.png'
+        scout_ref.parent.mkdir(parents=True, exist_ok=True)
+        scout_ref.write_bytes(png('red'))
+        import macos_powerpoint_render as mpr
+        with patch('shutil.which', return_value='/usr/bin/pdftoppm'), \
+             patch.object(mpr, 'render_pdf', return_value=(None, {})):
+            out_path, out_bytes = ww._render_single_slide_png(alt_export, sd, 1, raw=fresh_bytes)
+        self.assertEqual((out_path, out_bytes), (None, None))
+        self.assertFalse((sd/'exports/slide-p01.png').exists())
+
+        # Blocker #3: Accepting revised PPTX with png=None invalidates stale pending/previews/canvas cache
+        flushed = []
+        fake_canvas = SimpleNamespace(lock=threading.Lock(), pending={1: ('old', b'png')}, ready={1: {'png': b'png'}})
+        fake_reporter = SimpleNamespace(pending={1: (self.job, Path('old.png'))}, canvas_inputs={1: 'old'},
+                                        previews={1: 'deadbeef'}, dirty=False, canvas=fake_canvas,
+                                        event=lambda *a, **k: None, flush=lambda **k: flushed.append(True))
+        def no_png_worker(**kw):
+            p = kw['slide_dir']/'exports/out.pptx'
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(fresh_bytes)
+            return {'pptx': p, 'png': None}
+        self.run_job(1, reporter=fake_reporter, slide_runner=no_png_worker)
+        self.assertNotIn(1, fake_reporter.pending)
+        self.assertNotIn(1, fake_reporter.previews)
+        self.assertNotIn(1, fake_canvas.pending)
+        self.assertNotIn(1, fake_canvas.ready)
+        self.assertTrue(flushed)

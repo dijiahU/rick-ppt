@@ -470,7 +470,7 @@ class Execution:
             kwargs = {key: value for key, value in kwargs.items() if key in parameters}
         render(root, **kwargs)
 
-    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None,slide_worker=False,cancel_event=None):
+    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None,slide_worker=False,cancel_event=None,disable_reference_browsing=False,external_image_qa=None):
         """One isolated app-server phase with continuous host brokers and steering."""
         root=Path(root or self.job);phase_id=uuid.uuid4().hex
         output='phase-'+phase_id+'.json'
@@ -661,11 +661,11 @@ class Execution:
                 self.trace.emit('note','Browser unavailable for this phase',detail=type(error).__name__)
         browser_sources=(BrowserSources(self.cfg,root,tick=tick,trajectory=self.trajectory,
                                        reporter=self.reporter if public else None)
-                         if browser_mode(self.cfg)=='helper' and eff_role in ('research','author') and is_author_root else None)
+                         if browser_mode(self.cfg)=='helper' and eff_role in ('research','author') and is_author_root and not disable_reference_browsing else None)
         browser_specs=browser_sources.specs() if browser_sources else []
         from cdp_browser import BrowseTool, TOOL as BROWSE_TOOL
         browse=(BrowseTool(self.cfg,root,trajectory=self.trajectory)
-                if browser_mode(self.cfg)=='cdp' and eff_role in ('research','author') and is_author_root else None)
+                if browser_mode(self.cfg)=='cdp' and eff_role in ('research','author') and is_author_root and not disable_reference_browsing else None)
         browse_specs=browse.specs() if browse else []
         from asset_libraries import AssetLibraries, TOOLS as LIBRARY_TOOLS
         from inspiration_sources import InspirationSources, TOOL as INSPIRATION_TOOL
@@ -673,10 +673,15 @@ class Execution:
         libraries=(AssetLibraries(self.cfg,root,trajectory=self.trajectory,reporter=self.reporter if public else None)
                    if library_stage else None)
         library_specs=libraries.specs() if libraries else []
-        inspiration=InspirationSources(self.cfg,root) if library_stage else None
+        inspiration=InspirationSources(self.cfg,root) if (library_stage and not disable_reference_browsing) else None
         inspiration_specs=inspiration.specs() if inspiration else []
         from font_preview import FontPreview, TOOL as FONT_PREVIEW_TOOL
         from image_qa_broker import ImageQABroker, SharedImageQuota, TOOL as IMAGE_QA_TOOL, _bounded as _qa_bounded, DEFAULT_MAX_IMAGES as _QA_DEF, MAX_IMAGES_CAP as _QA_CAP
+        is_parallel_slide = bool(slide_worker and root != self.job)
+        # Parallel slide workers run independent Gemini side-talk calls (art_session=None) so
+        # up to 6 concurrent slides never queue behind one serialized director mutex.
+        # Whole-deck author-unify (root == self.job) keeps the continuous main art_session.
+        phase_art_session = None if is_parallel_slide else getattr(self,'_art_director_session',None)
         creative_stage=(library_stage or (name.startswith('repair-') and root==self.job
                         and not chat_ids and not getattr(self,'review_role',None)))
         font_preview=(FontPreview(self.cfg,root,broker=worker_fonts or self.fonts,trajectory=self.trajectory)
@@ -693,33 +698,39 @@ class Execution:
                 if shared_qa_quota is None:
                     self._image_qa_quota = shared_qa_quota = SharedImageQuota(deck_qa_limit)
         image_qa_cfg = ({**self.cfg, 'image_qa_max_images': min(3, deck_qa_limit)}
-                        if (slide_worker and root != self.job) else self.cfg)
-        image_qa=(ImageQABroker(image_qa_cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
-                                reporter=self.reporter if public else None,
-                                art_session=getattr(self,'_art_director_session',None),
-                                shared_quota=shared_qa_quota if slide_worker else None)
-                  if image_qa_enabled else None)
+                        if is_parallel_slide else self.cfg)
+        if external_image_qa is not None and image_qa_enabled:
+            external_image_qa.importer = importer
+            external_image_qa.tick = tick
+            image_qa = external_image_qa
+        else:
+            image_qa=(ImageQABroker(image_qa_cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
+                                    reporter=self.reporter if public else None,
+                                    art_session=phase_art_session,
+                                    shared_quota=shared_qa_quota if slide_worker else None)
+                      if image_qa_enabled else None)
         image_qa_specs=image_qa.specs() if image_qa else []
         from reference_library import ReferenceLibrary, TOOL as LIBRARY_REF_TOOL, enabled as reflib_enabled
         reflib=(ReferenceLibrary(self.cfg,root,trajectory=self.trajectory)
-                if library_stage and reflib_enabled(self.cfg) else None)
+                if library_stage and not disable_reference_browsing and reflib_enabled(self.cfg) else None)
         reflib_specs=reflib.specs() if reflib else []
         from design_study import DesignStudy, TOOL as STUDY_TOOL
-        study=(DesignStudy(self.cfg,root,trajectory=self.trajectory,art_session=getattr(self,'_art_director_session',None))
+        study=(DesignStudy(self.cfg,root,trajectory=self.trajectory,art_session=phase_art_session)
                if library_stage else None)
         reflib_specs+=study.specs() if study else []
         from design_critique import DesignCritique, TOOL as CRITIQUE_TOOL, enabled as critique_enabled
         critique = None
         if page_inputs is not None and critique_enabled(self.cfg):
-            if slide_worker and root != self.job:
-                critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
-                    art_session=getattr(self, '_art_director_session', None))
+            if is_parallel_slide:
+                critique_cfg = {**self.cfg, 'design_critique_hard_cap': int(self.cfg.get('wave_slide_critique_max_calls', 2))}
+                critique = DesignCritique(critique_cfg, root, trajectory=self.trajectory,
+                    art_session=None)
             else:
                 # A resumed author phase can start while the previous phase's critiques are still in flight.
                 critique = getattr(self, '_design_critique', None)
                 if critique is None:
                     self._design_critique = critique = DesignCritique(self.cfg, root, trajectory=self.trajectory,
-                        art_session=getattr(self, '_art_director_session', None))
+                        art_session=phase_art_session)
             critique.tick = tick
             critique.reporter = self.reporter if public else None
             if name.startswith('repair-'):
@@ -2406,7 +2417,7 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
         restored=recovered_local_api_export(run,'author') if recovery.reason=='unfinished_author' else None
         if not restored:
             use_waves = (bool(cfg.get('wave_authoring')) and payload.get('mode', 'create') == 'create'
-                         and require_variation and type(pages) is int and pages >= 3 and not visual_requests)
+                         and require_variation and type(pages) is int and pages >= 4 and not visual_requests)
             if use_waves:
                 if run.journal:
                     run.journal.begin_phase('author', job)

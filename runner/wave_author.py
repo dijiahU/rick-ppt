@@ -1,13 +1,15 @@
-"""Stage-by-stage single-slide authoring with a single master/checkpoint writer."""
+"""Staged and pooled single-slide authoring with one master/checkpoint writer."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait as futures_wait, TimeoutError as FutureTimeout
 import hashlib
 import io
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 import time
 import uuid
@@ -187,13 +189,19 @@ def _sheet(job, images, dest, *, show_missing=False):
 
 
 def build_wave_context(job: Path, master_bytes: bytes, finished_pages: dict[int, Path],
-                       next_wave: dict, out_dir: Path) -> dict:
+                       next_wave: dict, out_dir: Path, *, used_references: list[str] | None = None,
+                       context_stem: str | None = None, exclude_pages: set[int] | None = None) -> dict:
     job = Path(job).absolute()
-    dest = _path(job, out_dir) / f"wave-{next_wave['stage']:02d}"
+    stem = context_stem if context_stem is not None else f"wave-{next_wave['stage']:02d}"
+    if not stem or Path(stem).name != stem or stem == '..':
+        raise ValueError('Invalid wave context filename stem')
+    dest = _path(job, out_dir) / stem
     context = {k: next_wave[k] for k in ('stage', 'name', 'goal', 'cohesion_note')}
+    excluded = set(next_wave['pages']) if exclude_pages is None else set(exclude_pages)
     context.update(next_pages=list(next_wave['pages']), finished_pages=sorted(finished_pages),
                    contact_sheet=_sheet(job, finished_pages, str(dest)+'-prior.jpg'),
-                   used_media=extract_used_media(master_bytes, exclude_pages=set(next_wave['pages'])))
+                   used_media=extract_used_media(master_bytes, exclude_pages=excluded),
+                   used_references=list(used_references or []))
     _save(job, str(dest)+'-context.json', context)
     return context
 
@@ -292,12 +300,75 @@ def _merge_recipes(target, additions, page, page_id):
             entries.append({**recipe, 'page': page_id if isinstance(recipe.get('page'), str) else page})
 
 
+def _read_optional_object(job, path):
+    path = _path(job, path)
+    if not path.is_file():
+        return None
+    try:
+        raw = read_scoped(job, path, 8*1024*1024)
+    except FileNotFoundError:
+        return None
+
+    def reject_constant(token):
+        raise ValueError(f'Invalid JSON constant: {token}')
+
+    try:
+        obj = json.loads(raw, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _compact_art_items(items, fields):
+    if not isinstance(items, list):
+        return []
+    compact = []
+    for item in items:
+        if isinstance(item, str):
+            compact.append(item)
+        elif isinstance(item, dict):
+            entry = {key: item[key] for key in fields if key in item}
+            if entry:
+                compact.append(entry)
+    return compact
+
+
+def _art_pack_digest(job, folder, page, names):
+    pack = _read_optional_object(job, folder/'waves/art-pack.json')
+    if pack is None:
+        return None
+    references = _compact_art_items(pack.get('selected_references'),
+        ('id', 'title', 'file', 'hash', 'sha256', 'source', 'url', 'role', 'take', 'adaptation'))
+    for ref in references:
+        if isinstance(ref, dict) and isinstance(ref.get('file'), str):
+            ref['file'] = names.get(Path(ref['file']).as_posix(), ref['file'])
+    heroes = _compact_art_items(pack.get('hero_assets'),
+        ('id', 'file', 'kind', 'role', 'route', 'status', 'origin', 'grade_mode', 'generated_job_id', 'import_url', 'title'))
+    entry = dict(page=page, surface_plan=pack.get('surface_plan'),
+                 mandatory_devices=pack.get('mandatory_devices', []), selected_references=references,
+                 hero_assets=heroes, rejected_summary=pack.get('rejected_summary', ''))
+    receipts = []
+    for path in _path(job, folder/'design-critique').glob('*.json'):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            receipts.append((info.st_mtime_ns, path))
+    if receipts:
+        critique = (_read_optional_object(job, max(receipts)[1]) or {}).get('critique')
+        if isinstance(critique, str):
+            entry['critique_notes'] = critique[:600]
+    return entry
+
+
 def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
     job = Path(job).absolute()
     plan_path = 'decision-plan.json'
     syn_path, mig_path = ('design-study/'+n+'.json' for n in ('synthesis', 'migrate'))
     plan, syn, mig = (_json(job, path, {}) for path in (plan_path, syn_path, mig_path))
     copied = receipts = recipes = 0
+    art_packs = []
     outline = _json(job, 'outline.json', {}).get('slides', [])
     for page, folder in sorted(slide_dirs.items()):
         folder = _path(job, folder)
@@ -358,6 +429,9 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
         rows = _rewrite(local_mig, names, job)
         mig.update(rows)
         receipts += len(set(rows) | set(local_syn.get('references', {})))
+        art_pack = _art_pack_digest(job, folder, page, names)
+        if art_pack is not None:
+            art_packs.append(art_pack)
     if plan:
         for row in plan.get('pages', []):
             if 'reference_ids' in row:
@@ -368,6 +442,8 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
         _save(job, syn_path, syn)
     if mig:
         _save(job, mig_path, mig)
+    if art_packs:
+        _save(job, 'waves/art-packs-digest.json', {'pages': art_packs})
     return dict(merged_receipts=receipts, copied_references=copied, merged_recipes=recipes)
 
 
@@ -545,6 +621,24 @@ def _pending_revisions_all_page_scoped(run, count: int, completed: set[int]) -> 
     return True
 
 
+def _reference_hashes(value):
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(ref for ref in value if isinstance(ref, str)))
+
+
+def _short_scout_summary(value):
+    if isinstance(value, str):
+        return value[:2000]
+    if isinstance(value, dict):
+        try:
+            serialized = json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            return None
+        return value if len(serialized) <= 2000 else serialized[:2000]
+    return None
+
+
 class _Author:
     def __init__(self, run, cfg, task, job, waves, count, reporter, slide_runner, load_locks,
                  publish_page, on_checkpoint, fonts, *, outline_sha=None):
@@ -619,6 +713,12 @@ class _Author:
     def images(self):
         return {p: self.state['pages'][str(p)]['png'] for p in self.completed}
 
+    def used_references(self):
+        pages = self.state['pages']
+        hashes = (ref for p in sorted(self.completed)
+                  for ref in _reference_hashes(pages[str(p)].get('selected_reference_hashes')))
+        return list(dict.fromkeys(hashes))
+
     def locks(self):
         if self.lock_loader is not None:
             overlays, locks = self.lock_loader()
@@ -659,12 +759,13 @@ class _Author:
             else:
                 poll()
 
-    def prepare(self, page, wave, context):
+    def prepare(self, page, wave, context, *, context_stem=None):
         folder = _path(self.job, self.dirs[page])
         folder.mkdir(parents=True, exist_ok=True)
         refresh = [self.job/name for name in ('request.json', 'outline.json', 'source-notes.md',
                                               'deck-style.json', 'design-brief.json', 'capabilities.json')]
-        refresh.extend([self.seed, self.root/f"wave-{wave['stage']:02d}-context.json"])
+        stem = context_stem if context_stem is not None else f"wave-{wave['stage']:02d}"
+        refresh.extend([self.seed, self.root/f'{stem}-context.json'])
         if context['contact_sheet']:
             refresh.append(self.job/context['contact_sheet'])
         for path in refresh:
@@ -698,6 +799,25 @@ class _Author:
                 else:
                     canvas.offer(page, sha, png)
             self.reporter.flush()
+        elif self.reporter is not None:
+            getattr(self.reporter, 'pending', {}).pop(page, None)
+            getattr(self.reporter, 'canvas_inputs', {}).pop(page, None)
+            previews = getattr(self.reporter, 'previews', None)
+            if isinstance(previews, dict) and page in previews:
+                previews.pop(page, None)
+                self.reporter.dirty = True
+            canvas = getattr(self.reporter, 'canvas', None)
+            if canvas is not None:
+                lock = getattr(canvas, 'lock', None)
+                if lock is not None:
+                    with lock:
+                        canvas.pending.pop(page, None)
+                        canvas.ready.pop(page, None)
+                else:
+                    canvas.pending.pop(page, None)
+                    canvas.ready.pop(page, None)
+            if getattr(self.reporter, 'dirty', False):
+                self.reporter.flush()
 
     def accept(self, page, result, revision_id):
         folder = self.dirs[page]
@@ -719,6 +839,8 @@ class _Author:
         else:
             png_path = _worker_output(self.job, folder, result['png']) if result.get('png') else None
             png = read_scoped(self.job, png_path, 32*1024*1024) if png_path else None
+        references = result.get('selected_reference_hashes')
+        summary = _short_scout_summary(result.get('scout_summary'))
         with self.master_lock:
             overlays, protected = self.locks()
             candidate = _restore_locked(self.master, overlays)
@@ -737,6 +859,14 @@ class _Author:
                        png=str(png_path.relative_to(self.job)) if png_path else None,
                        sha256=_digest(body), thread_id=result.get('thread_id') or row.get('thread_id'),
                        updated_at=time.time(), error=None, publish_pending=True)
+            if isinstance(references, list):
+                row['selected_reference_hashes'] = _reference_hashes(references)
+            else:
+                row.pop('selected_reference_hashes', None)
+            if summary is not None:
+                row['scout_summary'] = summary
+            else:
+                row.pop('scout_summary', None)
             self.completed.add(page)
             self.state['unify_done'] = False
             if revision_id:
@@ -780,32 +910,62 @@ class _Author:
             self.cancel.set()
             raise
 
-    def execute(self, wave, pages, *, notes=None, revision_id=None):
-        if not pages:
-            return
+    def _refresh_locks(self):
         overlays, protected = self.locks()
         if overlays:
             self.master = _restore_locked(self.master, overlays)
             _put(self.job, self.master_path, self.master)
             self.lock_images(protected)
             self.save()
-        context = build_wave_context(self.job, self.master, self.images(), wave, self.root)
+
+    def _worker_args(self, page, wave, context, *, notes=None, context_stem=None):
+        folder = self.prepare(page, wave, context, context_stem=context_stem)
+        row = self.state['pages'][str(page)]
+        args = dict(page=page, wave=wave, slide_dir=folder, seed_pptx=folder/'waves'/self.seed.name,
+                    wave_context=context, cancel_event=self.cancel, prior_thread_id=row['thread_id'])
+        if notes is not None:
+            args['revision_notes'] = notes
+        return args
+
+    def execute(self, wave, pages, *, notes=None, revision_id=None):
+        if not pages:
+            return
+        self._refresh_locks()
+        context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
+                                     used_references=self.used_references())
         if self.reporter:
             self.reporter.event('working', f"阶段 {wave['stage']}，制作第 {'、'.join(map(str, pages))} 页")
-        jobs = []
-        for p in pages:
-            folder = self.prepare(p, wave, context)
-            row = self.state['pages'][str(p)]
-            args = dict(page=p, wave=wave, slide_dir=folder, seed_pptx=folder/'waves'/self.seed.name,
-                        wave_context=context, cancel_event=self.cancel, prior_thread_id=row['thread_id'])
-            if notes is not None:
-                args['revision_notes'] = notes
-            jobs.append((p, args))
-        pool = ThreadPoolExecutor(max_workers=len(jobs))
+        jobs = [(p, self._worker_args(p, wave, context, notes=notes)) for p in pages]
+        self._run_jobs(jobs, len(jobs), revision_id=revision_id)
+
+    def execute_pool(self, wave_page_pairs, max_workers):
+        if not wave_page_pairs:
+            return
+        self._refresh_locks()
+
+        def jobs():
+            # The coordinator takes each snapshot only when a slot is available.
+            for wave, page in wave_page_pairs:
+                self.poll()
+                stem = f'pool-p{page:02d}'
+                context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
+                                             used_references=self.used_references(), context_stem=stem,
+                                             exclude_pages={page})
+                if self.reporter:
+                    self.reporter.event('working', f"阶段 {wave['stage']}，制作第 {page} 页")
+                args = self._worker_args(page, wave, context, context_stem=stem)
+                self.poll()
+                yield page, args
+
+        self._run_jobs(jobs(), max_workers)
+
+    def _run_jobs(self, jobs, max_workers, *, revision_id=None):
+        jobs = iter(jobs)
+        pool = ThreadPoolExecutor(max_workers=max_workers)
         futures, failures = {}, {}
         try:
             self.poll()
-            for p, args in jobs:
+            for p, args in islice(jobs, max_workers):
                 futures[pool.submit(self.invoke, args)] = p
             while futures:
                 self.poll()
@@ -828,6 +988,11 @@ class _Author:
                         row['status'] = 'failed'
                         self.completed.discard(p)
                     self.save()
+                if not failures:
+                    following = next(jobs, None)
+                    if following is not None:
+                        next_page, args = following
+                        futures[pool.submit(self.invoke, args)] = next_page
             self.poll()
             if failures:
                 message = ', '.join(f'P{p:02d}: {str(e)[:200]}' for p, e in sorted(failures.items()))
@@ -947,6 +1112,12 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
                        load_locks=None, publish_page=None, on_checkpoint=None) -> dict:
     if slide_runner is None:
         raise NotImplementedError('Provide slide_runner callback')
+    raw_pool = (cfg or {}).get('wave_pool_concurrency', 0)
+    if raw_pool is None:
+        raw_pool = 0
+    if type(raw_pool) is not int or raw_pool < 0:
+        raise ValueError('Pool concurrency must be a non-negative integer')
+    max_workers = min(raw_pool, 10)
     slides = (outline or {}).get('slides')
     count = len(slides) if isinstance(slides, list) else task.get('pages') or (payload or {}).get('pages')
     raw_cap = (cfg or {}).get('wave_max_stage_pages', MAX_STAGE_PAGES)
@@ -963,8 +1134,15 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
                      publish_page, on_checkpoint, fonts, outline_sha=outline_sha)
     try:
         author.replay_publications()
-        for wave in author.waves:
+        sliding = max_workers > 0 and len(author.waves) >= 2
+        staged = author.waves[:1] if sliding else author.waves
+        for wave in staged:
             author.execute(wave, [p for p in wave['pages'] if p not in author.completed])
+            author.revisions()
+        if sliding:
+            remaining = [(wave, p) for wave in author.waves[1:] for p in wave['pages']
+                         if p not in author.completed]
+            author.execute_pool(remaining, max_workers)
             author.revisions()
         return author.finish(unify_runner)
     except TaskPaused:

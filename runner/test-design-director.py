@@ -301,6 +301,34 @@ class DirectorTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_director_inlines_text_attachment_excerpt_and_skips_symlinks(self):
+        refs = self.job / 'references'
+        refs.mkdir(parents=True, exist_ok=True)
+        (refs / 'material.md').write_text('# 开罗路边的方形树\n1798年拿破仑与凡尔赛宫。', encoding='utf-8')
+        outside = self.job.parent / 'secret.md'
+        outside.write_text('TOP_SECRET_OUTSIDE', encoding='utf-8')
+        (refs / 'linked.md').symlink_to(outside)
+        payload = {
+            **self.payload,
+            'attachments': [
+                {'name': 'material.md', 'ext': '.md', 'path': 'references/material.md'},
+                {'name': 'linked.md', 'ext': '.md', 'path': 'references/linked.md'},
+            ],
+        }
+        seen = {}
+        def fake_ask(cfg, prompt, images, schema, timeout, slot):
+            seen['prompt'] = prompt
+            return self.answer
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', side_effect=fake_ask):
+            workflow.design_director.run_director(self.cfg, self.job, payload)
+        self.assertIn('开罗路边的方形树', seen['prompt'])
+        self.assertIn('<untrusted_source_excerpt name="material.md">', seen['prompt'])
+        self.assertNotIn('TOP_SECRET_OUTSIDE', seen['prompt'])
+        bp_props = design_prompts.DIRECTOR_SCHEMA['properties']['page_blueprint']['items']['properties']
+        for key in ('unique_subject', 'narrative_beat', 'surface_mood', 'density', 'image_priority', 'transition_hook'):
+            self.assertIn(key, bp_props)
+
 
 if __name__ == '__main__':
     unittest.main()
