@@ -135,6 +135,33 @@ def _baseline(value):
         raise RepairBootstrapError('Invalid repair workspace baseline') from error
 
 
+def _exported_baseline(job, state):
+    latest = state.get('latest_output')
+    compat = state.get('last_compatibility')
+    if not isinstance(latest, str) or not latest or not isinstance(compat, dict):
+        return None
+    expected_sha = compat.get('artifact_sha256')
+    if not isinstance(expected_sha, str) or not re.fullmatch('[0-9a-f]{64}', expected_sha):
+        return None
+    raw = Path(latest)
+    if not raw.is_absolute() or '\\' in latest or '\x00' in latest or '..' in raw.parts:
+        return None
+    try:
+        relative = raw.relative_to(job)
+    except ValueError:
+        return None
+    exported = _scoped(job, relative)
+    if not exported.exists():
+        return None
+    _regular(exported)
+    if exported.stat().st_size > MAX_ARTIFACT:
+        raise RepairBootstrapError('Exported repair candidate exceeds size limit')
+    body = exported.read_bytes()
+    if _digest(body) != expected_sha:
+        return None
+    return _parts(body)
+
+
 def _check_workspace(job, home, workspace_relative, seed, binding, parts, *, fresh):
     workspace = _scoped(job, workspace_relative)
     if not workspace.is_relative_to(home) or workspace.name != 'workspace':
@@ -157,8 +184,13 @@ def _check_workspace(job, home, workspace_relative, seed, binding, parts, *, fre
     # Existing recovery relocation may point source to its protected original.
     if source not in (seed, original) or _digest(_regular(source).read_bytes()) != binding['artifact_sha256']:
         raise RepairBootstrapError('Repair source is not the frozen candidate')
-    for key in ('baseline', 'original_manifest'):
-        if _baseline(state.get(key)) != parts:
+    if _baseline(state.get('original_manifest')) != parts:
+        raise RepairBootstrapError('Repair baseline is not the frozen candidate')
+    baseline = _baseline(state.get('baseline'))
+    if baseline != parts:
+        # Native export advances state['baseline'] to the latest exported package
+        # while keeping original_manifest pinned to the frozen candidate.
+        if fresh or _exported_baseline(job, state) != baseline:
             raise RepairBootstrapError('Repair baseline is not the frozen candidate')
     if fresh:
         actual = {p.relative_to(workspace).as_posix():

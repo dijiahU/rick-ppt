@@ -18,7 +18,7 @@ from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pptx-agent/skills/pptx/scripts'))
+sys.path.append(str(ROOT / 'pptx-agent/skills/pptx/scripts'))
 from native_builds import set_builds
 from pptx_core.package import unpack, pack, Workspace
 from recovery_workspace import relocate_task
@@ -26,7 +26,7 @@ from repair_bootstrap import bootstrap_repair_workspace, RepairBootstrapError
 
 NS = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
       'a': 'http://schemas.openxmlformats.org/drawingml/2006/main'}
-PYTHON = '/Users/rick/Desktop/ppt/pptx-agent/.venv/bin/python'
+PYTHON = sys.executable
 
 
 def digest(body):
@@ -112,6 +112,47 @@ class RepairBootstrapTests(unittest.TestCase):
         self.assertEqual(again['workspace'], first['workspace']); self.assertEqual(self.calls, 1)
         self.assertEqual(self.files(workspace.parent), before)
         self.assertEqual(slide.read_bytes(), changed)
+
+    def test_same_binding_retains_post_export_baseline_and_rejects_tamper(self):
+        first = self.bootstrap(); workspace = Path(first['workspace'])
+        home = workspace.parent
+        slide = workspace / 'ppt/slides/slide1.xml'
+        changed = slide.read_bytes().replace(b'Frozen current label', b'Saved intermediate repair')
+        slide.write_bytes(changed)
+        exported_dir = self.job / 'exports'; exported_dir.mkdir()
+        exported = exported_dir / 'draft-v2.pptx'
+        pack(workspace, exported)
+        exported_bytes = exported.read_bytes()
+        exported_parts = {}
+        with zipfile.ZipFile(io.BytesIO(exported_bytes)) as archive:
+            for entry in archive.infolist():
+                if not entry.is_dir():
+                    exported_parts[entry.filename] = {'hash': digest(archive.read(entry)), 'size': entry.file_size}
+        state_path = home / 'state.json'; state = json.loads(state_path.read_text())
+        state['baseline'] = exported_parts
+        state['latest_output'] = str(exported)
+        state['last_compatibility'] = {'artifact': str(exported), 'artifact_sha256': digest(exported_bytes)}
+        state_path.write_text(json.dumps(state))
+        again = self.bootstrap()
+        self.assertTrue(again['reused']); self.assertTrue(again['partial_edits_retained'])
+        self.assertEqual(self.calls, 1)
+        # Relocated task root still validates via artifact_sha256 even when
+        # last_compatibility['artifact'] retains the prior root string.
+        recovered = self.base / 'restored-exported'; shutil.copytree(self.job, recovered)
+        relocate_task(self.job, recovered)
+        relocated = bootstrap_repair_workspace(recovered, self.cfg, unpack=self.unpack_callback, **self.identity)
+        self.assertTrue(relocated['reused'])
+        # Tampering baseline after an export is still rejected.
+        state['baseline']['ppt/slides/slide1.xml']['hash'] = '0' * 64
+        state_path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RepairBootstrapError, 'baseline'):
+            self.bootstrap()
+        # Restoring baseline while tampering original_manifest is still rejected.
+        state['baseline'] = exported_parts
+        state['original_manifest']['ppt/slides/slide1.xml']['hash'] = '0' * 64
+        state_path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RepairBootstrapError, 'baseline'):
+            self.bootstrap()
 
     def test_expected_hash_mismatch_rejects_before_creating_workspace(self):
         before = self.files(self.job)
