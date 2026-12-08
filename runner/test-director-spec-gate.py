@@ -171,6 +171,23 @@ class DirectorGateTest(unittest.TestCase):
         self.assertEqual([prompt.count(c) for c in '甲乙丙'], [1000, 29_500, 29_500])
         self.assertEqual(prompt.count('余文'), 2)
 
+    def test_custom_spec_budget_and_over_budget_flag_with_anti_ai_checks(self):
+        specs = [
+            dict(page=1, title='Compact', spec_md='壬' * 1200),
+            dict(page=2, title='Bloated', spec_md='癸' * 3200),
+        ]
+        ask = Mock(return_value=json.dumps(verdict(approved_pages=[1, 2])))
+        res = gate.run_director_spec_gate({'wave_director_gate_spec_budget': 4000}, self.job,
+                                          specs=specs, ask_fn=ask, trajectory=self.trajectory)
+        self.assertFalse(res['skipped'])
+        prompt = ask.call_args.args[0]
+        self.assertIn('"spec_over_budget": true', prompt)
+        self.assertIn('"spec_chars": 3200', prompt)
+        self.assertIn('accent_break', prompt)
+        self.assertIn('CC 用户名', prompt)
+        self.assertEqual(prompt.count('壬'), 1200)
+        self.assertEqual(prompt.count('癸'), 2800)
+
 
 if __name__ == '__main__':
     unittest.main()

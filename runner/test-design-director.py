@@ -35,6 +35,44 @@ class DirectorTests(unittest.TestCase):
         self.assertEqual(director.load_case_vault_summary(cfg), expected)
         self.assertEqual(director.load_case_vault_summary(cfg, max_chars=2400), expected[:2400])
 
+    def test_font_catalog_summary_and_v20_director_schema_fields(self):
+        summary = director.load_font_catalog_summary({})
+        for family in ('LXGW WenKai', 'ZCOOL XiaoWei', 'Cormorant Garamond', 'JetBrains Mono'):
+            self.assertIn(family, summary)
+        self.assertLessEqual(len(summary), 2400)
+        schema_json = json.dumps(design_prompts.DIRECTOR_SCHEMA)
+        self.assertNotIn('"const"', schema_json)
+        self.assertNotIn('"oneOf"', schema_json)
+        bp_props = design_prompts.DIRECTOR_SCHEMA['properties']['page_blueprint']['items']['properties']
+        for field in ('reference_brief', 'craft_intensity', 'accent_break'):
+            self.assertIn(field, bp_props)
+        vd_props = design_prompts.DIRECTOR_SCHEMA['properties']['visual_direction']['properties']
+        self.assertIn('font_pairing', vd_props)
+        prompt = design_prompts.build_director_prompt(self.payload, '', 'Simplified Chinese',
+                                                      font_catalog_summary=summary)
+        self.assertIn('LXGW WenKai', prompt)
+        self.assertIn('reference_brief', prompt)
+        self.assertIn('accent_break', prompt)
+
+    def test_rejects_non_list_search_angles_and_handles_corrupt_cached_brief_and_inf_timeout(self):
+        bad = {
+            'visual_direction': {'quiet_system': {'mark': 'x'}},
+            'page_blueprint': [{'page': 1, 'reference_brief': {'reference_type': 'film', 'search_angles': 4}}],
+        }
+        self.assertFalse(director._valid_director_brief(bad))
+        self.assertFalse(director._valid_director_brief({
+            'visual_direction': {'font_pairing': 'not-a-dict'},
+            'page_blueprint': [{'page': 1}],
+        }))
+        (self.job / director.FILE).write_text(json.dumps(bad), encoding='utf-8')
+        formatted = director.format_director_brief_for_prompt(self.job)
+        self.assertIn('RefBrief: film', formatted)
+        cfg_inf = {**self.cfg, 'director_timeout_seconds': float('inf')}
+        with patch.object(claude_vision, 'ask', return_value=self.answer) as ask:
+            saved = director.run_director(cfg_inf, self.job, self.payload, input_revision=2)
+        self.assertIsNotNone(saved)
+        self.assertEqual(ask.call_args.kwargs['timeout'], 600)
+
     def test_session_priority_and_director_fallback(self):
         answer = {**self.answer, 'conversation_id': 'private-id'}
         answer['structured']['vault_inspirations'] = [{'case_id': 'case-01-latte-cost-ledger'}]
@@ -47,7 +85,7 @@ class DirectorTests(unittest.TestCase):
             self.assertIn('vault_inspirations', director.format_director_brief_for_prompt(self.job))
             args, kwargs = session.ask.call_args
             self.assertIn('case-01-latte-cost-ledger', args[0])
-            self.assertEqual(kwargs, {'stage': 'director', 'timeout': 360, 'schema': design_prompts.DIRECTOR_SCHEMA})
+            self.assertEqual(kwargs, {'stage': 'director', 'timeout': 600, 'schema': design_prompts.DIRECTOR_SCHEMA})
             self.assertIsNotNone(director.run_director(self.cfg, self.job, self.payload, input_revision=1, art_session=session))
             self.assertEqual(once.call_args.kwargs['slot'], 'director')
 
@@ -171,7 +209,7 @@ class DirectorTests(unittest.TestCase):
             self.assertIn('note.pdf (pdf): note.pdf', prompt)
             self.assertNotIn('outside.jpg', prompt)
             self.assertEqual(images, [self.job / n for n in ('photo.PNG', 'two.jpeg', 'three.webp', 'four.jpg')])
-            self.assertEqual(ask.call_args.kwargs, {'schema': design_prompts.DIRECTOR_SCHEMA, 'timeout': 360,
+            self.assertEqual(ask.call_args.kwargs, {'schema': design_prompts.DIRECTOR_SCHEMA, 'timeout': 600,
                                                     'slot': 'director'})
             self.assertEqual(director.read_director_brief(self.job), saved)
             self.assertEqual(saved['director_meta'], {'input_revision': 7, 'model': 'chosen',

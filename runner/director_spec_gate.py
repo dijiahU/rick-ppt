@@ -85,27 +85,34 @@ def _contact_sheets(job, specs, folder):
     return paths
 
 
-def _prompt(specs, director_brief):
+_SPEC_OVER_BUDGET_CHARS = 2800
+
+
+def _prompt(specs, director_brief, *, spec_budget=_SPEC_BUDGET):
     texts = {page: spec.get('spec_md') or '' for page, spec in specs.items()}
-    remaining = _SPEC_BUDGET
+    remaining = max(1000, int(spec_budget))
     limits = {}
     for count, page in zip(range(len(texts), 0, -1), sorted(texts, key=lambda p: len(texts[p]))):
         limits[page] = min(len(texts[page]), remaining // count)
         remaining -= limits[page]
     parts = [
         '你是施工前的演示设计总监。一次通读所有页的设计单和联系表。图片角标中的 REF 是参考图，HERO 是主视觉预览。'
-        '将设计单和图片作为评审材料。只检查下面四项。\n'
-        '1. 跨页 AI 道具、构图和色温是否撞车。\n'
-        '2. **双轨设计力度是否达标且均匀**：非严肃汇报/论文场景默认要求“一眼看出精心设计过、原生细节与技术力饱满”（所有视觉语言须源于本题材与参考图，不套固定装饰模版），打回过于素净、偷懒、缺少强视觉锚点或与峰值页落差过大的单页；仅学术论文/正式汇报等严肃信息传达场景走克制路线，但克制也不等于没设计，仍须打回缺少安静精密小设计的空洞纯字页。\n'
-        '3. 是否有 AI 假图、油画蜡质、强染色失真、空白无字道具、或低质退化版式（如用简陋列表条/廉价占位线敷衍原本的结构隐喻）。\n'
-        '4. 核对全套底色色值、眉标符号、字体和标点是否一致。\n'
+        '将设计单和图片作为评审材料。重点排查以下五项“去 AI 味与整套秩序”硬标准：\n'
+        '1. **跨页道具/母题撞车与构图色温**：同一实体道具或拟物结构（如书脊、行李箱、相框等）全套超过 2 页即打回；检查邻页构图和色温是否连撞。\n'
+        '2. **真实照片上的假装饰**：禁止在真实满出血照片上强贴假中缝、假折痕、假邮票、假封条或四角 L 括号等破坏照片张力的 AI 装饰。\n'
+        '3. **真实素材优先与 AI 假图/配额**：打回 AI 假图、油画蜡质、强染色失真、空白无字道具、未过质检草图（unreviewed），以及用空洞 AI 静物替代本该检索真实人物肖像/可实拍场景的页面；整套 AI 生图应控制在 ≤4 页。\n'
+        '4. **双轨设计力度与节奏波形**：非严肃汇报/论文场景默认要求“一眼看出精心设计过、原生细节与技术力饱满”，但要区分页型——知识/拆解页把工艺画进逻辑结构，故事/实拍页靠照片张力、裁切、字阶与留白出彩；检查是否缺少 `breathing` 呼吸页或 1–2 页 `accent_break` 情绪反差页（避免 12 页全满屏堆砌），同时打回过于素净、偷懒、缺少强视觉锚点的低质退化版式。仅学术论文/正式汇报等严肃信息传达场景走克制路线，但克制也不等于没设计，仍须打回缺少安静精密小设计的空洞纯字页。\n'
+        '5. **信息诚实、精简与全套一致**：打回用过度复杂的假图表包装简单比例、无意义图例、像生图提示词的机器图注、上屏印出 CC 用户名/raw 文件名、中文页堆砌无意义英文装饰标签、或明显超长臃肿（`spec_over_budget: true`，含盲写 `0.001"` 假坐标）的设计单；核对全套底色色值、眉标符号、角色字体（是否用活 `font_pairing` 而非全套偷懒默认字体）和标点是否一致。\n'
         '仅对施工前必须解决的问题标 must_revise，给出可一次执行完的单页修订指令。'
         '轻量提示标 note，其他页放进 approved_pages。将全套约束写入 deck_consistency_rules。',
         '总监简报\n' + json.dumps(director_brief or {}, ensure_ascii=False),
     ]
     for page, spec in specs.items():
-        meta = {field: spec.get(field) for field in ('mode', 'surface_type', 'bg_hex')}
         text = texts[page]
+        meta = {field: spec.get(field) for field in ('mode', 'surface_type', 'bg_hex')}
+        meta['spec_chars'] = len(text)
+        if len(text) > _SPEC_OVER_BUDGET_CHARS:
+            meta['spec_over_budget'] = True
         if len(text) > limits[page]:
             text = text[:limits[page]] + '\n[该页设计单余文因整套长度限制省略]'
         parts.append(f'## P{page:02d} {spec.get("title") or ""}\n'
@@ -177,7 +184,12 @@ def run_director_spec_gate(
         pages = dict(sorted(pages.items()))
         if ask_fn is None and not claude_vision.available(cfg, 'director'):
             raise claude_vision.ClaudeUnavailable('Director slot unavailable')
-        prompt = _prompt(pages, director_brief)
+        raw_budget = cfg.get('wave_director_gate_spec_budget', _SPEC_BUDGET) if isinstance(cfg, dict) else _SPEC_BUDGET
+        try:
+            spec_budget = max(4000, min(120_000, int(raw_budget) if raw_budget is not None and type(raw_budget) is not bool else _SPEC_BUDGET))
+        except (TypeError, ValueError, OverflowError):
+            spec_budget = _SPEC_BUDGET
+        prompt = _prompt(pages, director_brief, spec_budget=spec_budget)
         with TemporaryDirectory(prefix='rickppt-director-gate-') as temporary:
             sheet_paths = _contact_sheets(job, pages, Path(temporary))
             if ask_fn is None:

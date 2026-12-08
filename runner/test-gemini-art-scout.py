@@ -33,6 +33,7 @@ SHOT = 'references/browse/article.png'
 ARTICLE = 'https://film-grab.com/article/'
 MEDIA = 'https://images.example.org/ceramic.jpg'
 SPEC = 'waves/slide-p02-spec.md'
+GENERATE_HIGH = {'page_blueprint': [dict(page=2, image_priority='generate_high')]}
 BLUEPRINT = """## 1. 构图骨架与精确分区
 以主参考为骨架。左侧放标题，右侧放陶器。
 ## 2. 定稿文案与备注
@@ -54,6 +55,12 @@ def picture(color='orange', size=(360, 300)):
     stream = io.BytesIO()
     im.save(stream, 'PNG')
     return stream.getvalue()
+
+
+def jpeg_preview(color):
+    with Image.open(io.BytesIO(picture(color))) as image, io.BytesIO() as stream:
+        image.save(stream, 'JPEG')
+        return stream.getvalue()
 
 
 def search(*calls):
@@ -344,6 +351,25 @@ class ScoutTest(unittest.TestCase):
         self.assertEqual(pack['selected_references'][0]['id'], 'rim-light')
         self.assertEqual(self.read('design-study/synthesis.json')['sources'], {'#01': FIRST})
 
+    def test_missing_reference_reason_is_normalized_without_mutating_the_response(self):
+        missing = reference()
+        del missing['why_it_works']
+        for ref in (missing, {**reference(), 'why_it_works': ' \n '}, {**reference(), 'why_it_works': 42}):
+            with self.subTest(ref=ref):
+                ref['adaptation'] = '  Place the vessel on the right.  '
+                answer = done(ref)
+                before = dict(ref)
+                pack = self.scout(self.first, answer)
+                self.assertEqual(pack['selected_references'][0]['why_it_works'], 'Place the vessel on the right.')
+                self.assertEqual(answer['art_pack']['selected_references'][0], before)
+        ref = {**reference(), 'why_it_works': None, 'adaptation': '  ', 'take': '  Light the rim.  '}
+        normalized = scout._normalize_design(done(ref)['art_pack'])
+        self.assertEqual(normalized['selected_references'][0]['why_it_works'], 'Light the rim.')
+        ref['take'] = ' '
+        self.assertIsNone(scout._normalize_design(done(ref)['art_pack'])['selected_references'][0]['why_it_works'])
+        with self.assertRaises(scout.ScoutUnavailable):
+            self.scout(self.first, done(ref))
+
     def test_schema_validates_all_design_fields(self):
         malformed = [dict(hero_assets=[hero(grade_mode='sepia')]), dict(mandatory_devices=[]),
                      dict(selected_references=[{**reference(), 'aspect': 'not-a-borrow-aspect'}]),
@@ -381,8 +407,11 @@ class ScoutTest(unittest.TestCase):
         def changed(*args):
             self.put(FIRST, picture('brown'))
             return done()
-        with self.assertRaisesRegex(scout.ScoutUnavailable, 'bytes changed'):
-            self.scout(self.first, changed)
+        asker = Mock()
+        with patch.object(scout, 'record') as record, self.assertRaisesRegex(scout.ScoutUnavailable, 'bytes changed'):
+            self.scout(self.first, changed, spec_asker=asker)
+        asker.assert_not_called()
+        record.assert_called_once_with(None, 'emit', 'scout.spec_slot_fallback', dict(page=2, reason='ValueError'))
         self.assertFalse((self.root/'waves/art-pack.json').exists())
 
     def test_tool_failure_is_visible_and_other_calls_still_succeed(self):
@@ -390,7 +419,7 @@ class ScoutTest(unittest.TestCase):
         self.handlers['generate_image'] = Mock(side_effect=AssertionError('no broker'))
         request = search(('browse', dict(url=ARTICLE)), ('generate_image', {}),
                          ('inspiration', dict(source='filmgrab')))
-        pack = self.scout(request, done())
+        pack = self.scout(request, done(), director_brief=GENERATE_HIGH)
         self.handlers['generate_image'].assert_not_called()
         for error in ('offline', 'Image QA is unavailable'):
             self.assertIn(error, self.session.calls[1][0])
@@ -415,7 +444,8 @@ class ScoutTest(unittest.TestCase):
                 ident, = broker.jobs
                 return search(('generate_image', dict(action='cancel', id=ident)))
 
-            pack = self.scout(request, get_submitted, cancel_submitted, done(), image_qa=broker)
+            pack = self.scout(request, get_submitted, cancel_submitted, done(), image_qa=broker,
+                              director_brief=GENERATE_HIGH)
         self.assertEqual(quota.used, 0)
         self.assertEqual([q['arguments']['action'] for q in pack['queries_run'] if q['tool'] == 'generate_image'],
                          ['submit', 'submit', 'status', 'get', 'cancel'])
@@ -426,7 +456,7 @@ class ScoutTest(unittest.TestCase):
         broker = ImageQABroker({}, self.root)
         self.addCleanup(broker.close)
         args = dict(request='A clay vessel', subject_requirement='A raised foot')
-        request = search(('open_images', dict(query='clay')), ('generate_image', args),
+        request = search(('open_images', dict(query='clay', source='openverse')), ('generate_image', args),
                          ('inspiration', dict(source='filmgrab')))
 
         def try_again(prompt, images):
@@ -442,6 +472,47 @@ class ScoutTest(unittest.TestCase):
                               image_qa=broker, director_brief=brief)
         self.assertEqual([q['success'] for q in pack['queries_run']], [True, False, True, True])
         self.assertEqual(len(broker.jobs), 1)
+
+    def test_default_requires_a_valid_prior_photo_search_and_allows_get_and_cancel(self):
+        first = search(('inspiration', dict(source='filmgrab')),
+                       ('open_images', dict(query=' \t ', source='openverse')),
+                       ('open_images', dict(query='missing source')),
+                       ('generate_image', dict(action='get', id='a'*32)))
+        second = search(('generate_image', dict(action='submit')),
+                        ('open_images', dict(query='archival portrait', source='bogus')),
+                        ('open_images', dict(query='unkeyed', source='pexels')),
+                        ('generate_image', dict(action='cancel', id='a'*32)))
+        third = search(('generate_image', dict(action='submit')),
+                       ('open_images', dict(query='archival portrait', source='openverse')))
+        fourth = search(('generate_image', dict(action='submit')))
+        for network_failure in (False, True):
+            with self.subTest(network_failure=network_failure):
+                def open_images(params):
+                    args = params['arguments']
+                    if args.get('source') == 'pexels':
+                        return reply({'status': 'invalid', 'reason': 'unconfigured source'}, ok=False)
+                    if network_failure and args.get('source') == 'openverse' and args['query'].strip():
+                        raise OSError('temporary network error')
+                    return reply({'candidates': []})
+
+                self.handlers['open_images'] = open_images
+                broker = Mock(spec=ImageQABroker)
+                broker.handle.return_value = reply({})
+                pack = self.scout(first, second, third, fourth, done(), image_qa=broker, director_brief=None)
+                for call in self.session.calls[2:4]:
+                    self.assertIn('real_photo requires open_images first', call[0])
+                self.assertEqual([call.args[0]['arguments']['action'] for call in broker.handle.call_args_list],
+                                 ['get', 'cancel', 'submit'])
+                self.assertEqual([q['success'] for q in pack['queries_run'] if q['tool'] == 'generate_image'],
+                                 [True, False, True, False, True])
+
+    def test_generate_high_allows_first_round_submit_without_searching_photos(self):
+        broker = Mock(spec=ImageQABroker)
+        broker.handle.return_value = reply({'id': 'a'*32})
+        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', {}))
+        pack = self.scout(request, done(), image_qa=broker, director_brief=GENERATE_HIGH)
+        broker.handle.assert_called_once_with(dict(tool=scout._TOOLS['generate_image'], arguments={'action': 'submit'}))
+        self.assertTrue(pack['queries_run'][1]['success'])
 
     def test_done_waits_for_jpeg_and_adds_only_one_inspection_turn_after_search_budget(self):
         source = self.put('assets/source.png', picture('lavender'))
@@ -487,7 +558,7 @@ class ScoutTest(unittest.TestCase):
 
         with patch.object(broker, 'snapshot_summary', side_effect=release_after_first_snapshot), \
              patch.object(broker, 'handle', wraps=broker.handle) as handle:
-            pack = self.scout(request, suggest, confirm, image_qa=broker, max_rounds=1)
+            pack = self.scout(request, suggest, confirm, image_qa=broker, max_rounds=1, director_brief=GENERATE_HIGH)
         self.assertIn(snapshots[0][0]['state'], scout.image_qa_broker.ACTIVE)
         self.assertEqual(len(self.session.calls), 3)
         self.assertEqual(sum(c.args[0]['arguments']['action'] == 'get' for c in handle.call_args_list), 1)
@@ -501,13 +572,10 @@ class ScoutTest(unittest.TestCase):
         ident = 'a' * 32
         path = 'assets/generated.png'
         self.put(path, picture())
-        jpeg = io.BytesIO()
-        with Image.open(self.root/path) as image:
-            image.save(jpeg, 'JPEG')
         row = dict(id=ident, state='ready', selected_file=path)
         broker = Mock(spec=ImageQABroker)
         broker.handle.side_effect = [ImageQABroker._reply(True, {'id': ident}),
-                                     ImageQABroker._reply(True, {'jobs': [row]}, [jpeg.getvalue()])]
+                                     ImageQABroker._reply(True, {'jobs': [row]}, [jpeg_preview('orange')])]
 
         def inspected(prompt, images):
             self.assertIn(ident, prompt)
@@ -515,7 +583,8 @@ class ScoutTest(unittest.TestCase):
             return done(hero_assets=[hero(generated_job_id=ident, grade_mode='none')])
 
         pack = self.scout(search(('inspiration', dict(source='filmgrab')), ('generate_image', {})),
-                          search(('generate_image', dict(action='get', id=ident))), inspected, image_qa=broker)
+                          search(('generate_image', dict(action='get', id=ident))), inspected, image_qa=broker,
+                          director_brief=GENERATE_HIGH)
         broker.snapshot_summary.assert_not_called()
         self.assertEqual([q['arguments']['action'] for q in pack['queries_run'] if q['tool'] == 'generate_image'],
                          ['submit', 'get'])
@@ -530,10 +599,233 @@ class ScoutTest(unittest.TestCase):
                 broker.handle.return_value = ImageQABroker._reply(True, {'id': ident})
                 broker.snapshot_summary.return_value = [dict(id=ident, state='generating')]
                 pack = self.scout(request, done(hero_assets=[hero(generated_job_id=ident)]),
-                                  image_qa=broker, timeout_seconds=timeout)
+                                  image_qa=broker, timeout_seconds=timeout, director_brief=GENERATE_HIGH)
                 self.assertEqual(len(self.session.calls), 2)
                 self.assertEqual(pack['queries_run'][-1]['automatic_inspection']['reason'], reason)
                 broker.handle.assert_called_once()
+
+    def test_unreviewed_job_warns_and_clears_even_an_explicit_hero_file(self):
+        ident = 'a'*32
+        path = 'assets/raw-draft.png'
+        self.put(path, picture())
+        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', {}))
+        for state, warning in (('unreviewed', 'Broker blocked this draft'), ('ready', None)):
+            with self.subTest(state=state):
+                broker = Mock(spec=ImageQABroker)
+                broker.snapshot_summary.return_value = [dict(id=ident, state=state)]
+                row = dict(id=ident, state=state, selected_file=path, unreviewed_blocked=True, warning=warning)
+                broker.handle.side_effect = [ImageQABroker._reply(True, {'id': ident}),
+                                             ImageQABroker._reply(True, {'jobs': [row]}, [jpeg_preview('orange')])]
+                answer = done(hero_assets=[hero(generated_job_id=ident, file=path)])
+
+                def confirm(prompt, images):
+                    self.assertIn('"unreviewed_blocked": true', prompt)
+                    self.assertIn(warning or 'Prefer a verified real photo via open_images or redraw it', prompt)
+                    self.assertEqual(len(images), 1)
+                    return answer
+
+                def write_spec(prompt, images, schema, remaining):
+                    self.assertEqual([image.read_bytes() for image in images], [(self.root/FIRST).read_bytes()])
+                    self.assertIn('"file": null', prompt)
+                    return {'build_spec_md': BLUEPRINT}
+
+                pack = self.scout(request, answer, confirm, image_qa=broker, director_brief=GENERATE_HIGH,
+                                  spec_asker=write_spec)
+                result = pack['queries_run'][-1]['automatic_inspection']
+                self.assertIs(result['unreviewed_blocked'], True)
+                if warning:
+                    self.assertEqual(result['warning'], warning)
+                self.assertIsNone(pack['hero_assets'][0]['file'])
+
+    def test_scout_spec_sees_only_selected_pixels_after_advisor_confirmation(self):
+        ident = 'a'*32
+        image_path = 'assets/approved.png'
+        self.put(image_path, picture('purple'))
+        preview = jpeg_preview('purple')
+        row = dict(id=ident, state='ready', selected_file=image_path)
+        broker = Mock(spec=ImageQABroker)
+        broker.snapshot_summary.return_value = [row]
+        broker.handle.side_effect = [ImageQABroker._reply(True, {'id': ident}),
+                                     ImageQABroker._reply(True, {'jobs': [row]}, [preview])]
+        request = search(('inspiration', dict(source='filmgrab')), ('browse', dict(url=ARTICLE)), ('generate_image', {}))
+        answer = done(hero_assets=[hero(generated_job_id=ident)])
+        session = Session([request, answer, answer])
+        session.config, session.slot = {'model': 'offline-advisor'}, 'advisor'
+        cfg = {'model_slots': {'advisor': {'adapter': 'agy_cli'}, 'scout_spec': {'adapter': 'agy_cli'}}}
+        reference_brief = dict(reference_type='Kiln documentary', search_angles=['cinema', 'archival print'],
+                               borrow_relationship='light against dark', avoid_literal_trope='ornate vase')
+        current = dict(page=2, image_priority='generate_high', reference_brief=reference_brief)
+        pairing = {'display': 'Source Serif 4'}
+        brief = dict(page_blueprint=[dict(page=1, visual_idea='other-page-idea'), current],
+                     visual_direction=dict(font_pairing=pairing, signature_devices=['whole-deck-device']))
+        trajectory = Mock(lock=threading.Lock())
+        trajectory.events.closed = False
+        final = '终稿'*1401
+        updates = dict(build_spec_md=final,
+                       mandatory_devices=[dict(device='Rim light', where='Right third', how_native='Use a curved thin mask')],
+                       surface_plan={**answer['art_pack']['surface_plan'], 'bg_hex': '28243B'},
+                       layout_blueprint={**answer['art_pack']['layout_blueprint'], 'zones': ['Right third']})
+
+        def write_spec(config, prompt, images, *, schema, timeout, slot, trajectory, stage):
+            self.assertEqual((config, slot, stage, schema), (cfg, 'scout_spec', 'scout_spec', scout._SPEC_ONLY_SCHEMA))
+            self.assertGreaterEqual(timeout, 45.0)
+            self.assertEqual(len(session.calls), 3)
+            self.assertIn('contact-sheet-', session.calls[1][1][0].name)
+            self.assertIn('油画笔触涂抹', session.calls[2][0])
+            self.assertEqual([path.parent for path in images], [self.root/'tmp/scout-spec']*2)
+            self.assertEqual([path.read_bytes() for path in images], [(self.root/FIRST).read_bytes(), preview])
+            payload = json.loads(prompt.split('<untrusted_external_data>', 1)[1].split('</untrusted_external_data>', 1)[0])
+            self.assertEqual(payload['context'], dict(page=2, total_pages=3, slide_meta={'title': 'Clay'},
+                             director_brief={**current, 'font_pairing': pairing}, deck_style={'tone': 'quiet'},
+                             font_catalog='Supplied font catalog', gate_feedback='Adjust the rim', revision_notes='Keep the title'))
+            expected = {key: answer['art_pack'][key] for key in ('selected_references', 'primary_layout_ref',
+                        'surface_plan', 'mandatory_devices', 'build_spec_md')}
+            self.assertEqual(payload['art_pack'], {**expected, 'hero_assets': [hero(file=image_path, generated_job_id=ident)]})
+            self.assertIn('## 1. 构图骨架与宏观分区', prompt)
+            self.assertIn('## 3. 核心视觉主意与功能性图形', prompt)
+            return dict(structured=updates, model='offline-spec', seconds=2)
+
+        with patch.object(scout, 'ArtDirectorSession', return_value=session) as factory, \
+             patch.object(scout, '_agy_slot', return_value={'model': 'offline-spec'}) as agy, \
+             patch.object(scout.claude_vision, 'available', return_value=True), \
+             patch.object(scout.claude_vision, 'ask', side_effect=write_spec) as ask:
+            pack = scout.run_slide_art_scout(cfg, self.root, page=2, total_pages=3, slide_meta={'title': 'Clay'},
+                                             director_brief=brief, wave_context={'used_media': ['earlier-photo']},
+                                             deck_style={'tone': 'quiet'}, font_catalog_summary='Supplied font catalog',
+                                             revision_notes='Keep the title', gate_feedback='Adjust the rim', image_qa=broker,
+                                             trajectory=trajectory, tool_handlers=self.handlers)
+        factory.assert_called_once_with(cfg, self.root, slot='advisor', trajectory=trajectory)
+        agy.assert_called_once_with(cfg, 'scout_spec')
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.kwargs['trajectory'], trajectory)
+        self.assertIn('Supplied font catalog', session.calls[0][0])
+        self.assertEqual({key: pack[key] for key in updates}, updates)
+        self.assertEqual(pack['selected_references'], [reference()])
+        self.assertEqual(pack['primary_layout_ref'], '#01')
+        self.assertEqual(pack['selected_reference_hashes'], [hashlib.sha256((self.root/FIRST).read_bytes()).hexdigest()])
+        self.assertEqual(pack['hero_assets'], [hero(file=image_path, generated_job_id=ident)])
+        self.assertEqual((pack['spec_chars'], pack['spec_over_budget']), (len(final), True))
+        self.assertEqual((self.root/SPEC).read_text(), final)
+        self.assertEqual(pack, self.read('waves/art-pack.json'))
+        trajectory.emit.assert_called_once_with('scout.spec_slot_used', dict(page=2, spec_chars=len(final),
+                                                                          model='offline-spec', seconds=2))
+
+    def test_scout_spec_failure_preserves_advisor_and_emits_reason(self):
+        generic = dict(device='留白', where='左侧', how_native='增加留白')
+        cases = (
+            (scout.claude_vision.ClaudeUnavailable('offline'), 600, 'ClaudeUnavailable'),
+            (TimeoutError('slot timed out'), 600, 'TimeoutError'),
+            (OSError('attachment error'), 600, 'OSError'),
+            (None, 30, 'insufficient_time'),
+            ({'build_spec_md': 'Replacement', 'selected_references': []}, 600, 'ValueError'),
+            ({'build_spec_md': 'Replacement', 'mandatory_devices': [generic]}, 600, 'ValueError'),
+            ({'build_spec_md': 'Replacement', 'surface_plan': {}}, 600, 'ValueError'),
+            ({'build_spec_md': 'Replacement', 'layout_blueprint': {}}, 600, 'ValueError'),
+            ({'structured': {'build_spec_md': ' \n '}}, 600, 'ValueError'),
+        )
+        draft = done(build_spec_md='稿'*2800)
+        for result, timeout, reason in cases:
+            with self.subTest(result=result, timeout=timeout):
+                asker = Mock(side_effect=result) if isinstance(result, Exception) else Mock(return_value=result)
+                with patch.object(scout, 'record') as record:
+                    pack = self.scout(self.first, draft, spec_asker=asker, timeout_seconds=timeout)
+                self.assertEqual({key: pack[key] for key in draft['art_pack']}, draft['art_pack'])
+                self.assertEqual((pack['spec_chars'], pack['spec_over_budget']), (2800, False))
+                self.assertEqual((self.root/SPEC).read_text(), draft['art_pack']['build_spec_md'])
+                record.assert_called_once_with(None, 'emit', 'scout.spec_slot_fallback', dict(page=2, reason=reason))
+                if timeout == 30:
+                    asker.assert_not_called()
+                else:
+                    asker.assert_called_once()
+
+    def test_scout_spec_timeout_reserves_publish_window_and_keeps_advisor_draft(self):
+        release = threading.Event()
+        seen_budget = []
+
+        def slow_spec(prompt, images, schema, budget):
+            seen_budget.append(budget)
+            release.wait(2)
+            return {'build_spec_md': 'Too late'}
+
+        draft = done(build_spec_md=BLUEPRINT)
+        try:
+            with patch.object(scout, '_SPEC_MIN_REMAINING', 0.2), \
+                 patch.object(scout, '_SPEC_RESERVE', 0.5), \
+                 patch.object(scout, 'record') as record:
+                pack = self.scout(self.first, draft, spec_asker=slow_spec, timeout_seconds=0.62)
+        finally:
+            release.set()
+        self.assertEqual(len(seen_budget), 1)
+        self.assertLess(seen_budget[0], 0.2)
+        self.assertEqual(pack['build_spec_md'], BLUEPRINT)
+        self.assertEqual((self.root/SPEC).read_text(), BLUEPRINT)
+        self.assertTrue((self.root/'waves/art-pack.json').is_file())
+        record.assert_called_once_with(None, 'emit', 'scout.spec_slot_fallback',
+                                       dict(page=2, reason='spec_timeout'))
+
+    def test_scout_spec_pause_and_deadline_are_propagated(self):
+        for stop in (TaskPaused('paused'), scout._Deadline('timed out')):
+            with self.subTest(stop=stop), patch.object(scout, 'record') as record:
+                with self.assertRaises(type(stop)):
+                    self.scout(self.first, done(), spec_asker=Mock(side_effect=stop))
+                self.assertTrue(self.session.cancelled.is_set())
+                self.assertFalse((self.root/'waves/art-pack.json').exists())
+                record.assert_not_called()
+
+    def test_scout_spec_schema_is_agy_compatible_and_requires_only_markdown(self):
+        schema = scout._SPEC_ONLY_SCHEMA
+
+        def check_schema(value):
+            if isinstance(value, dict):
+                self.assertNotIn('const', value)
+                self.assertNotIsInstance(value.get('type'), list)
+                for item in value.values():
+                    check_schema(item)
+            elif isinstance(value, list):
+                for item in value:
+                    check_schema(item)
+
+        self.assertEqual(schema['type'], 'object')
+        self.assertFalse(schema['additionalProperties'])
+        self.assertNotIn('oneOf', schema)
+        self.assertEqual(schema['required'], ['build_spec_md'])
+        check_schema(schema)
+
+    def test_scout_spec_requires_explicit_supported_usable_slot_and_live_session(self):
+        cfg = {'model_slots': {'scout_spec': {'adapter': 'agy_cli'}}}
+        with patch.object(scout, '_agy_slot', return_value={}) as agy, \
+             patch.object(scout.claude_vision, 'available', return_value=False) as available:
+            self.assertIsNone(scout._spec_slot({}))
+            with patch.object(scout.model_slots, 'SLOTS', ('advisor',)):
+                self.assertIsNone(scout._spec_slot(cfg))
+            agy.assert_not_called()
+            self.assertIsNone(scout._spec_slot(cfg))
+            available.assert_not_called()
+            agy.return_value = {'model': 'offline-spec'}
+            self.assertIsNone(scout._spec_slot(cfg))
+            available.assert_called_once_with(cfg, 'scout_spec')
+        with patch.object(scout, '_spec_slot', return_value='scout_spec') as slot, \
+             patch.object(scout.claude_vision, 'ask') as ask:
+            self.assertEqual(self.scout(self.first, done(), cfg=cfg)['build_spec_md'], BLUEPRINT)
+            slot.assert_not_called()
+            ask.assert_not_called()
+
+    def test_font_catalog_is_grouped_includes_all_builtin_families_and_supports_plugin_override(self):
+        summary = scout._load_font_catalog_summary({})
+        catalog = Path(scout.__file__).absolute().parent.parent/'pptx-agent/skills/pptx/assets/font-catalog.json'
+        families = {row['family'] for row in json.loads(catalog.read_text())['fonts']}
+        self.assertEqual(len(families), 20)
+        for family in families:
+            self.assertEqual(summary.count(f'{family}（'), 1)
+        self.assertIn('latin-sans | Inter（拉丁正文与说明）；Source Sans 3（拉丁正文与说明）', summary)
+        self.put('plugin/skills/pptx/assets/font-catalog.json', json.dumps({'fonts': [
+            dict(family='Plugin Font', role='cjk-sans', use='Test display')]}).encode())
+        cfg = {'plugin': str(self.root/'plugin')}
+        self.scout(self.first, done(), cfg=cfg)
+        self.assertIn('cjk-sans | Plugin Font（Test display）', self.session.calls[0][0])
+        self.assertNotIn('Inter（', self.session.calls[0][0])
+        with patch.object(scout, '__file__', str(self.root/'missing/runner/gemini_art_scout.py')):
+            self.assertEqual(scout._load_font_catalog_summary({}), '')
 
     def test_real_receipts_merge_and_candidate_save_accepts_each_receipt_source(self):
         ref = {**reference(), 'aspect': 'other', 'id': '#01'}

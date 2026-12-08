@@ -1143,22 +1143,23 @@ class _Author:
         if self.checkpoint is not None:
             self.checkpoint()
 
-    def _run_spec_pools(self, scout_runner, max_workers, *, scouts, builds=(), revising=False):
+    def _run_spec_pools(self, scout_runner, max_workers, *, scouts, builds=(), revising=False, scout_max_workers=None):
+        limits = {'build': max_workers, 'scout': max(1, scout_max_workers) if scout_max_workers else max_workers}
         queues = {'build': deque(builds), 'scout': deque(scouts)}
         active = {'build': {}, 'scout': {}}
         feedback = self._gate_notes() if revising else {}
         pools = {}
         try:
             if queues['build'] or (revising and queues['scout']):
-                pools['build'] = ThreadPoolExecutor(max_workers=max_workers)
+                pools['build'] = ThreadPoolExecutor(max_workers=limits['build'])
             if queues['scout']:
-                pools['scout'] = ThreadPoolExecutor(max_workers=max_workers)
+                pools['scout'] = ThreadPoolExecutor(max_workers=limits['scout'])
             while any(queues.values()) or any(active.values()):
                 self.poll()
-                if any(queues[k] and len(active[k]) < max_workers for k in pools):
+                if any(queues[k] and len(active[k]) < limits[k] for k in pools):
                     self.locks()
                 for kind, pool in pools.items():
-                    while queues[kind] and len(active[kind]) < max_workers:
+                    while queues[kind] and len(active[kind]) < limits[kind]:
                         wave, page = queues[kind].popleft()
                         if page in self.locked:
                             continue
@@ -1229,13 +1230,13 @@ class _Author:
             for pool in pools.values():
                 pool.shutdown(wait=not self.cancel.is_set(), cancel_futures=True)
 
-    def execute_with_scout(self, scout_runner, gate_runner, max_workers):
+    def execute_with_scout(self, scout_runner, gate_runner, max_workers, *, scout_max_workers=None):
         self.poll()
         self._refresh_locks()
         pairs = [(wave, p) for wave in self.waves for p in wave['pages'] if p not in self.completed]
         rows = self.state['pages']
         scouts = [(w, p) for w, p in pairs if p not in self.locked and rows[str(p)]['spec_status'] == 'pending']
-        self._run_spec_pools(scout_runner, max_workers, scouts=scouts)
+        self._run_spec_pools(scout_runner, max_workers, scouts=scouts, scout_max_workers=scout_max_workers)
 
         self._refresh_locks()
         pairs = [(w, p) for w, p in pairs if p not in self.locked]
@@ -1273,7 +1274,8 @@ class _Author:
         for wave, page in pairs:
             queue = revisions if rows[str(page)]['spec_status'] == 'needs_revision' else builds
             queue.append((wave, page))
-        self._run_spec_pools(scout_runner, max_workers, scouts=revisions, builds=builds, revising=True)
+        self._run_spec_pools(scout_runner, max_workers, scouts=revisions, builds=builds,
+                             revising=True, scout_max_workers=scout_max_workers)
 
     def _record_worker_failure(self, page, error):
         row = self.state['pages'][str(page)]
@@ -1437,6 +1439,13 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
     if type(raw_pool) is not int or raw_pool < 0:
         raise ValueError('Pool concurrency must be a non-negative integer')
     max_workers = min(raw_pool, 10)
+    raw_scout = (cfg or {}).get('wave_scout_concurrency')
+    if raw_scout is not None:
+        if type(raw_scout) is not int or raw_scout < 1:
+            raise ValueError('Scout concurrency must be a positive integer')
+        scout_workers = min(raw_scout, 12)
+    else:
+        scout_workers = None
     slides = (outline or {}).get('slides')
     count = len(slides) if isinstance(slides, list) else task.get('pages') or (payload or {}).get('pages')
     raw_cap = (cfg or {}).get('wave_max_stage_pages', MAX_STAGE_PAGES)
@@ -1454,7 +1463,8 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
     try:
         author.replay_publications()
         if scout_runner is not None:
-            author.execute_with_scout(scout_runner, gate_runner, max(1, max_workers or max_pages))
+            author.execute_with_scout(scout_runner, gate_runner, max(1, max_workers or max_pages),
+                                      scout_max_workers=scout_workers)
             author.revisions()
             return author.finish(unify_runner)
         sliding = max_workers > 0 and len(author.waves) >= 2

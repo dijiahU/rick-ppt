@@ -37,7 +37,7 @@ import os
 import shutil
 from pathlib import Path
 
-SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_generation')
+SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_qa', 'scout_spec', 'image_generation')
 TEXT_SLOTS = tuple(s for s in SLOTS if s != 'image_generation')
 ADAPTERS = ('codex_cli', 'claude_cli', 'agy_cli', 'openai_api', 'cli')
 
@@ -117,7 +117,7 @@ def _legacy(cfg, slot):
         claude['executable'] = cfg['claude_cli']
     if slot == 'visual_review' and cfg.get('visual_backend') == 'claude':
         return claude
-    if slot in ('critique', 'advisor') and cfg.get('critique_backend') == 'claude':
+    if slot in ('critique', 'advisor', 'image_qa', 'scout_spec') and cfg.get('critique_backend') == 'claude':
         return claude
     return None
 

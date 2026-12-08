@@ -697,7 +697,12 @@ class Execution:
                 shared_qa_quota = getattr(self, '_image_qa_quota', None)
                 if shared_qa_quota is None:
                     self._image_qa_quota = shared_qa_quota = SharedImageQuota(deck_qa_limit)
-        image_qa_cfg = ({**self.cfg, 'image_qa_max_images': min(3, deck_qa_limit)}
+        raw_slide_cap = self.cfg.get('wave_slide_max_images', 1)
+        try:
+            slide_qa_cap = max(1, min(3, int(raw_slide_cap) if raw_slide_cap is not None and type(raw_slide_cap) is not bool else 1))
+        except (TypeError, ValueError, OverflowError):
+            slide_qa_cap = 1
+        image_qa_cfg = ({**self.cfg, 'image_qa_max_images': min(slide_qa_cap, deck_qa_limit)}
                         if is_parallel_slide else self.cfg)
         if external_image_qa is not None and image_qa_enabled:
             external_image_qa.importer = importer
@@ -722,7 +727,12 @@ class Execution:
         critique = None
         if page_inputs is not None and critique_enabled(self.cfg):
             if is_parallel_slide:
-                critique_cfg = {**self.cfg, 'design_critique_hard_cap': int(self.cfg.get('wave_slide_critique_max_calls', 3))}
+                raw_crit_cap = self.cfg.get('wave_slide_critique_max_calls', 2)
+                try:
+                    crit_cap = max(0, min(12, int(raw_crit_cap) if raw_crit_cap is not None and type(raw_crit_cap) is not bool else 2))
+                except (TypeError, ValueError, OverflowError):
+                    crit_cap = 2
+                critique_cfg = {**self.cfg, 'design_critique_hard_cap': crit_cap}
                 critique = DesignCritique(critique_cfg, root, trajectory=self.trajectory,
                     art_session=None)
             else:
@@ -2448,8 +2458,13 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
         run.complete_phase('author',['delivery.json',relative]+(['decision-plan.json'] if policy else []),'review')
     receipt=None;artifact=None;rendered=None;frozen=None
     if retained is not None:artifact,frozen,rendered,receipt=retained
+    raw_max_rounds=cfg.get('max_review_rounds',3)
+    try:max_review_rounds=max(1,min(3,int(raw_max_rounds) if raw_max_rounds is not None and type(raw_max_rounds) is not bool else 3))
+    except (TypeError,ValueError,OverflowError):max_review_rounds=3
     round_number=recovery.review_round;live_round=0;open_issues=[];polished=False
-    while retained is None and round_number<=3:
+    # Never skip verification of an already-completed higher repair round when max_review_rounds is lowered.
+    max_review_rounds=max(max_review_rounds,round_number)
+    while retained is None and round_number<=max_review_rounds:
         try:
             run.review_tick()
             if baseline is not None and not baseline_is_current(run,baseline):baseline=None
@@ -2498,7 +2513,7 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
                 record(getattr(run,'trajectory',None),'emit','design.required_origin',
                        {'baseline_sha256':baseline['receipt']['artifact_sha256'],'candidate_sha256':receipt['artifact_sha256'],
                         'introduced':introduced,'carried':carried})
-            if (introduced or (required and round_number >= 3)) and polish_response(baseline['receipt']):
+            if (introduced or (required and round_number >= max_review_rounds)) and polish_response(baseline['receipt']):
                 artifact,frozen,rendered,receipt=_rollback_designer_response(run,bridge,cfg,job,lease,reporter,baseline,reason='polish_new_required')
                 break
             choice=selection(baseline['receipt'],receipt,introduced=introduced,polish=polish_response(baseline['receipt']))
@@ -2530,7 +2545,7 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
                 and payload.get('mode','create')=='create' and polish_response(receipt))
         polished=polished or polish
         if not required and not designer_response and not polish:break
-        if round_number==3:
+        if round_number==max_review_rounds:
             outcome=final_round_outcome(required,cfg)
             if outcome=='deliver_open':
                 open_issues=required

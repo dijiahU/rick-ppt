@@ -1425,6 +1425,32 @@ class WaveTest(unittest.TestCase):
         merged_ids = [r['id'] for r in json.loads((self.job/'decision-plan.json').read_bytes())['references']]
         self.assertEqual(merged_ids, ['P01_01', 'P01_01_2'])
 
+    def test_scout_concurrency_runs_independently_of_build_pool(self):
+        four_scouts = threading.Barrier(4)
+        active_builds = 0
+        peak_builds = 0
+        lock = threading.Lock()
+
+        def scout(**kw):
+            four_scouts.wait(4)
+            return dict(mode='scout')
+
+        def build(**kw):
+            nonlocal active_builds, peak_builds
+            with lock:
+                active_builds += 1
+                peak_builds = max(peak_builds, active_builds)
+            time.sleep(0.05)
+            with lock:
+                active_builds -= 1
+            return self.worker(**kw)
+
+        res = self.run_job(4, cfg={'wave_pool_concurrency': 1, 'wave_scout_concurrency': 4},
+                           scout_runner=scout, gate_runner=lambda **kw: {'revisions': []},
+                           slide_runner=build)
+        self.assertEqual(res['completed_pages'], [1, 2, 3, 4])
+        self.assertEqual(peak_builds, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

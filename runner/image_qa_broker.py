@@ -178,6 +178,10 @@ class ImageQABroker:
         if excerpts:
             result.update(request_excerpt=row.get('request', '')[:160],
                           subject_excerpt=row.get('subject_requirement', '')[:160])
+        if row['state'] == 'unreviewed':
+            result['selected_file'] = None
+            result['best_candidate'] = None
+            result['unreviewed_blocked'] = True
         return {**result, 'status': row['state'], 'attempt_count': len(row['attempts'])}
 
     def snapshot_summary(self) -> list[dict]:
@@ -361,15 +365,31 @@ class ImageQABroker:
                 raise ValueError('Generator returned no task-local PNG')
             return outputs
 
+    def _review_slot(self):
+        configured = self.cfg.get('model_slots') or {}
+        if 'image_qa' in configured and claude_vision.available(self.cfg, 'image_qa'):
+            return 'image_qa'
+        return 'critique'
+
+    def _review_timeout(self):
+        raw = self.cfg.get('image_qa_timeout_seconds', 240)
+        try:
+            value = int(raw) if raw is not None and type(raw) is not bool else 240
+        except (TypeError, ValueError, OverflowError):
+            value = 240
+        return max(30, min(600, value))
+
     def _review_default(self, prompt, image):
-        if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
+        slot = self._review_slot()
+        timeout = self._review_timeout()
+        if slot == 'critique' and self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
             try:
-                return self.art_session.ask(prompt, [image], schema=QA_SCHEMA, stage='image_qa', timeout=180)
+                return self.art_session.ask(prompt, [image], schema=QA_SCHEMA, stage='image_qa', timeout=timeout)
             except claude_vision.ClaudeUnavailable:
                 pass
-        if not claude_vision.available(self.cfg, 'critique'):
-            raise claude_vision.ClaudeUnavailable('No critique slot available')
-        return claude_vision.ask(self.cfg, prompt, [image], QA_SCHEMA, timeout=180, slot='critique',
+        if not claude_vision.available(self.cfg, slot):
+            raise claude_vision.ClaudeUnavailable(f'No {slot} slot available')
+        return claude_vision.ask(self.cfg, prompt, [image], QA_SCHEMA, timeout=timeout, slot=slot,
                                  trajectory=self.trajectory, stage='image_qa')
 
     def _review(self, values, draft, data):
@@ -563,7 +583,18 @@ class ImageQABroker:
                 rows = [deepcopy(self.jobs[ident]) for ident in ids]
             if action == 'get':
                 previews = [image for row in rows if (image := self._thumbnail(row))]
-                return self._reply(True, {'jobs': [{**row, 'status': row['state']} for row in rows]}, previews)
+                payload_jobs = []
+                for row in rows:
+                    item = {**row, 'status': row['state'], 'unreviewed_blocked': row['state'] == 'unreviewed'}
+                    if item['unreviewed_blocked']:
+                        item['selected_file'] = None
+                        item['best_candidate'] = None
+                        item['warning'] = (
+                            'QA review failed or timed out; raw draft is blocked from silent delivery. '
+                            'Prefer a verified real photo via open_images before considering any fallback.'
+                        )
+                    payload_jobs.append(item)
+                return self._reply(True, {'jobs': payload_jobs}, previews)
             return self._reply(True, {'jobs': [self._summary(row) for row in rows]})
         except (OSError, ValueError) as error:
             return self._reply(False, {'error': str(error)[:400]})

@@ -517,14 +517,15 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
             + f'1. **Inspect Selected References Directly**: Call `read_file` in parallel on {selected_note} (and any pre-downloaded `assets/...` in `hero_assets`) to internalize exact visual proportions, light, and framing. '
             '**Do NOT search for more reference inspiration or call `curate`/`synthesize` again! NEVER embed copyrighted `references/...` files!**\n'
             '2. **Execute EVERY Spec Element, Device & Tactile Surface**:\n'
-            '   - **Two-Track Craft Execution (Zero Cliché Anchoring)**: Match the deck\'s craft track strictly from this slide\'s approved spec, topic world, and selected references (never import canned ornamental clichés from unrelated genres). For default non-formal decks (talks, teaching, culture, brand, storytelling, art), deliver **rich, unmistakable, visibly designed native OOXML craftsmanship and cohesive micro-details** that show clear technical polish while staying legible and uncluttered. For strictly formal academic papers, research reports, or executive/official briefings (or explicit user minimalism), keep visuals quiet and information-first—**yet still craft refined, subtle micro-design** (crisp proportion, alignment, layered ground, structural cues, bespoke encoding) rather than bare empty slides.\n'
-        '   - Build **EVERY** concrete element in `slide-pXX-spec.md` and `mandatory_devices` natively in editable OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`). Do **NOT** replace a specified diagram/matrix with a trivial wave or tiny line shortcut!\n'
+            '   - **Two-Track Craft Execution (Zero Cliché Anchoring)**: Match the deck\'s craft track strictly from this slide\'s approved spec, topic world, and selected references (never import canned ornamental clichés from unrelated genres). For default non-formal decks (talks, teaching, culture, brand, storytelling, art), deliver **rich, unmistakable, visibly designed native OOXML craftsmanship**—put craft into **logic structure itself** (semantic diagrams & layered encoding) on knowledge/mechanism/breakdown slides, and into **photographic tension, dramatic crop, font pairing/scale, tonal contrast & breathing room** on story/emotion/real-photo slides (**never** paste fake creases, book spines, seams, stamps, or decorative corner brackets on top of real full-bleed photos!). For strictly formal academic papers, research reports, or executive/official briefings (or explicit user minimalism), keep visuals quiet and information-first—**yet still craft refined, subtle micro-design** (crisp proportion, alignment, layered ground, structural cues, bespoke encoding) rather than bare empty slides.\n'
+            '   - **Use Specified Role Fonts (`font-catalog.json` / `font-proxy.py`)**: If the spec or `design-brief.json` names open-source role fonts (e.g. `LXGW WenKai`, `ZCOOL XiaoWei`, `Cormorant Garamond`, `Playfair Display`, `Space Grotesk`, `JetBrains Mono`), fetch/verify them via `font-proxy.py` and render with them—do NOT silently fall back to plain Noto Serif + Noto Sans everywhere.\n'
+        '   - Build **EVERY** functional element in `slide-pXX-spec.md` and `mandatory_devices` natively in editable OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`). Treat macro proportions in the spec as structural guidance and refine exact pixel spacing from your own rendered PNG (do **NOT** blindly keep overlapping boxes or omit a specified diagram/matrix for a trivial shortcut!).\n'
             '   - Honour `surface_plan` (`surface_type`, `bg_hex`, `depth_and_shadow`) using the deck\'s locked dark/light hex and unified eyebrow motif. Avoid cold flat `#FFFFFF` frames or cliché L-corner brackets on warm paper, and avoid staggered bordered/shadowed horizontal bars pretending to be book spines.\n'
             f'   - For matte paper or solid tinted grounds that risk looking like flat digital plastic, you may generate a subtle micro-grain tile via `python {skill.parent}/scripts/photo_grade.py --paper-grain --base-hex <HEX> --intensity 0.03 --output assets/grain-p{page:02d}.png` and embed/tile it gently behind content.\n'
             '3. **Prepare Chosen Assets (`hero_assets`) & Tonal Discipline**:\n'
             '   - For entries with local `file` (`assets/...`), verify and embed directly.\n'
             '   - For entries with `import_url` (pre-verified `embeddable: true`), download via `web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ...` into `assets/`.\n'
-            '   - For entries with `generated_job_id`, collect status/result via `pptx_generate_checked_image(action="get", id=...)`.\n'
+            '   - For entries with `generated_job_id`, collect status/result via `pptx_generate_checked_image(action="get", id=...)`. **CRITICAL**: if `state == "unreviewed"` or `unreviewed_blocked: true`, do **NOT** silently embed `image-qa/drafts/*.png`! Replace it with a verified real photo via `pptx_open_images`.\n'
             f'   - Whenever `grade_mode` != `"none"` on a mismatched stock photo, run `python {skill.parent}/scripts/photo_grade.py INPUT --mode monochrome|cool_desat|warm_film|match_palette --output assets/graded-p{page:02d}.jpg --preview tmp/grade-prev.jpg` and inspect the preview. **Do NOT apply `--mode warm_film` on top of an already warm-lit AI-generated image (`generated-qa-*.png`)!**\n'
             '   - *Escape valve ONLY*: if a chosen `import_url` fails to download, you may call `pptx_open_images` at most **once** (or `pptx_generate_checked_image(action="submit")` if no real photo works). **NEVER insert a bare black/grey missing-photo placeholder box!**\n'
         )
@@ -582,13 +583,13 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
         + f'- **Already-used photos in other finished slides (NEVER duplicate unless intentional closing filmstrip callback)**: {used_summary}\n'
         + loop_block
         + '4. **Copy & Content Boundaries (Follow Approved Spec Copy Faithfully)**:\n'
-        '   - Keep stage copy faithful to the approved blueprint & source transcript (zero invented claims; route statistical scope caveats and archive notes into **speaker notes (`notesSlide`)**, NEVER printed on screen!).\n'
+        '   - Keep stage copy faithful to the approved blueprint & source transcript (zero invented claims; route statistical scope caveats, archive notes, and **ALL CC attribution usernames / URLs / raw filenames** strictly into **speaker notes (`notesSlide`)**, NEVER printed on screen!). On non-bilingual `zh-CN` slides, do **NOT** sprinkle stray decorative English tags/labels that add no meaning.\n'
         '   - Check consistent punctuation across parallel items (e.g. matching book-title marks `《》`, unified eyebrow marker).\n'
         '   - No bare single-sentence solid/split slides (`bare_slide`); no full-slide opaque click overlays (`>= 65%` area).\n'
         f'5. **Build Rich Native Editable OOXML, Critique, Mandatory Fix Verification, & Export**:\n'
         f'   - Build with clean Python/OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`) + clean native `click_reveal` where pacing benefits. Keep page number cleanly marked as `{page:02d}` if deck uses page numbers (skip on P01 cover if cleaner).\n'
-        f'   - Render slide 1 via `pptx.py render`, inspect the PNG closely, then call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`)** (always pass the deck slide number `pages=[{page}]` so the critic loads `waves/slide-p{page:02d}-spec.md` Done checklist; budget: up to 3 calls!).\n'
-        f'   - **HARD VERIFICATION RULE**: If Critique #1 returns **ANY actionable `FIX_NOW` item** (missing device, skipped checklist item, tight/overlapping text, or weak substitute shape), you **MUST** implement the exact requested fix (never swap a requested dot matrix/diagram for a tiny placeholder wave!), re-render, and call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`) a 2nd time** to verify every `FIX_NOW` item actually landed before exporting! If a critique call ever fails/returns `success: false`, retry once.\n'
+        f'   - Render slide 1 via `pptx.py render`, inspect the PNG closely, then call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`)** (always pass the deck slide number `pages=[{page}]` so the critic loads `waves/slide-p{page:02d}-spec.md` Done checklist; **budget: up to 2 calls** — Round 1 catches hard defects & AI-taste issues, Round 2 verifies fixes only).\n'
+        f'   - **HARD VERIFICATION RULE**: If Critique #1 returns **ANY actionable `FIX_NOW` item** (missing functional device, skipped checklist item, tight/overlapping text, fake overlay clutter on a real photo, or weak substitute shape), you **MUST** implement the exact requested fix (never swap a requested dot matrix/diagram for a tiny placeholder wave!), re-render, and call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`) a 2nd time** to verify every `FIX_NOW` item actually landed before exporting! If Critique #1 returns `FIX_NOW: None`, export directly without burning Round 2. If a critique call ever fails/returns `success: false`, retry once.\n'
         f'   - Export your **1-slide** final `.pptx` to **`{export_target}`** using `pptx.py export`.\n'
         '   - Save `decision-plan.json` with your applied external references (matching `design-study/synthesis.json`), `page_recipes`, AND resolved page `assets` '
         '(`{"pages": [{"id": "<slide_id>", "assets": [{"route": "...", "kind": "...", "status": "ready", "file": "assets/...", "origin": "..."}]}], "references": [...], "page_recipes": [...]}` — check `waves/seed-decision-plan.json` so every `planned` asset for this slide is resolved to `status: "ready"` or updated accurately).\n'
@@ -608,7 +609,7 @@ def _unify_prompt(*, master_rel: str, overview_rel: str, locked_pages: set[int],
         f'All slides have finished across {len(waves)} narrative acts and been grafted into **`{master_rel}`**.\n'
         f'1. Call `read_file` on **`{overview_rel}`** FIRST to inspect ALL {page_count} slides side-by-side.\n'
         + digest_line
-        + '2. Submit the full overview (and key act-transition pairs) to **`pptx_design_critique` with `wait=true`** (connected to the **continuous main Art Director session**) focusing specifically on the **6 whole-deck dimensions single-slide workers cannot see alone**:\n'
+        + '2. Run **ONE focused cohesion critique pass**: submit the full overview (and key act-transition pairs) to **`pptx_design_critique` with `wait=true`** (connected to the **continuous main Art Director session**) focusing specifically on the **6 whole-deck dimensions single-slide workers cannot see alone** (apply targeted fixes and export once — do not loop endlessly on minor cosmetic tweaks):\n'
         '   - **(a) 起承转合与叙事衔接 (Narrative Arc & Flow)**: verify opening hook → rising escalation → emotional turn → breathing pause → climax → resolution genuinely read in sequence; tighten cross-page kickers/transition subtitles and remove repeated claims across neighbors;\n'
         '   - **(b) 明暗情绪曲线 (Polarity & Surface Curve)**: verify smooth light↔dark transitions (e.g. entering/leaving a heavy documentary turn) and **break any 3+ consecutive flat cold-white/grey slides** by elevating one slide\'s surface (tinted band, deeper ground, subtle studio lighting, or fuller photo bleed);\n'
         '   - **(c) 邻页版式去连撞 (Anti-Adjacent-Clone)**: if two adjacent slides share the same composition skeleton (e.g. two left-text/right-image splits in a row), mirror, rebalance scale, or adjust framing on one;\n'
@@ -832,7 +833,11 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
     total_pages = len((outline or {}).get('slides') or []) or int(task.get('pages') or 0)
     per_slide_timeout = int(cfg.get('wave_slide_timeout_seconds', 2400))
     scout_timeout = int(cfg.get('wave_scout_timeout_seconds', 900))
-    gate_timeout = int(cfg.get('wave_director_gate_timeout_seconds', 300))
+    raw_gate_t = cfg.get('wave_director_gate_timeout_seconds', 420)
+    try:
+        gate_timeout = max(30, min(1800, int(raw_gate_t) if raw_gate_t is not None and type(raw_gate_t) is not bool else 420))
+    except (TypeError, ValueError, OverflowError):
+        gate_timeout = 420
     unify_timeout = int(cfg.get('wave_unify_timeout_seconds', 1800))
     scout_enabled = bool(cfg.get('wave_gemini_scout', True))
     prebuild_gate_enabled = bool(cfg.get('wave_prebuild_gate', True)) and scout_enabled
@@ -853,7 +858,12 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                 return existing
             from image_qa_broker import ImageQABroker, _bounded as _qa_bounded, DEFAULT_MAX_IMAGES as _QA_DEF, MAX_IMAGES_CAP as _QA_CAP
             deck_limit = _qa_bounded(cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
-            scout_qa_cfg = {**cfg, 'image_qa_max_images': min(3, deck_limit)}
+            raw_slide_cap = cfg.get('wave_slide_max_images', 1)
+            try:
+                slide_img_cap = max(1, min(3, int(raw_slide_cap) if raw_slide_cap is not None and type(raw_slide_cap) is not bool else 1))
+            except (TypeError, ValueError, OverflowError):
+                slide_img_cap = 1
+            scout_qa_cfg = {**cfg, 'image_qa_max_images': min(slide_img_cap, deck_limit)}
             broker = ImageQABroker(
                 scout_qa_cfg, slide_dir, trajectory=trajectory,
                 art_session=None, shared_quota=getattr(run, '_image_qa_quota', None),

@@ -90,6 +90,12 @@ class Tests(unittest.TestCase):
         prompt = once.call_args.args[1]
         self.assertIn('slide-p08-spec.md', prompt)
         self.assertIn('3x3 原生圆点对位矩阵', prompt)
+        self.assertNotIn('VERIFICATION-ONLY PASS', prompt)
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value={'model': 'fake', 'text': 'FIX_NOW: None'}) as twice:
+            reply2 = self.call(images=['r/page-1.png'], pages=[8])
+        self.assertTrue(reply2['success'])
+        self.assertIn('VERIFICATION-ONLY PASS', twice.call_args.args[1])
 
     def test_repair_grant_admits_exactly_one_additional_call(self):
         self.tool.cfg['design_critique_max_calls'] = 1

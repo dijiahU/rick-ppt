@@ -38,6 +38,52 @@ def load_case_vault_summary(cfg, *, max_chars=6400):
     return '\n'.join(lines)[:max(0, max_chars)]
 
 
+def load_font_catalog_summary(cfg, *, max_chars=2400):
+    """Return a compact, role-grouped summary of downloadable open-source fonts."""
+    candidates = []
+    plugin = cfg.get('plugin') if isinstance(cfg, dict) else None
+    if plugin:
+        candidates.append(Path(plugin) / 'skills/pptx/assets/font-catalog.json')
+    candidates.append(Path(__file__).resolve().parent.parent / 'pptx-agent/skills/pptx/assets/font-catalog.json')
+    data = None
+    for path in candidates:
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(raw, dict) and isinstance(raw.get('fonts'), list):
+            data = raw
+            break
+    if data is None:
+        return ''
+    grouped = {}
+    for entry in data['fonts']:
+        if not isinstance(entry, dict):
+            continue
+        family = str(entry.get('family') or '').strip()
+        if not family:
+            continue
+        info = grouped.setdefault(family, {'role': str(entry.get('role') or '').strip(),
+                                           'weights': set(), 'mood': '', 'use': ''})
+        weight = entry.get('weight')
+        if type(weight) is int:
+            info['weights'].add(weight)
+        for field in ('mood', 'use'):
+            val = str(entry.get(field) or '').strip()
+            if val and not info[field]:
+                info[field] = val
+    lines = []
+    for family, info in grouped.items():
+        weights = ','.join(str(w) for w in sorted(info['weights']))
+        tag = f"{info['role']}; w={weights}" if weights else info['role']
+        note = ' / '.join(p for p in (info['mood'], info['use']) if p)
+        lines.append(f"- {family} [{tag}]" + (f" — {note}" if note else ''))
+    if not lines:
+        return ''
+    header = f"Built-in OFL font catalog ({len(grouped)} families, fetch via font-proxy.py; public HTTPS OFL URLs also allowed):"
+    return '\n'.join([header, *lines])[:max(0, max_chars)]
+
+
 def normalize_checkpoints(raw, total_pages=None):
     if not isinstance(raw, list):
         return []
@@ -108,7 +154,21 @@ def format_director_brief_for_prompt(job, *, max_chars=14000):
             lines.append('page_blueprint:')
             for page in value:
                 if isinstance(page, dict):
-                    parts = [str(page[k]) for k in ('role', 'weight', 'structural_device', 'intent', 'visual_idea') if page.get(k)]
+                    parts = [str(page[k]) for k in ('role', 'weight', 'craft_intensity', 'structural_device', 'intent', 'visual_idea') if page.get(k)]
+                    if page.get('accent_break') is True:
+                        parts.append('AccentBreak: true')
+                    ref_brief = page.get('reference_brief')
+                    if isinstance(ref_brief, dict):
+                        raw_angles = ref_brief.get('search_angles')
+                        angles = ', '.join(str(a) for a in raw_angles if a) if isinstance(raw_angles, list) else ''
+                        rb_bits = [bit for bit in (
+                            str(ref_brief.get('reference_type') or '').strip(),
+                            f'angles=[{angles}]' if angles else '',
+                            f"borrow={ref_brief['borrow_relationship']}" if ref_brief.get('borrow_relationship') else '',
+                            f"avoid={ref_brief['avoid_literal_trope']}" if ref_brief.get('avoid_literal_trope') else '',
+                        ) if bit]
+                        if rb_bits:
+                            parts.append('RefBrief: ' + '; '.join(rb_bits))
                     if page.get('image_prompt_seed'):
                         parts.append('ShotSeed: ' + str(page['image_prompt_seed']))
                     if page.get('research_needs'):
@@ -135,6 +195,16 @@ def _valid_director_brief(structured):
         return False
     if not isinstance(vd, dict) or not vd:
         return False
+    if vd.get('font_pairing') is not None and not isinstance(vd['font_pairing'], dict):
+        return False
+    for row in bp:
+        rb = row.get('reference_brief')
+        if rb is not None:
+            if not isinstance(rb, dict):
+                return False
+            sa = rb.get('search_angles')
+            if sa is not None and not isinstance(sa, list):
+                return False
     if 'critique_checkpoints' in structured and not isinstance(structured['critique_checkpoints'], list):
         return False
     if 'vault_inspirations' in structured and not isinstance(structured['vault_inspirations'], list):
@@ -184,14 +254,20 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
 
     language = LANGUAGES.get(payload.get('language'), 'the deck language')
     prompt = design_prompts.build_director_prompt(payload, '\n'.join(notes), language,
-                                                  case_vault_summary=load_case_vault_summary(cfg))
+                                                  case_vault_summary=load_case_vault_summary(cfg),
+                                                  font_catalog_summary=load_font_catalog_summary(cfg))
     if reporter is not None:
         reporter.event('working', 'Art Director shaping deck brief and visual world', state='started', category='design')
+    raw_timeout = cfg.get('director_timeout_seconds', 600)
+    try:
+        director_timeout = max(60, min(1200, int(raw_timeout) if raw_timeout is not None and type(raw_timeout) is not bool else 600))
+    except (TypeError, ValueError, OverflowError):
+        director_timeout = 600
     try:
         answer = None
         if art_session is not None and art_session.can_serve(cfg, 'director'):
             try:
-                candidate = art_session.ask(prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, stage='director')
+                candidate = art_session.ask(prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=director_timeout, stage='director')
                 if not isinstance(candidate, dict) or not _valid_director_brief(candidate.get('structured')):
                     if hasattr(art_session, 'clear_director_brief'):
                         art_session.clear_director_brief()
@@ -202,7 +278,7 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
                     art_session.clear_director_brief()
                 record(trajectory, 'emit', 'design_director.session_fallback', {'reason': str(error)})
         if answer is None:
-            answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=360, slot='director')
+            answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=director_timeout, slot='director')
         if not isinstance(answer, dict) or not _valid_director_brief(answer.get('structured')):
             raise claude_vision.ClaudeUnavailable('Director returned no valid structured brief')
         if 'model' not in answer or 'seconds' not in answer:

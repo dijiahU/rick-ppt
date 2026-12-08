@@ -511,10 +511,25 @@ class DesignCritique:
                 )
             from font_assets import deployment_defaults
             fonts = deployment_defaults()
+            effective_focus = checkpoint_focus
+            if len(images) == 1 and len(pages) == 1 and self.folder.is_dir():
+                target_page = pages[0]
+                prior_same = sum(
+                    1 for path in self.folder.glob('*.json')
+                    if _read_object(self.job, path.relative_to(self.job)).get('pages') == [target_page]
+                )
+                if prior_same >= 1:
+                    verify_note = (
+                        'VERIFICATION-ONLY PASS (Round 2+ for this single slide): Check strictly whether earlier '
+                        'FIX_NOW hard defects (overlap, clipping, contrast, missing functional structure, AI-taste tells) '
+                        'are resolved. If no hard defect remains, output `FIX_NOW: None` — do NOT invent new minor 2px '
+                        'cosmetic tweaks or add unrequested decorative clutter.'
+                    )
+                    effective_focus = (effective_focus + '\n' + verify_note).strip() if effective_focus else verify_note
             common = dict(pages='pages ' + ', '.join(map(str, pages)), references=ref_text, language=language,
                 style=style, plans=plans,
                 fonts=f"defaults {fonts['east_asian']} for Chinese and {fonts['latin']} for Latin, DengXian and Arial for display",
-                checkpoint_focus=('CHECKPOINT FOCUS:\n' + checkpoint_focus + '\n\n') if checkpoint_focus else '',
+                checkpoint_focus=('CHECKPOINT FOCUS:\n' + effective_focus + '\n\n') if effective_focus else '',
                 borrowing_principles=self._borrowing_principles(applications))
             text = backend = None
             # A second model's eye (2026-11-21): the configured critique model answers when

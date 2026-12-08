@@ -188,7 +188,32 @@ class ImageQATests(unittest.TestCase):
         invalid = self.broker(generator=self.generate, reviewer=lambda *_: report(passed=1))
         ident = self.submit(invalid)
         self.assertEqual(self.wait(invalid, ident)['state'], 'unreviewed')
+        self.assertTrue(self.wait(invalid, ident).get('unreviewed_blocked'))
+        got = self.get(invalid, ident)[1]
+        self.assertTrue(got['unreviewed_blocked'])
+        self.assertIsNone(got['selected_file'])
+        self.assertIn('blocked', got.get('warning', ''))
         self.assertEqual(len(self.generated), 2)
+
+    def test_image_qa_prefers_dedicated_image_qa_slot_and_timeout(self):
+        cfg = {
+            'model_slots': {
+                'critique': {'adapter': 'agy_cli', 'model': 'gemini-4-neon-high'},
+                'image_qa': {'adapter': 'agy_cli', 'model': 'gemini-4-neon-medium'},
+            },
+            'image_qa_timeout_seconds': 240,
+        }
+        seen = {}
+        def fake_ask(c, prompt, images, schema, *, timeout, slot, trajectory, stage):
+            seen.update(slot=slot, timeout=timeout, stage=stage)
+            return {'structured': report(passed=True)}
+        with patch('image_qa_broker.claude_vision.available', side_effect=lambda c, s: s in ('image_qa', 'critique')), \
+             patch('image_qa_broker.claude_vision.ask', side_effect=fake_ask):
+            broker = self.broker(cfg, generator=self.generate)
+            ident = self.submit(broker)
+            self.assertEqual(self.wait(broker, ident)['state'], 'ready')
+            broker.close()
+        self.assertEqual(seen, {'slot': 'image_qa', 'timeout': 240, 'stage': 'image_qa'})
 
     def test_default_generator_isolates_every_attempt_and_publishes_only_six(self):
         importer = AssetImporter(self.job)
