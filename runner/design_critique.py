@@ -491,6 +491,24 @@ class DesignCritique:
                                    'and name the visual evidence.\n\n')
             except (OSError, ValueError):
                 pass
+            spec_blocks = []
+            for n in pages[:len(images)]:
+                if type(n) is not int or n < 1:
+                    continue
+                spec_rel = f'waves/slide-p{n:02d}-spec.md'
+                try:
+                    raw_spec = read_scoped(self.job, spec_rel, 24000).decode('utf-8', errors='replace').strip()
+                except (OSError, ValueError):
+                    continue
+                if raw_spec:
+                    spec_blocks.append(f'--- Slide {n:02d} ({spec_rel}) ---\n{raw_spec[:6000]}')
+            if spec_blocks:
+                plans += (
+                    'Approved per-slide build spec(s) (check EVERY concrete graphic device and Done checklist item '
+                    'against the rendered pixels; if any planned device is missing, flattened, or replaced with an '
+                    'unapproved shortcut, list it explicitly under FIX_NOW):\n'
+                    + '\n\n'.join(spec_blocks) + '\n\n'
+                )
             from font_assets import deployment_defaults
             fonts = deployment_defaults()
             common = dict(pages='pages ' + ', '.join(map(str, pages)), references=ref_text, language=language,
@@ -533,6 +551,10 @@ class DesignCritique:
                             **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
                             unclosed_fixes=self._prior_fix_now_summary())
                         answer = self.art_session.ask(prompt, session_images, timeout=timeout, stage='critique')
+                        if answer is not None and not str(answer.get('text') or '').strip():
+                            record(self.trajectory, 'emit', 'design_critique.empty',
+                                   {'id': ident, 'source': 'session', 'seconds': answer.get('seconds')})
+                            answer = None
                         session_answer = answer is not None
                 except claude_vision.ClaudeUnavailable as error:
                     record(self.trajectory, 'emit', 'design_critique.session_fallback', {'id': ident, 'reason': str(error)})
@@ -542,12 +564,21 @@ class DesignCritique:
                 if claude_vision.available(self.cfg, 'critique'):
                     try:
                         answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique', timeout=_critique_timeout(self.cfg))
+                        if answer is not None and not str(answer.get('text') or '').strip():
+                            record(self.trajectory, 'emit', 'design_critique.empty',
+                                   {'id': ident, 'source': 'slot', 'seconds': answer.get('seconds')})
+                            answer = None
                     except claude_vision.ClaudeUnavailable as error:
                         record(self.trajectory, 'emit', 'design_critique.fallback', {'id': ident, 'reason': str(error)})
             if answer is not None:
-                text, backend = answer['text'][:20000], str(answer.get('adapter') or 'claude') + ':' + answer['model']
-                record(self.trajectory, 'emit', 'design_critique.claude', {'id': ident, 'usage': answer.get('usage'),
-                                                                           'seconds': answer.get('seconds')})
+                candidate_text = str(answer.get('text') or '')[:20000]
+                if candidate_text.strip():
+                    text, backend = candidate_text, str(answer.get('adapter') or 'claude') + ':' + answer['model']
+                    record(self.trajectory, 'emit', 'design_critique.claude', {'id': ident, 'usage': answer.get('usage'),
+                                                                               'seconds': answer.get('seconds')})
+                else:
+                    record(self.trajectory, 'emit', 'design_critique.empty',
+                           {'id': ident, 'source': 'claude', 'seconds': answer.get('seconds')})
         if text is None:
           with tempfile.TemporaryDirectory(prefix='pptx-critique-gpt-') as temp:
             work = Path(temp).resolve()
@@ -571,7 +602,10 @@ class DesignCritique:
                 result = server.wait_turn(thread, turn, timeout=300)
                 if result.get('status') != 'completed':
                     return self.reply(False, 'Design critique did not complete; continue with your own render check.')
-                text = server.result_text(thread, turn)[:20000]
+                text = str(server.result_text(thread, turn) or '')[:20000]
+                if not text.strip():
+                    record(self.trajectory, 'emit', 'design_critique.empty', {'id': ident, 'source': 'gpt'})
+                    return self.reply(False, 'Design critique returned empty feedback; retry or inspect the render directly.')
             backend = 'gpt:' + config['model']
         self.folder.mkdir(exist_ok=True)
         receipt = {'pages': pages, 'critique': text, 'backend': backend, 'seconds': round(time.monotonic() - started, 1)}

@@ -13,7 +13,7 @@ from PIL import Image
 
 import claude_vision
 from assets import AssetImporter
-from image_qa_broker import ImageQABroker, QA_SCHEMA, TOOL
+from image_qa_broker import ImageQABroker, QA_SCHEMA, SharedImageQuota, TOOL
 
 
 def response(reply):
@@ -157,6 +157,25 @@ class ImageQATests(unittest.TestCase):
         photo = self.submit(broker, max_retries=0)
         self.assertEqual(self.wait(broker, photo)['state'], 'needs_fallback')
 
+    def test_photorealistic_review_calls_out_artificial_materials_color_and_blank_spines(self):
+        review = Mock(side_effect=[report(realism_verdict='some_tells'), report(realism_verdict='obviously_generated'),
+                                   report(realism_verdict='style_fit')])
+        broker = self.broker(generator=self.generate, reviewer=review)
+        for verdict in ('some_tells', 'obviously_generated'):
+            ident = self.submit(broker, max_retries=0)
+            self.assertEqual(self.wait(broker, ident)['state'], 'needs_fallback')
+            _, row = self.get(broker, ident)
+            checked = row['attempts'][0]['qa']
+            self.assertEqual((checked['realism_verdict'], checked['passed']), (verdict, False))
+            prompt, _, schema = review.call_args.args
+            self.assertEqual(schema, QA_SCHEMA)
+            for rule in ('oil-paint brushstrokes', 'waxy or plastic CGI highlights', 'orange-green or warm amber',
+                         'unlettered book spines or packaging', 'set passed=false'):
+                self.assertIn(rule, prompt)
+        illustration = self.submit(broker, max_retries=0, style_mode='editorial_illustration')
+        self.assertEqual(self.wait(broker, illustration)['state'], 'ready')
+        self.assertNotIn('oil-paint brushstrokes', review.call_args.args[0])
+
     def test_unavailable_or_invalid_qa_keeps_first_draft_and_never_redraws(self):
         with patch('image_qa_broker.claude_vision.available', return_value=False):
             broker = self.broker(generator=self.generate)
@@ -260,6 +279,75 @@ class ImageQATests(unittest.TestCase):
         self.assertEqual(self.wait(broker, second)['state'], 'ready')
         self.assertEqual(len(started), 2)
         self.assertEqual(len(list((self.job/'assets').glob('generated-qa-*.png'))), 1)
+
+    def test_cancel_pending_refunds_only_queued_jobs_and_preserves_ready(self):
+        quota = SharedImageQuota(4)
+        generating, reviewing, release = threading.Event(), threading.Event(), threading.Event()
+
+        def generate(request, refs):
+            if request.startswith('Cancel while generating'):
+                generating.set()
+                release.wait(3)
+            return self.input
+
+        def review(prompt, *_):
+            if 'Cancel after draft' in prompt:
+                reviewing.set()
+                release.wait(3)
+            return report()
+
+        broker = self.broker(generator=generate, reviewer=review, shared_quota=quota)
+        ready = self.submit(broker)
+        self.assertEqual(self.wait(broker, ready)['state'], 'ready')
+        request = 'Cancel while generating ' + '图' * 160
+        subject = '树' * 170
+        with patch.object(quota, 'release', wraps=quota.release) as refund:
+            try:
+                in_flight = self.submit(broker, request=request, subject_requirement=subject)
+                drafted = self.submit(broker, request='Cancel after draft')
+                self.assertTrue(generating.wait(2))
+                self.assertTrue(reviewing.wait(2))
+                queued = self.submit(broker, request='Cancel while queued')
+                states = {row['id']: row for row in broker.snapshot_summary()}
+                self.assertEqual(states[in_flight], dict(
+                    id=in_flight, page_id='opening', state='generating', status='generating', attempt_count=0,
+                    selected_file=None, best_candidate=None, error=None,
+                    request_excerpt=request[:160], subject_excerpt=subject[:160]))
+                self.assertEqual(states[drafted]['attempt_count'], 1)
+                self.assertEqual(states[queued]['state'], 'queued')
+                states[ready]['state'] = 'changed by caller'
+                snapshot = broker.cancel_pending()
+                self.assertEqual([(row['id'], row['state'], row['attempt_count']) for row in snapshot],
+                                 [(ready, 'ready', 1), (in_flight, 'cancelled', 0),
+                                  (drafted, 'cancelled', 1), (queued, 'cancelled', 0)])
+                self.assertTrue(snapshot[0]['selected_file'])
+                # Only the unstarted queued job releases its quota; dispatched generating/reviewing keep theirs.
+                self.assertEqual(quota.used, 3)
+                self.assertEqual(broker.cancel_pending(), snapshot)
+                self.assertTrue(self.invoke(broker, 'cancel', ids=[queued, queued, in_flight, drafted, ready])['success'])
+                self.assertEqual(self.wait(broker, ready)['state'], 'ready')
+            finally:
+                release.set()
+            broker.close()
+            refund.assert_called_once_with()
+        self.assertTrue(self.get(broker, queued)[1]['quota_released'])
+        self.assertFalse(self.get(broker, in_flight)[1]['quota_released'])
+        self.assertFalse(self.get(broker, drafted)[1]['quota_released'])
+
+    def test_cancel_refunds_once_if_only_the_derived_index_write_fails(self):
+        quota = SharedImageQuota(1)
+        broker = self.broker(shared_quota=quota)
+        with patch.object(broker, '_run'):
+            ident = self.submit(broker)
+        with patch.object(broker, '_write_index', side_effect=OSError('index unavailable')):
+            reply = self.invoke(broker, 'cancel', id=ident)
+            self.assertFalse(reply['success'])
+        self.assertEqual(quota.used, 0)
+        self.assertTrue(quota.reserve())
+        broker.cancel_pending()
+        self.assertTrue(self.invoke(broker, 'cancel', id=ident)['success'])
+        broker.close()
+        self.assertEqual(quota.used, 1)
 
     def test_persisted_receipts_keep_quota_and_delivery_state_on_reopen(self):
         first = self.broker({'image_qa_max_images': 1}, generator=self.generate, reviewer=self.review)

@@ -1013,3 +1013,384 @@ class WaveTest(unittest.TestCase):
         self.assertNotIn(1, fake_canvas.pending)
         self.assertNotIn(1, fake_canvas.ready)
         self.assertTrue(flushed)
+
+    def test_scout_gate_streams_builds_while_revisions_run(self):
+        initial_pair, revising_pair = threading.Barrier(2), threading.Barrier(2)
+        scout_saved, build_started, revised_started = (threading.Event() for _ in range(3))
+        coordinator = threading.get_ident()
+        notes = [dict(page=1, severity='note', instructions='Keep the headline'),
+                 dict(page=2, severity='must_revise', instructions='Replace the prop'),
+                 dict(page=3, severity='must_revise', instructions='Change the composition')]
+        verdict = dict(approved_pages=[1, 4, 5], revisions=notes,
+                       deck_consistency_rules=['Use matching book-title brackets'])
+
+        def poll():
+            if self.state()['pages']['2']['spec_status'] == 'scouted':
+                scout_saved.set()
+
+        def scout(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event, gate_feedback):
+            self.assertTrue(seed_pptx.is_relative_to(slide_dir) and seed_pptx.is_file())
+            self.assertIn(page, wave['pages'])
+            self.assertFalse(cancel_event.is_set())
+            self.assertNotIn(f'ref-{page}', wave_context['used_references'])
+            if gate_feedback is None:
+                if page <= 2:
+                    initial_pair.wait(4)
+                if page == 1:
+                    self.assertTrue(scout_saved.wait(4))
+                if page == 3:
+                    self.assertIn('ref-2', wave_context['used_references'])
+                return dict(mode='scout', selected_reference_hashes=[f'ref-{page}'] * 2,
+                            scout_summary=f'Scout {page}', spec_meta={'title': f'Page {page}'})
+            revising_pair.wait(4)
+            self.assertEqual(gate_feedback, notes[page - 1]['instructions'])
+            self.assertTrue((build_started if page == 2 else revised_started).wait(4))
+            return dict(mode='scout', selected_reference_hashes=[f'revised-ref-{page}'])
+
+        def gate(*, pages, state, slide_dirs, cancel_event):
+            self.assertEqual(threading.get_ident(), coordinator)
+            self.assertEqual(pages, [1, 2, 3, 4, 5])
+            self.assertEqual(state, self.state())
+            self.assertEqual({row['spec_status'] for row in state['pages'].values()}, {'scouted'})
+            self.assertTrue(all(folder.is_dir() for folder in slide_dirs.values()))
+            self.assertFalse(cancel_event.is_set())
+            self.assertFalse(self.calls)
+            save_json(self.job/'waves/director-gate.json', verdict)
+            return verdict
+
+        def build(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event,
+                  prior_thread_id, revision_notes=None):
+            receipt = slide_dir/'waves/director-gate.json'
+            self.assertEqual(json.loads(receipt.read_bytes()), verdict)
+            self.assertEqual(receipt.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(wave_context['director_gate_rules'], verdict['deck_consistency_rules'])
+            self.assertEqual(json.loads((slide_dir/f'waves/pool-p{page:02d}-context.json').read_bytes()), wave_context)
+            rows = self.state()['pages']
+            if page == 1:
+                self.assertEqual(rows['2']['spec_status'], 'needs_revision')
+                self.assertEqual(wave_context['director_gate_note'], 'Keep the headline')
+                self.assertNotIn('ref-1', wave_context['used_references'])
+                self.assertIn('ref-4', wave_context['used_references'])
+                build_started.set()
+            if page == 2:
+                self.assertEqual(rows['2']['spec_status'], 'revised')
+                self.assertEqual(rows['3']['spec_status'], 'needs_revision')
+                self.assertEqual(wave_context['director_gate_note'], 'Replace the prop')
+                self.assertNotIn('revised-ref-2', wave_context['used_references'])
+                self.assertIn('ref-1', wave_context['used_references'])
+                revised_started.set()
+            if page > 3:
+                self.assertNotIn('director_gate_note', wave_context)
+            self.assertIsNone(revision_notes)
+            return self.worker(page=page, wave=wave, slide_dir=slide_dir, seed_pptx=seed_pptx,
+                               wave_context=wave_context, cancel_event=cancel_event, prior_thread_id=prior_thread_id)
+
+        scout_callback, gate_callback = Mock(side_effect=scout), Mock(side_effect=gate)
+        run = SimpleNamespace(conversation=SimpleNamespace(poll=poll))
+        result = self.run_job(5, cfg={'wave_pool_concurrency': 2}, run=run, scout_runner=scout_callback,
+                              gate_runner=gate_callback, slide_runner=build)
+        gate_callback.assert_called_once()
+        self.assertCountEqual([(c.kwargs['page'], c.kwargs['gate_feedback']) for c in scout_callback.call_args_list],
+                              [(p, None) for p in range(1, 6)] + [(2, 'Replace the prop'), (3, 'Change the composition')])
+        self.assertEqual(result['completed_pages'], [1, 2, 3, 4, 5])
+        state = self.state()
+        self.assertTrue(state['gate_done'])
+        self.assertEqual(state['gate_result'], verdict)
+        self.assertEqual(state['pages']['2']['selected_reference_hashes'], ['revised-ref-2'])
+        self.assertEqual(state['pages']['2']['spec_meta'], {'title': 'Page 2'})
+        self.assertEqual(state['pages']['5']['scout_summary'], 'Scout 5')
+
+    def test_scout_without_gate_uses_stage_cap_and_keeps_scout_status(self):
+        scout_pair, build_pair = threading.Barrier(2), threading.Barrier(2)
+
+        def scout(**kw):
+            self.assertIsNone(kw['gate_feedback'])
+            if kw['page'] <= 2:
+                scout_pair.wait(4)
+            return dict(mode='scout', selected_reference_hashes=[f"ref-{kw['page']}"])
+
+        def build(**kw):
+            self.assertFalse(self.state().get('gate_done'))
+            self.assertNotIn('director_gate_rules', kw['wave_context'])
+            if kw['page'] <= 2:
+                build_pair.wait(4)
+            return self.worker(**kw)
+
+        result = self.run_job(3, cfg={'wave_max_stage_pages': 2}, scout_runner=scout, slide_runner=build)
+        self.assertEqual(result['completed_pages'], [1, 2, 3])
+        self.assertEqual({row['spec_status'] for row in self.state()['pages'].values()}, {'scouted'})
+
+    def test_scout_and_revision_exceptions_fall_back(self):
+        def scout(**kw):
+            page = kw['page']
+            if page == 2:
+                raise ValueError('scout failed')
+            if page == 3:
+                return dict(mode='fallback')
+            path = kw['slide_dir']/'waves/slide-p01-spec.md'
+            if kw['gate_feedback'] is not None:
+                path.write_text('partial replacement')
+                raise RuntimeError('revision failed')
+            path.write_text('original design')
+            return dict(mode='scout', selected_reference_hashes=['original-ref'], scout_summary='original',
+                        spec_meta={'title': 'original spec'})
+
+        def gate(**kw):
+            self.assertEqual([row['spec_status'] for row in kw['state']['pages'].values()],
+                             ['scouted', 'fallback', 'fallback'])
+            return {'revisions': [dict(page=1, severity='must_revise', instructions='Use a larger hero')]}
+
+        def build(**kw):
+            if kw['page'] == 1:
+                self.assertEqual((kw['slide_dir']/'waves/slide-p01-spec.md').read_text(), 'original design')
+            return self.worker(**kw)
+
+        callback = Mock(side_effect=scout)
+        result = self.run_job(3, scout_runner=callback, gate_runner=gate, slide_runner=build)
+        self.assertEqual(result['completed_pages'], [1, 2, 3])
+        self.assertCountEqual([(c.kwargs['page'], c.kwargs['gate_feedback']) for c in callback.call_args_list],
+                              [(1, None), (2, None), (3, None), (1, 'Use a larger hero')])
+        rows = self.state()['pages']
+        self.assertEqual((rows['1']['spec_status'], rows['1']['spec_error']), ('revised', 'revision failed'))
+        self.assertEqual(rows['1']['spec_meta'], {'title': 'original spec'})
+        self.assertEqual(rows['1']['selected_reference_hashes'], ['original-ref'])
+        self.assertEqual((rows['2']['spec_status'], rows['2']['scout_mode'], rows['2']['spec_error']),
+                         ('approved', 'fallback', 'scout failed'))
+        self.assertEqual((rows['3']['spec_status'], rows['3']['scout_mode']), ('approved', 'fallback'))
+
+    def test_scout_gate_resume_reuses_approved_and_revised_then_resets_on_new_outline(self):
+        scout = Mock(return_value=dict(mode='scout'))
+        gate = Mock(return_value={'revisions': [dict(page=2, severity='must_revise', instructions='New anchor')]})
+
+        def build(**kw):
+            if kw['page'] == 2:
+                raise TaskPaused('after revision')
+            return self.worker(**kw)
+
+        with self.assertRaisesRegex(TaskPaused, 'after revision'):
+            self.run_job(2, scout_runner=scout, gate_runner=gate, slide_runner=build, cfg={'wave_pool_concurrency': 1})
+        rows = self.state()['pages']
+        self.assertEqual((rows['1']['spec_status'], rows['1']['status']), ('approved', 'done'))
+        self.assertEqual((rows['2']['spec_status'], rows['2']['status']), ('revised', 'pending'))
+        (self.job/rows['1']['pptx']).unlink()
+        self.calls.clear()
+        self.assertEqual(self.run_job(2, scout_runner=scout, gate_runner=gate)['completed_pages'], [1, 2])
+        self.assertCountEqual(self.calls, [1, 2])
+        self.assertEqual(scout.call_count, 3)
+        gate.assert_called_once()
+
+        def check_reset(**kw):
+            self.assertFalse(kw['state'].get('gate_done'))
+            self.assertNotIn('gate_result', kw['state'])
+            self.assertEqual([row['spec_status'] for row in kw['state']['pages'].values()], ['scouted', 'scouted'])
+            return {'revisions': []}
+
+        new_scout, new_gate = Mock(return_value=dict(mode='scout')), Mock(side_effect=check_reset)
+        result = self.run_job(2, outline={'slides': [{'id': 'other-first'}, {'id': 'other-second'}]},
+                              scout_runner=new_scout, gate_runner=new_gate)
+        self.assertEqual(result['reused_pages'], [])
+        self.assertEqual(new_scout.call_count, 2)
+        new_gate.assert_called_once()
+
+    def test_scout_pause_cancels_peers_and_stops_before_gate(self):
+        peer_started, peer_stopped = threading.Event(), threading.Event()
+
+        def scout(**kw):
+            if kw['page'] == 1:
+                self.assertTrue(peer_started.wait(4))
+                raise TaskPaused('pause initial scout')
+            self.assertEqual(kw['page'], 2)
+            peer_started.set()
+            self.assertTrue(kw['cancel_event'].wait(4))
+            peer_stopped.set()
+            return dict(mode='scout')
+
+        callback, gate, build = Mock(side_effect=scout), Mock(), Mock()
+        with self.assertRaisesRegex(TaskPaused, 'pause initial scout'):
+            self.run_job(3, cfg={'wave_pool_concurrency': 2, 'wave_cancel_grace_seconds': 2},
+                         scout_runner=callback, gate_runner=gate, slide_runner=build)
+        self.assertTrue(peer_stopped.is_set())
+        self.assertCountEqual([c.kwargs['page'] for c in callback.call_args_list], [1, 2])
+        gate.assert_not_called()
+        build.assert_not_called()
+
+    def test_revision_pause_stops_build_pool_and_keeps_gate_checkpoint(self):
+        build_started, build_stopped = threading.Event(), threading.Event()
+
+        def scout(**kw):
+            if kw['gate_feedback'] is not None:
+                self.assertTrue(build_started.wait(4))
+                raise TaskPaused('pause during gate revision')
+            return dict(mode='scout')
+
+        def build(**kw):
+            self.assertEqual(kw['page'], 1)
+            build_started.set()
+            self.assertTrue(kw['cancel_event'].wait(4))
+            build_stopped.set()
+            return dict()
+
+        gate = Mock(return_value={'revisions': [dict(page=2, severity='must_revise', instructions='Change the anchor')]})
+        callback = Mock(side_effect=build)
+        with self.assertRaisesRegex(TaskPaused, 'pause during gate revision'):
+            self.run_job(3, cfg={'wave_pool_concurrency': 1, 'wave_cancel_grace_seconds': 2},
+                         scout_runner=scout, gate_runner=gate, slide_runner=callback)
+        self.assertTrue(build_stopped.is_set())
+        callback.assert_called_once()
+        self.assertTrue(self.state()['gate_done'])
+        self.assertEqual(self.state()['pages']['2']['spec_status'], 'needs_revision')
+
+    def test_build_failure_stops_dispatch_to_both_pools(self):
+        revision_started, revision_stopped = threading.Event(), threading.Event()
+
+        def scout(**kw):
+            if kw['gate_feedback'] is not None:
+                self.assertEqual(kw['page'], 2)
+                revision_started.set()
+                self.assertTrue(kw['cancel_event'].wait(4))
+                revision_stopped.set()
+            return dict(mode='scout')
+
+        def build(**kw):
+            self.assertEqual(kw['page'], 1)
+            self.assertTrue(revision_started.wait(4))
+            raise ValueError('build failed')
+
+        gate = Mock(return_value={'revisions': [dict(page=p, severity='must_revise', instructions='Change hero')
+                                                for p in (2, 3)]})
+        scout_callback, build_callback = Mock(side_effect=scout), Mock(side_effect=build)
+        with self.assertRaisesRegex(RuntimeError, '^Slide authoring failed: P01: build failed$'):
+            self.run_job(4, cfg={'wave_pool_concurrency': 1, 'wave_cancel_grace_seconds': 2},
+                         scout_runner=scout_callback, gate_runner=gate, slide_runner=build_callback)
+        self.assertTrue(revision_stopped.is_set())
+        build_callback.assert_called_once()
+        self.assertEqual(scout_callback.call_count, 5)
+        self.assertEqual(self.state()['pages']['1']['status'], 'failed')
+        self.assertEqual(self.state()['pages']['3']['spec_status'], 'needs_revision')
+
+    def test_scout_does_not_touch_locked_pages_and_all_locked_can_finish(self):
+        locked = wa.graft_single_slide(wa.init_master_skeleton(fixtures.BLANK, 2),
+                                       fixtures.rich_page('Keep my text', 'red'), 1)
+        locked_fp = user_pages.fingerprint(locked, 1)
+
+        def locks():
+            return [dict(artifact=locked, pages=[1])], [dict(page=1, png=png('red'))]
+
+        locked_file = self.job/'waves/p01/waves/slide-p01-spec.md'
+        locked_file.parent.mkdir(parents=True)
+        locked_file.write_text('do not replace')
+        scout, gate = Mock(return_value=dict(mode='scout')), Mock(return_value={'revisions': []})
+        result = self.run_job(2, scout_runner=scout, gate_runner=gate, load_locks=locks)
+        self.assertEqual(result['locked_pages_preserved'], [1])
+        self.assertEqual(self.calls, [2])
+        self.assertEqual(scout.call_args.kwargs['page'], 2)
+        self.assertEqual(gate.call_args.kwargs['pages'], [2])
+        self.assertEqual(locked_file.read_text(), 'do not replace')
+        self.assertEqual(user_pages.fingerprint((self.job/result['delivery_path']).read_bytes(), 1), locked_fp)
+
+        def unify(**kw):
+            self.assertEqual(kw['locked_pages'], {1})
+            self.assertTrue(kw['overview_image'].is_file())
+            return kw['master_path']
+
+        result = self.run_job(1, scout_runner=scout, gate_runner=gate, load_locks=locks, unify_runner=unify)
+        self.assertEqual(result['locked_pages_preserved'], [1])
+        self.assertEqual(self.calls, [2])
+        self.assertEqual(user_pages.fingerprint((self.job/result['delivery_path']).read_bytes(), 1), locked_fp)
+        scout.assert_called_once()
+        gate.assert_called_once()
+
+    def test_outline_reset_clears_stale_specs_gate_crash_fails_open_and_checkpoints_early(self):
+        locked = wa.graft_single_slide(wa.init_master_skeleton(fixtures.BLANK, 2),
+                                       fixtures.rich_page('Locked slide', 'red'), 1)
+
+        def locks():
+            return [dict(artifact=locked, pages=[1])], [dict(page=1, png=png('red'))]
+
+        p1_spec = self.job/'waves/p01/waves/slide-p01-spec.md'
+        p2_waves = self.job/'waves/p02/waves'
+        p1_spec.parent.mkdir(parents=True)
+        p2_waves.mkdir(parents=True)
+        p1_spec.write_text('locked spec untouched')
+
+        def first_scout(**kw):
+            (kw['slide_dir']/'waves/slide-p02-spec.md').write_text('old v1 spec')
+            save_json(kw['slide_dir']/'waves/art-pack.json', {'version': 'old'})
+            save_json(kw['slide_dir']/'waves/scout-fallback-handoff.json', {'old': True})
+            return dict(mode='scout')
+
+        def first_gate(**kw):
+            save_json(self.job/'waves/director-gate.json', {'old_gate': True})
+            return {'revisions': []}
+
+        self.run_job(2, outline={'slides': [{'id': 'a'}, {'id': 'b'}]},
+                     scout_runner=first_scout, gate_runner=first_gate, load_locks=locks)
+        self.assertTrue((p2_waves/'art-pack.json').is_file())
+        self.assertTrue((p2_waves/'slide-p02-spec.md').is_file())
+        self.assertTrue((self.job/'waves/director-gate.json').is_file())
+
+        checkpoints_before_build = []
+        build_seen = []
+
+        def on_ckpt():
+            if not build_seen:
+                checkpoints_before_build.append(1)
+
+        def second_scout(**kw):
+            self.assertEqual(kw['page'], 2)
+            sw = kw['slide_dir']/'waves'
+            self.assertFalse((sw/'art-pack.json').exists())
+            self.assertFalse((sw/'slide-p02-spec.md').exists())
+            self.assertFalse((sw/'scout-fallback-handoff.json').exists())
+            self.assertFalse((sw/'director-gate.json').exists())
+            self.assertFalse((self.job/'waves/director-gate.json').exists())
+            return dict(mode='fallback')
+
+        def crashing_gate(**kw):
+            raise RuntimeError('gate crashed')
+
+        def second_build(**kw):
+            build_seen.append(kw['page'])
+            self.assertGreaterEqual(len(checkpoints_before_build), 2)
+            return self.worker(**kw)
+
+        result = self.run_job(2, outline={'slides': [{'id': 'c'}, {'id': 'd'}]},
+                              scout_runner=second_scout, gate_runner=crashing_gate,
+                              slide_runner=second_build, load_locks=locks, on_checkpoint=on_ckpt)
+        self.assertEqual(result['completed_pages'], [2])
+        self.assertEqual(p1_spec.read_text(), 'locked spec untouched')
+        state = self.state()
+        self.assertTrue(state['gate_done'])
+        self.assertTrue(state['gate_result'].get('skipped'))
+        self.assertIn('gate crashed', state['gate_result'].get('reason', ''))
+        saved_gate = json.loads((self.job/'waves/director-gate.json').read_bytes())
+        self.assertTrue(saved_gate.get('skipped'))
+
+    def test_gate_malformed_unhashable_page_and_receipt_write_failure_fail_open(self):
+        malformed = {'revisions': [{'page': [], 'severity': 'must_revise'},
+                                   {'page': True, 'severity': 'must_revise'},
+                                   {'page': 1, 'severity': 'note', 'issues': [123]}],
+                     'deck_consistency_rules': 'not-a-list'}
+        res = self.run_job(2, outline={'slides': [{'id': 'm1'}, {'id': 'm2'}]},
+                           scout_runner=lambda **kw: dict(mode='scout'),
+                           gate_runner=lambda **kw: malformed)
+        self.assertEqual(res['completed_pages'], [1, 2])
+        self.assertTrue(self.state()['gate_done'])
+
+        orig_save = wa._save
+
+        def fail_gate_save(job, path, payload):
+            if Path(path).name == 'director-gate.json':
+                raise OSError('disk full')
+            return orig_save(job, path, payload)
+
+        with patch.object(wa, '_save', side_effect=fail_gate_save):
+            res2 = self.run_job(2, outline={'slides': [{'id': 'm3'}, {'id': 'm4'}]},
+                                scout_runner=lambda **kw: dict(mode='scout'),
+                                gate_runner=lambda **kw: (_ for _ in ()).throw(RuntimeError('boom')))
+        self.assertEqual(res2['completed_pages'], [1, 2])
+        self.assertTrue(self.state()['gate_result'].get('skipped'))
+
+
+if __name__ == '__main__':
+    unittest.main()

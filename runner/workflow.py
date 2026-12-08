@@ -722,7 +722,7 @@ class Execution:
         critique = None
         if page_inputs is not None and critique_enabled(self.cfg):
             if is_parallel_slide:
-                critique_cfg = {**self.cfg, 'design_critique_hard_cap': int(self.cfg.get('wave_slide_critique_max_calls', 2))}
+                critique_cfg = {**self.cfg, 'design_critique_hard_cap': int(self.cfg.get('wave_slide_critique_max_calls', 3))}
                 critique = DesignCritique(critique_cfg, root, trajectory=self.trajectory,
                     art_session=None)
             else:
@@ -784,10 +784,8 @@ class Execution:
             if critique_specs and params.get('tool')==CRITIQUE_TOOL:
                 return _run_pumping_renders(lambda: critique.handle(params))
             if browse_specs and params.get('tool')==BROWSE_TOOL:
-                def _run_browse():
-                    with _BROWSE_LOCK:
-                        return browse.handle(params)
-                return _run_pumping_renders(_run_browse)
+                # Tab concurrency is governed inside cdp_browser; pin downloads run outside the tab semaphore.
+                return _run_pumping_renders(lambda: browse.handle(params))
             if reflib and params.get('tool')==LIBRARY_REF_TOOL:
                 return reflib.handle(params)
             if study and params.get('tool')==STUDY_TOOL:

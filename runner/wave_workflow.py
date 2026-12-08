@@ -456,7 +456,8 @@ def _slim_pptx_bytes(cfg: dict, pptx_bytes: bytes, task_root: Path) -> bytes:
 
 def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_brief: dict | None,
                   wave_context: dict, skill: Path, revision_notes: str | None = None,
-                  out_rel: str | None = None, art_pack: dict | None = None) -> str:
+                  out_rel: str | None = None, art_pack: dict | None = None,
+                  spec_md: str | None = None, fallback_handoff: dict | None = None) -> str:
     export_target = out_rel or f'exports/slide-p{page:02d}.pptx'
     slides = (outline or {}).get('slides') or []
     slide_meta = slides[page - 1] if 1 <= page <= len(slides) else {'id': f'page-{page}', 'title': f'Slide {page}'}
@@ -465,6 +466,18 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
     prior_sheet = wave_context.get('contact_sheet')
     used_media = wave_context.get('used_media') or []
     used_summary = ', '.join(f"P{m['page']:02d}:{Path(m['file']).name}" for m in used_media[:24]) or 'none yet'
+    gate_rules = wave_context.get('director_gate_rules') or []
+    gate_note = wave_context.get('director_gate_note')
+    gate_block = ''
+    if gate_rules or gate_note:
+        lines = []
+        if gate_rules:
+            lines.append('Whole-deck consistency rules locked by Director Spec Gate:')
+            lines.extend(f'- {rule}' for rule in gate_rules[:12] if isinstance(rule, str) and rule.strip())
+        if isinstance(gate_note, str) and gate_note.strip():
+            lines.append(f'Director note specifically for Slide {page}: {gate_note.strip()}')
+        if lines:
+            gate_block = '\n## Director Pre-Build Gate Decisions\n' + '\n'.join(lines) + '\n'
     rev_block = (
         f'\n\n# URGENT USER REVISION REQUEST FOR PAGE {page}\n'
         f'Apply the user request below carefully while keeping visual craft and locked deck style:\n{revision_notes}\n'
@@ -472,34 +485,80 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
     if isinstance(art_pack, dict):
         selected_files = [r.get('file') for r in (art_pack.get('selected_references') or []) if isinstance(r, dict) and r.get('file')]
         selected_note = ', '.join(f'`{f}`' for f in selected_files[:5]) or 'see `waves/art-pack.json`'
+        primary_ref = art_pack.get('primary_layout_ref')
+        primary_line = f'Primary layout backbone reference: **`{primary_ref}`** (keep one unified skeleton; secondary refs contribute only their assigned dimension).\n' if primary_ref else ''
+        compact_meta = {
+            'primary_layout_ref': primary_ref,
+            'surface_plan': art_pack.get('surface_plan'),
+            'selected_references': [
+                {k: r.get(k) for k in ('id', 'file', 'aspect') if r.get(k) is not None}
+                for r in (art_pack.get('selected_references') or []) if isinstance(r, dict)
+            ],
+            'hero_assets': art_pack.get('hero_assets') or [],
+            'mandatory_devices': art_pack.get('mandatory_devices') or [],
+        }
+        spec_text = (spec_md or art_pack.get('build_spec_md') or '').strip()
+        if spec_text:
+            spec_section = (
+                f'### Approved Concrete Slide Build Spec (`waves/slide-p{page:02d}-spec.md`)\n'
+                f'{spec_text[:7000]}\n\n'
+                f'### Machine Reference & Asset Index (from `waves/art-pack.json`)\n'
+                f'```json\n{json.dumps(compact_meta, ensure_ascii=False, indent=2)[:3500]}\n```\n'
+            )
+        else:
+            spec_section = f'```json\n{json.dumps(art_pack, ensure_ascii=False, indent=2)[:5500]}\n```\n'
         loop_block = (
-            '\n## V18 Locked Gemini Art Pack (PURE BUILDER MODE — Do NOT Browse for References!)\n'
-            'Your Art Director (Gemini 4 Neon) has **ALREADY searched, filtered out junk/404/templates, inspected contact sheets, '
-            'and curated this slide\'s exact art pack** at **`waves/art-pack.json`** (and pre-wrote `design-study/{synthesis,migrate,curation}.json` receipts!).\n'
-            f'```json\n{json.dumps(art_pack, ensure_ascii=False, indent=2)[:5500]}\n```\n'
-            f'1. **Inspect Selected References Directly**: Call `read_file` in parallel on {selected_note} (and any pre-downloaded `assets/...` in `hero_assets`) to internalize the exact visual proportions, light, and framing. '
-            '**Do NOT waste turns searching for more reference inspiration or calling `curate`/`synthesize` again! NEVER embed copyrighted `references/...` files!**\n'
-            '2. **Execute ALL Mandatory Physical Devices & Surface Plan**:\n'
-            '   - Honour `surface_plan` (`surface_type`, `bg_hex`, `depth_and_shadow`) — never flatten an intentional dark bleed, tinted band, warm paper, or studio gradient into plain blank white `#F4F4F6`! Add subtle pedestals, framing bands, or soft drop shadows so museum/object cutouts feel grounded instead of floating PNGs.\n'
-            '   - Build **EVERY** item in `mandatory_devices` natively in editable OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`, rich typography, custom seals/maps/diagrams/arches/wordmarks).\n'
-            '3. **Prepare Chosen Assets (`hero_assets`) & Offline Tonal Grading**:\n'
+            '\n## V19 Locked Gemini Art Blueprint (PURE BUILDER MODE — Do NOT Browse for References!)\n'
+            'Your Art Director (Gemini 4 Neon xhigh) has **ALREADY searched, cleaned out search-page screenshots/404/templates, '
+            'inspected contact sheets (and any generated hero image pixels), and locked this slide\'s exact blueprint** at '
+            f'**`waves/slide-p{page:02d}-spec.md`** & **`waves/art-pack.json`** (with pre-written `design-study/{{synthesis,migrate,curation}}.json` receipts!).\n'
+            + primary_line
+            + spec_section
+            + f'1. **Inspect Selected References Directly**: Call `read_file` in parallel on {selected_note} (and any pre-downloaded `assets/...` in `hero_assets`) to internalize exact visual proportions, light, and framing. '
+            '**Do NOT search for more reference inspiration or call `curate`/`synthesize` again! NEVER embed copyrighted `references/...` files!**\n'
+            '2. **Execute EVERY Spec Element, Device & Tactile Surface**:\n'
+            '   - **Two-Track Craft Execution (Zero Cliché Anchoring)**: Match the deck\'s craft track strictly from this slide\'s approved spec, topic world, and selected references (never import canned ornamental clichés from unrelated genres). For default non-formal decks (talks, teaching, culture, brand, storytelling, art), deliver **rich, unmistakable, visibly designed native OOXML craftsmanship and cohesive micro-details** that show clear technical polish while staying legible and uncluttered. For strictly formal academic papers, research reports, or executive/official briefings (or explicit user minimalism), keep visuals quiet and information-first—**yet still craft refined, subtle micro-design** (crisp proportion, alignment, layered ground, structural cues, bespoke encoding) rather than bare empty slides.\n'
+        '   - Build **EVERY** concrete element in `slide-pXX-spec.md` and `mandatory_devices` natively in editable OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`). Do **NOT** replace a specified diagram/matrix with a trivial wave or tiny line shortcut!\n'
+            '   - Honour `surface_plan` (`surface_type`, `bg_hex`, `depth_and_shadow`) using the deck\'s locked dark/light hex and unified eyebrow motif. Avoid cold flat `#FFFFFF` frames or cliché L-corner brackets on warm paper, and avoid staggered bordered/shadowed horizontal bars pretending to be book spines.\n'
+            f'   - For matte paper or solid tinted grounds that risk looking like flat digital plastic, you may generate a subtle micro-grain tile via `python {skill.parent}/scripts/photo_grade.py --paper-grain --base-hex <HEX> --intensity 0.03 --output assets/grain-p{page:02d}.png` and embed/tile it gently behind content.\n'
+            '3. **Prepare Chosen Assets (`hero_assets`) & Tonal Discipline**:\n'
+            '   - For entries with local `file` (`assets/...`), verify and embed directly.\n'
             '   - For entries with `import_url` (pre-verified `embeddable: true`), download via `web-media-proxy.py MEDIA_URL --source-page SOURCE_PAGE --purpose ...` into `assets/`.\n'
-            '   - For entries with `generated_job_id`, collect status/result via `pptx_generate_checked_image(action="get", id=...)` (already generating in the background!).\n'
-            f'   - Whenever `grade_mode` != `"none"` (or a photo\'s color temperature/saturation clashes), run `python {skill.parent}/scripts/photo_grade.py INPUT --mode monochrome|cool_desat|warm_film|match_palette --output assets/graded-p{page:02d}.jpg --preview tmp/grade-prev.jpg` and inspect the preview.\n'
-            '   - *Escape valve ONLY*: if a chosen `import_url` fails to download or needs one extra crop detail, you may call `pptx_open_images` at most **once** (or `pptx_generate_checked_image(action="submit")` if no real photo works). **NEVER insert a bare black/grey missing-photo placeholder box or white-box 3D stock cutout!**\n'
+            '   - For entries with `generated_job_id`, collect status/result via `pptx_generate_checked_image(action="get", id=...)`.\n'
+            f'   - Whenever `grade_mode` != `"none"` on a mismatched stock photo, run `python {skill.parent}/scripts/photo_grade.py INPUT --mode monochrome|cool_desat|warm_film|match_palette --output assets/graded-p{page:02d}.jpg --preview tmp/grade-prev.jpg` and inspect the preview. **Do NOT apply `--mode warm_film` on top of an already warm-lit AI-generated image (`generated-qa-*.png`)!**\n'
+            '   - *Escape valve ONLY*: if a chosen `import_url` fails to download, you may call `pptx_open_images` at most **once** (or `pptx_generate_checked_image(action="submit")` if no real photo works). **NEVER insert a bare black/grey missing-photo placeholder box!**\n'
         )
     else:
+        handoff_note = ''
+        if isinstance(fallback_handoff, dict):
+            existing_refs = fallback_handoff.get('references') or []
+            qa_jobs = fallback_handoff.get('image_qa_jobs') or []
+            parts = []
+            if existing_refs:
+                parts.append(
+                    f'- **Already-downloaded references on disk ({len(existing_refs)} files — REUSE these first instead of repeating identical queries!)**: '
+                    + ', '.join(f'`{r}`' for r in existing_refs[:18])
+                )
+            if qa_jobs:
+                parts.append(
+                    '- **Already-submitted Image QA jobs from interrupted Scout (inspect with `pptx_generate_checked_image(action="get", id=...)` before spending extra quota!)**: '
+                    + json.dumps(qa_jobs[:6], ensure_ascii=False)
+                )
+            if parts:
+                handoff_note = '\n' + '\n'.join(parts) + '\n'
         loop_block = (
             '\n## Per-Slide Borrow-and-Craft Loop (Fallback Curation Mode — Gemini MUST Pick Refs!)\n'
-            '1. **Focused Multi-Source Search (2–4 calls max) + MANDATORY `curate`**: Fetch **8–12 diverse candidate references** across '
+            + handoff_note
+            + '1. **Reuse Existing Refs + Focused Search (0–3 calls max) + MANDATORY `curate`**: Reuse valid local `references/` first; only fetch missing angles across '
             '`pinterest` (`https://www.pinterest.com/search/pins/?q=...`), `filmgrab`, `fontsinuse`, `itsnicethat`, `drawpaint`, `pudding.cool`, or `informationisbeautifulawards` '
-            '(do NOT spam 8 `bpando` packaging pages; **NEVER include old `references/library/*template*` placeholders!**). '
-            'Then call **`pptx_study_reference(curate=...)`** ONCE so Gemini inspects the 9-grid contact sheet, discards 404/cookie/weak shots, picks the top 3–5, and writes the fusion recipe with **1–2 concrete physical visual devices** (never empty "whitespace/restraint" alone; NEVER embed copyrighted references!).\n'
-            '2. **Visual Assets, Grading & Appetite/Mood Discipline**:\n'
-            '   - Avoid flat blank `#F4F4F6` monotony; execute the blueprint\'s `surface_mood` (dark bleed / tinted band / full-bleed photo / warm paper / grounded studio surface with soft shadow or pedestal).\n'
-            '   - Check real photos (`pptx_open_images` / `web-media-proxy.py`) AND `assets/` first. Only embed photos matching subject, color, appetite, and emotion.\n'
-            f'   - Grade mismatched color/saturation offline via `python {skill.parent}/scripts/photo_grade.py INPUT --mode monochrome|cool_desat|warm_film|match_palette --output assets/graded-p{page:02d}.jpg --preview tmp/grade-prev.jpg`.\n'
-            '   - If no clean real photo exists, call **`pptx_generate_checked_image(action="submit")`** asynchronously. **NEVER insert a bare black/grey missing-photo placeholder box or white-box 3D stock cutout!**\n'
+            '(**NEVER include search-page screenshots with nav bars or old `references/library/*template*` placeholders!**). '
+            'Then call **`pptx_study_reference(curate=...)`** ONCE so Gemini inspects the 9-grid contact sheet, locks **1 primary layout backbone**, picks the top 3–5 non-conflicting refs, and writes **1–2 concrete physical visual devices** that you MUST actually build in OOXML (never empty "whitespace/restraint" alone; NEVER embed copyrighted references!).\n'
+            '2. **Visual Assets, Grading & Authenticity Discipline**:\n'
+            '   - **Two-Track Craft Execution**: For default non-formal decks, deliver **rich, unmistakable, visibly designed native OOXML craftsmanship and cohesive micro-details** born freshly from THIS topic and your curated references (never recycled generic templates or plain empty text splits). Only strictly formal academic papers, research reports, or executive/official briefings take a restrained register—and even then, restraint demands quiet, refined micro-design rather than bare, lazy slides.\n'
+            '   - Execute the blueprint\'s `surface_mood` using the deck\'s locked canonical dark/light hex and unified eyebrow motif. Avoid flat digital plastic (`photo_grade.py --paper-grain` available for subtle matte paper texture).\n'
+            '   - Check real photos (`pptx_open_images` / `web-media-proxy.py`) AND `assets/` (including any ready `generated-qa-*.png` above) FIRST. Do NOT apply `--mode warm_film` on already warm-lit AI renders.\n'
+            f'   - Grade mismatched stock photos offline via `python {skill.parent}/scripts/photo_grade.py INPUT --mode monochrome|cool_desat|warm_film|match_palette --output assets/graded-p{page:02d}.jpg --preview tmp/grade-prev.jpg`.\n'
+            '   - If no clean real photo exists, call **`pptx_generate_checked_image(action="submit")`** asynchronously (avoid blank wordless book-spine spam or uniform orange-green dyeing). **NEVER insert a bare black/grey missing-photo placeholder box!**\n'
         )
     return (
         f'# Single-Slide Specialist Assignment — Slide {page} of {total}\n'
@@ -511,24 +570,26 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
         f'Read `{skill}` and `references/art-direction.md` for full craft rules.\n\n'
         f'## Target Slide Spec (from outline.json)\n{json.dumps(slide_meta, ensure_ascii=False, indent=2)}\n'
         + (f'\n## Art Director Blueprint Row for Slide {page}\n{json.dumps(bp_row, ensure_ascii=False, indent=2)}\n' if bp_row else '')
+        + gate_block
         + f'\n## Shared Deck World & Prior-Slide Continuity\n'
         f'- Start strictly from `./blank.pptx` (1-slide seed inheriting the locked deck slide size, master, and theme fonts). '
         f'**Do NOT add a 2nd slide and do NOT change slide width/height or master theme!**\n'
         f'- Read `deck-style.json`, `design-brief.json`, `source-notes.md`, and `fonts/index.json` first. '
-        f'Reuse the deck\'s locked font pairing & palette tokens (`deck-style.json`) so Slide {page} belongs seamlessly to the same publication.\n'
+        f'Reuse the deck\'s curated font pairing & canonical palette tokens (`deck-style.json`) so Slide {page} belongs seamlessly to the same publication.\n'
         + (f'- **Inspect finished peer slides FIRST**: call `read_file` on `{prior_sheet}` to match real rendered pixel lighting, '
            f'type weight/scale, margin rhythm, and avoid repeating a neighbor\'s layout skeleton!\n'
-           if prior_sheet else '- You are in **Stage 1 (Visual Benchmark)**: your rendered pixels become the visual anchor for every later slide—set an unforgettable showcase standard!\n')
+           if prior_sheet else '- You are establishing the rendered visual standard—deliver crisp editorial craft, clean hierarchy, and zero AI-template shortcuts!\n')
         + f'- **Already-used photos in other finished slides (NEVER duplicate unless intentional closing filmstrip callback)**: {used_summary}\n'
         + loop_block
-        + '4. **Copy & Content Boundaries (80% Aesthetic Craft / 20% Micro-Copy Polish)**:\n'
-        '   - **Allowed**: enrich with tiny verified details (exact era, museum provenance, quote attribution) and tighten stage copy so it feels crisp, human, and rhythmic.\n'
-        '   - **Forbidden**: do NOT alter the Layer-1 slide thesis, narrative order, verified data scope, or locked font pairing.\n'
-        '   - Route statistical scope caveats, archive cross-checks, and diagram reading explanations (`"原稿未注明统计年份/样本口径未详"`, `"箭头示意…"`) into **speaker notes (`notesSlide`)**, NEVER printed on screen!\n'
+        + '4. **Copy & Content Boundaries (Follow Approved Spec Copy Faithfully)**:\n'
+        '   - Keep stage copy faithful to the approved blueprint & source transcript (zero invented claims; route statistical scope caveats and archive notes into **speaker notes (`notesSlide`)**, NEVER printed on screen!).\n'
+        '   - Check consistent punctuation across parallel items (e.g. matching book-title marks `《》`, unified eyebrow marker).\n'
         '   - No bare single-sentence solid/split slides (`bare_slide`); no full-slide opaque click overlays (`>= 65%` area).\n'
-        f'5. **Build Rich Native Editable OOXML, Critique Once, & Export**:\n'
-        f'   - Use `native_batch` + raw DrawingML (`op="xml"` / `lxml` `custGeom`) + clean native `click_reveal` where pacing benefits. Keep page number cleanly marked as `{page:02d}` if deck uses page numbers (skip on P01 cover if cleaner).\n'
-        f'   - Render slide 1 via `pptx.py render`, inspect the PNG closely, then call **`pptx_design_critique` (`wait=true`, independent fast parallel reviewer — budget: 1 critique normally, max 2 ONLY if fixing a major flaw)**, apply concrete visual upgrades, re-render to verify, and export your **1-slide** final `.pptx` to **`{export_target}`** using `pptx.py export`.\n'
+        f'5. **Build Rich Native Editable OOXML, Critique, Mandatory Fix Verification, & Export**:\n'
+        f'   - Build with clean Python/OOXML (`native_batch` + raw DrawingML `op="xml"` / `lxml` `custGeom`) + clean native `click_reveal` where pacing benefits. Keep page number cleanly marked as `{page:02d}` if deck uses page numbers (skip on P01 cover if cleaner).\n'
+        f'   - Render slide 1 via `pptx.py render`, inspect the PNG closely, then call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`)** (always pass the deck slide number `pages=[{page}]` so the critic loads `waves/slide-p{page:02d}-spec.md` Done checklist; budget: up to 3 calls!).\n'
+        f'   - **HARD VERIFICATION RULE**: If Critique #1 returns **ANY actionable `FIX_NOW` item** (missing device, skipped checklist item, tight/overlapping text, or weak substitute shape), you **MUST** implement the exact requested fix (never swap a requested dot matrix/diagram for a tiny placeholder wave!), re-render, and call **`pptx_design_critique` (`pages=[{page}]`, `wait=true`) a 2nd time** to verify every `FIX_NOW` item actually landed before exporting! If a critique call ever fails/returns `success: false`, retry once.\n'
+        f'   - Export your **1-slide** final `.pptx` to **`{export_target}`** using `pptx.py export`.\n'
         '   - Save `decision-plan.json` with your applied external references (matching `design-study/synthesis.json`), `page_recipes`, AND resolved page `assets` '
         '(`{"pages": [{"id": "<slide_id>", "assets": [{"route": "...", "kind": "...", "status": "ready", "file": "assets/...", "origin": "..."}]}], "references": [...], "page_recipes": [...]}` — check `waves/seed-decision-plan.json` so every `planned` asset for this slide is resolved to `status: "ready"` or updated accurately).\n'
         + rev_block
@@ -656,14 +717,103 @@ def _read_optional_json(root: Path, rel: str) -> dict | None:
         return None
 
 
+def _read_optional_text(root: Path, rel: str, limit: int = 256 * 1024) -> str | None:
+    try:
+        return read_scoped(root, rel, limit).decode('utf-8', errors='replace')
+    except (OSError, ValueError):
+        return None
+
+
+def _list_local_references(slide_dir: Path) -> list[str]:
+    found: list[str] = []
+    for cat in _REF_CATEGORIES:
+        cat_dir = slide_dir / 'references' / cat
+        if cat_dir.is_symlink() or not cat_dir.is_dir():
+            continue
+        for item in sorted(cat_dir.iterdir()):
+            if item.is_symlink() or not item.is_file():
+                continue
+            if item.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp'):
+                found.append(f'references/{cat}/{item.name}')
+    return found
+
+
+def _write_fallback_handoff(slide_dir: Path, scout_qa, reason: str) -> dict:
+    qa_jobs = []
+    if scout_qa is not None:
+        try:
+            if hasattr(scout_qa, 'cancel_pending'):
+                qa_jobs = scout_qa.cancel_pending()
+            elif hasattr(scout_qa, 'snapshot_summary'):
+                qa_jobs = scout_qa.snapshot_summary()
+        except Exception:
+            qa_jobs = []
+    payload = {
+        'reason': str(reason)[:300],
+        'references': _list_local_references(slide_dir)[:40],
+        'image_qa_jobs': qa_jobs,
+    }
+    try:
+        wave_author._put(slide_dir, slide_dir / 'waves' / 'scout-fallback-handoff.json',
+                         (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+    except (OSError, ValueError):
+        pass
+    return payload
+
+
+def _resolve_gate_preview_paths(job: Path, slide_dir: Path, art_pack: dict | None) -> tuple[str | None, str | None]:
+    if not isinstance(art_pack, dict):
+        return None, None
+    primary_rel = None
+    refs = [r for r in (art_pack.get('selected_references') or []) if isinstance(r, dict) and isinstance(r.get('file'), str)]
+    want_id = art_pack.get('primary_layout_ref')
+    chosen_ref = next((r for r in refs if want_id and r.get('id') == want_id), refs[0] if refs else None)
+    if chosen_ref:
+        try:
+            p = _ensure_no_symlink_under(slide_dir, slide_dir / chosen_ref['file'])
+            if p.is_file():
+                primary_rel = p.relative_to(job).as_posix()
+        except ValueError:
+            pass
+    hero_rel = None
+    for hero in (art_pack.get('hero_assets') or []):
+        if not isinstance(hero, dict):
+            continue
+        candidates = []
+        if isinstance(hero.get('file'), str) and hero['file'].strip():
+            candidates.append(hero['file'].strip())
+        jid = hero.get('generated_job_id')
+        if isinstance(jid, str) and jid.strip():
+            rec = _read_optional_json(slide_dir, f'image-qa/{jid.strip()}.json')
+            if isinstance(rec, dict):
+                for key in ('selected_file', 'best_candidate'):
+                    val = rec.get(key)
+                    if isinstance(val, str) and val.strip():
+                        candidates.append(val.strip())
+        for rel in candidates:
+            try:
+                p = _ensure_no_symlink_under(slide_dir, slide_dir / rel)
+                if p.is_file():
+                    hero_rel = p.relative_to(job).as_posix()
+                    break
+            except ValueError:
+                continue
+        if hero_rel:
+            break
+    return primary_rel, hero_rel
+
+
 def _summarize_art_pack(art_pack: dict | None) -> dict | None:
     if not isinstance(art_pack, dict):
         return None
-    sp = art_pack.get('surface_plan') or {}
+    raw_sp = art_pack.get('surface_plan')
+    sp = raw_sp if isinstance(raw_sp, dict) else {}
     devs = [d.get('device', '') for d in (art_pack.get('mandatory_devices') or []) if isinstance(d, dict)][:4]
     refs = [r.get('file', '') for r in (art_pack.get('selected_references') or []) if isinstance(r, dict)][:5]
     return {
         'rounds_used': art_pack.get('rounds_used'),
+        'primary_layout_ref': art_pack.get('primary_layout_ref'),
+        'spec_file': art_pack.get('spec_file'),
         'surface_type': sp.get('surface_type'),
         'bg_hex': sp.get('bg_hex'),
         'devices': devs,
@@ -674,17 +824,173 @@ def _summarize_art_pack(art_pack: dict | None) -> dict | None:
 def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                      outline: dict, base_prompt: str, author_builder, reporter,
                      art_session=None, skill: Path) -> dict:
-    """Execute staged parallel per-slide authoring with Gemini Art Scout & deck unification."""
+    """Execute staged parallel per-slide authoring with Gemini Art Scout, Director Gate & deck unification."""
     from repair_inputs import StageDeadline
     from trajectory import record as traj_record
 
     brief = design_director.read_director_brief(job)
     total_pages = len((outline or {}).get('slides') or []) or int(task.get('pages') or 0)
     per_slide_timeout = int(cfg.get('wave_slide_timeout_seconds', 2400))
-    scout_timeout = int(cfg.get('wave_scout_timeout_seconds', 600))
+    scout_timeout = int(cfg.get('wave_scout_timeout_seconds', 900))
+    gate_timeout = int(cfg.get('wave_director_gate_timeout_seconds', 300))
     unify_timeout = int(cfg.get('wave_unify_timeout_seconds', 1200))
     scout_enabled = bool(cfg.get('wave_gemini_scout', True))
+    prebuild_gate_enabled = bool(cfg.get('wave_prebuild_gate', True)) and scout_enabled
     slides_list = (outline or {}).get('slides') or []
+
+    qa_lock = threading.Lock()
+    qa_brokers: dict[int, object] = {}
+
+    def _get_or_create_qa(page: int, slide_dir: Path, trajectory):
+        qa_allowed = (not cfg.get('_single_codex') and not cfg.get('_customer_funded')
+                      and not (cfg.get('_model_profile') or {}).get('customer_funded'))
+        if not qa_allowed:
+            return None
+        with qa_lock:
+            existing = qa_brokers.get(page)
+            if existing is not None and not getattr(existing, 'closed', False):
+                existing.trajectory = trajectory
+                return existing
+            from image_qa_broker import ImageQABroker, _bounded as _qa_bounded, DEFAULT_MAX_IMAGES as _QA_DEF, MAX_IMAGES_CAP as _QA_CAP
+            deck_limit = _qa_bounded(cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
+            scout_qa_cfg = {**cfg, 'image_qa_max_images': min(3, deck_limit)}
+            broker = ImageQABroker(
+                scout_qa_cfg, slide_dir, trajectory=trajectory,
+                art_session=None, shared_quota=getattr(run, '_image_qa_quota', None),
+            )
+            qa_brokers[page] = broker
+            return broker
+
+    def _pop_qa(page: int):
+        with qa_lock:
+            return qa_brokers.pop(page, None)
+
+    def _clear_stale_scout_files(slide_dir: Path, page: int) -> None:
+        for rel in ('waves/art-pack.json', f'waves/slide-p{page:02d}-spec.md', 'waves/scout-fallback-handoff.json'):
+            try:
+                target = _ensure_no_symlink_under(slide_dir, slide_dir / rel)
+                if target.is_file() and not target.is_symlink():
+                    target.unlink()
+            except (OSError, ValueError):
+                pass
+
+    def _run_scout_for_slide(*, page: int, slide_dir: Path, wave_context: dict, cancel_event,
+                             worker_exec, revision_notes=None, gate_feedback=None):
+        from gemini_art_scout import ScoutUnavailable, run_slide_art_scout
+        if gate_feedback is None:
+            _clear_stale_scout_files(slide_dir, page)
+        scout_qa = _get_or_create_qa(page, slide_dir, getattr(worker_exec, 'trajectory', None))
+        slide_meta = slides_list[page - 1] if 1 <= page <= len(slides_list) else {'id': f'page-{page}', 'title': f'Slide {page}'}
+        deck_style = _read_optional_json(slide_dir, 'deck-style.json')
+        rounds = 2 if gate_feedback is not None else int(cfg.get('wave_scout_max_rounds', 4))
+        try:
+            pack = run_slide_art_scout(
+                cfg, slide_dir, page=page, total_pages=total_pages,
+                slide_meta=slide_meta, director_brief=brief,
+                wave_context=wave_context, deck_style=deck_style,
+                revision_notes=revision_notes,
+                gate_feedback=gate_feedback,
+                max_rounds=rounds,
+                timeout_seconds=scout_timeout,
+                cancel_event=cancel_event,
+                browse_lock=None,  # Multi-tab concurrency is governed inside cdp_browser.
+                image_qa=scout_qa,
+                trajectory=getattr(worker_exec, 'trajectory', None),
+            )
+            return pack, scout_qa, None
+        except ScoutUnavailable as exc:
+            reason = str(exc)[:300]
+            traj_record(getattr(worker_exec, 'trajectory', None), 'emit', 'wave.scout_fallback',
+                        {'page': page, 'reason': reason, 'phase': 'gate_revision' if gate_feedback is not None else 'initial'})
+            if gate_feedback is None:
+                _write_fallback_handoff(slide_dir, scout_qa, reason)
+            return None, scout_qa, reason
+
+    def scout_runner(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event, gate_feedback=None):
+        _assert_active(cancel_event)
+        _bootstrap_slide_workspace(cfg, job, slide_dir, seed_pptx)
+        _assert_active(cancel_event)
+        phase_name = f'scout-p{page:02d}-rev' if gate_feedback is not None else f'scout-p{page:02d}'
+        worker_exec, isolated = _make_worker_exec(run, phase_name, slide_dir)
+        succeeded = False
+        try:
+            pack, _, err = _run_scout_for_slide(
+                page=page, slide_dir=slide_dir, wave_context=wave_context,
+                cancel_event=cancel_event, worker_exec=worker_exec, gate_feedback=gate_feedback,
+            )
+            succeeded = pack is not None
+            if pack is not None:
+                return {
+                    'mode': 'scout',
+                    'selected_reference_hashes': list(pack.get('selected_reference_hashes') or []),
+                    'scout_summary': _summarize_art_pack(pack),
+                    'spec_meta': {'spec_file': pack.get('spec_file') or f'waves/slide-p{page:02d}-spec.md'},
+                }
+            if gate_feedback is not None:
+                # Preserve the existing pre-revision art pack if the single revision pass failed.
+                existing = _read_optional_json(slide_dir, 'waves/art-pack.json')
+                if existing is not None:
+                    return {
+                        'mode': 'scout',
+                        'selected_reference_hashes': list(existing.get('selected_reference_hashes') or []),
+                        'scout_summary': _summarize_art_pack(existing),
+                        'error': err,
+                    }
+            return {'mode': 'fallback', 'selected_reference_hashes': [], 'scout_summary': None, 'error': err}
+        finally:
+            if isolated:
+                _merge_worker_exec(run, worker_exec, succeeded=succeeded, cancel_event=cancel_event)
+
+    def gate_runner(*, pages, state, slide_dirs, cancel_event):
+        _assert_active(cancel_event)
+        try:
+            import director_spec_gate
+            specs = []
+            for p in sorted(pages):
+                sdir = Path(slide_dirs[p])
+                slide_meta = slides_list[p - 1] if 1 <= p <= len(slides_list) else {'title': f'Slide {p}'}
+                handoff = _read_optional_json(sdir, 'waves/scout-fallback-handoff.json')
+                pack = None if handoff is not None else _read_optional_json(sdir, 'waves/art-pack.json')
+                spec_text = None if handoff is not None else _read_optional_text(sdir, f'waves/slide-p{p:02d}-spec.md')
+                if not spec_text and isinstance(pack, dict):
+                    spec_text = str(pack.get('build_spec_md') or '')
+                if not spec_text:
+                    spec_text = f'(Fallback mode — no pre-build art pack yet; outline title: {slide_meta.get("title", "")})'
+                primary_rel, hero_rel = _resolve_gate_preview_paths(job, sdir, pack)
+                raw_sp = pack.get('surface_plan') if isinstance(pack, dict) else None
+                sp = raw_sp if isinstance(raw_sp, dict) else {}
+                specs.append({
+                    'page': p,
+                    'title': str(slide_meta.get('title') or f'Slide {p}'),
+                    'spec_md': spec_text,
+                    'primary_ref_path': primary_rel,
+                    'hero_preview_path': hero_rel,
+                    'mode': 'scout' if isinstance(pack, dict) else 'fallback',
+                    'surface_type': sp.get('surface_type'),
+                    'bg_hex': sp.get('bg_hex'),
+                })
+            return director_spec_gate.run_director_spec_gate(
+                cfg, job, specs=specs, director_brief=brief,
+                timeout_seconds=gate_timeout, trajectory=getattr(run, 'trajectory', None),
+            )
+        except TaskPaused:
+            raise
+        except Exception as exc:
+            reason = str(exc)[:300]
+            fallback = {
+                'schema': 'rickppt-director-gate/v1',
+                'approved_pages': sorted(pages),
+                'revisions': [],
+                'deck_consistency_rules': [],
+                'skipped': True,
+                'reason': reason,
+            }
+            try:
+                wave_author._save(job, job / 'waves' / 'director-gate.json', fallback)
+            except (OSError, ValueError):
+                pass
+            traj_record(getattr(run, 'trajectory', None), 'emit', 'wave.director_gate_skipped', fallback)
+            return fallback
 
     def slide_runner(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event,
                      prior_thread_id=None, revision_notes=None):
@@ -697,50 +1003,33 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
         worker_exec, isolated = _make_worker_exec(run, phase_name, slide_dir)
 
         art_pack = None
-        scout_qa = None
-        qa_handed_off = False
+        scout_qa = _pop_qa(page)
+        if scout_qa is not None:
+            scout_qa.trajectory = getattr(worker_exec, 'trajectory', None)
         try:
-            # Layer-2 Gemini Art Scout: skip only on minor user revision when an art-pack already exists.
-            existing_pack = _read_optional_json(slide_dir, 'waves/art-pack.json') if revision_notes else None
-            if existing_pack is not None:
+            existing_handoff = _read_optional_json(slide_dir, 'waves/scout-fallback-handoff.json')
+            existing_pack = None if existing_handoff is not None else _read_optional_json(slide_dir, 'waves/art-pack.json')
+            if prebuild_gate_enabled and existing_handoff is not None:
+                art_pack = None
+            elif existing_pack is not None and (prebuild_gate_enabled or revision_notes):
                 art_pack = existing_pack
-            elif scout_enabled:
-                import workflow as _wf_mod
-                from gemini_art_scout import ScoutUnavailable, run_slide_art_scout
-                from image_qa_broker import ImageQABroker, _bounded as _qa_bounded, DEFAULT_MAX_IMAGES as _QA_DEF, MAX_IMAGES_CAP as _QA_CAP
-                qa_allowed = (not cfg.get('_single_codex') and not cfg.get('_customer_funded')
-                              and not (cfg.get('_model_profile') or {}).get('customer_funded'))
-                if qa_allowed:
-                    deck_limit = _qa_bounded(cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
-                    scout_qa_cfg = {**cfg, 'image_qa_max_images': min(3, deck_limit)}
-                    scout_qa = ImageQABroker(
-                        scout_qa_cfg, slide_dir, trajectory=getattr(worker_exec, 'trajectory', None),
-                        art_session=None, shared_quota=getattr(run, '_image_qa_quota', None),
-                    )
-                slide_meta = slides_list[page - 1] if 1 <= page <= len(slides_list) else {'id': f'page-{page}', 'title': f'Slide {page}'}
-                deck_style = _read_optional_json(slide_dir, 'deck-style.json')
-                try:
-                    art_pack = run_slide_art_scout(
-                        cfg, slide_dir, page=page, total_pages=total_pages,
-                        slide_meta=slide_meta, director_brief=brief,
-                        wave_context=wave_context, deck_style=deck_style,
-                        revision_notes=revision_notes,
-                        max_rounds=int(cfg.get('wave_scout_max_rounds', 4)),
-                        timeout_seconds=scout_timeout,
-                        cancel_event=cancel_event,
-                        browse_lock=_wf_mod._BROWSE_LOCK,
-                        image_qa=scout_qa,
-                        trajectory=getattr(worker_exec, 'trajectory', None),
-                    )
-                except ScoutUnavailable as exc:
-                    traj_record(getattr(worker_exec, 'trajectory', None), 'emit', 'wave.scout_fallback',
-                                {'page': page, 'reason': str(exc)[:300]})
-                    art_pack = None
+            elif scout_enabled and existing_pack is None:
+                art_pack, scout_qa, _ = _run_scout_for_slide(
+                    page=page, slide_dir=slide_dir, wave_context=wave_context,
+                    cancel_event=cancel_event, worker_exec=worker_exec, revision_notes=revision_notes,
+                )
+                _pop_qa(page)
+                if art_pack is None:
+                    existing_handoff = _read_optional_json(slide_dir, 'waves/scout-fallback-handoff.json')
+            elif existing_pack is not None:
+                art_pack = existing_pack
+            spec_md = None if art_pack is None else _read_optional_text(slide_dir, f'waves/slide-p{page:02d}-spec.md')
             _assert_active(cancel_event)
             prompt = _slide_prompt(
                 page=page, total=total_pages, wave=wave, outline=outline,
                 director_brief=brief, wave_context=wave_context, skill=skill,
                 revision_notes=revision_notes, out_rel=out_rel, art_pack=art_pack,
+                spec_md=spec_md, fallback_handoff=existing_handoff if art_pack is None else None,
             )
             succeeded = False
             salvaged = None
@@ -754,7 +1043,6 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                     phase_kwargs['disable_reference_browsing'] = True
                 if scout_qa is not None:
                     phase_kwargs['external_image_qa'] = scout_qa
-                    qa_handed_off = True
                 _, active_thread = worker_exec.phase(phase_name, prompt, **phase_kwargs)
                 succeeded = True
             except StageDeadline as deadline_exc:
@@ -840,10 +1128,23 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
             except Exception:
                 pass
 
-    return wave_author.run_wave_authoring(
-        run, cfg, task, job, payload,
-        outline=outline, base_prompt=base_prompt, author_builder=author_builder,
-        reporter=reporter, art_session=art_session, director_brief=brief,
-        slide_runner=slide_runner, unify_runner=unify_runner,
-        on_checkpoint=on_checkpoint,
-    )
+    try:
+        wave_kwargs = dict(
+            outline=outline, base_prompt=base_prompt, author_builder=author_builder,
+            reporter=reporter, art_session=art_session, director_brief=brief,
+            slide_runner=slide_runner, unify_runner=unify_runner,
+            on_checkpoint=on_checkpoint,
+        )
+        if prebuild_gate_enabled:
+            wave_kwargs['scout_runner'] = scout_runner
+            wave_kwargs['gate_runner'] = gate_runner
+        return wave_author.run_wave_authoring(run, cfg, task, job, payload, **wave_kwargs)
+    finally:
+        with qa_lock:
+            leftover = list(qa_brokers.values())
+            qa_brokers.clear()
+        for broker in leftover:
+            try:
+                broker.close()
+            except Exception:
+                pass

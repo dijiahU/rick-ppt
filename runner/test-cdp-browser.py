@@ -1,9 +1,15 @@
 """Offline checks of the dedicated-browser tool boundary (no browser launched)."""
+import base64
 import json
 import io
+import os
+import select
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -542,6 +548,443 @@ class Tests(unittest.TestCase):
             finally:
                 cb._close_all_shared()
             self.assertEqual(list(Path(outside).iterdir()), [])
+
+
+class PipePeer:
+    """The test thread drives Edge's two pipe ends, including the real startup handshake."""
+
+    def __init__(self, case, headless=True):
+        tmp = tempfile.TemporaryDirectory()
+        case.addCleanup(tmp.cleanup)
+        self.browser = cb.PipeBrowser(profile=tmp.name, executable=__file__, headless=headless)
+        self.connected = threading.Event()
+        self.buffer = b''
+        self.commands = self.responses = None
+        self.pages = {}
+        self.closed_targets = []
+        self.process = Mock()
+        self.process.poll.return_value = None
+        self.popen = case.enterContext(patch.object(cb.subprocess, 'Popen', side_effect=self.connect))
+        case.enterContext(patch.object(web_media, 'local_proxy', return_value=None))
+        case.enterContext(patch.object(cb, '_PinnedConnectProxy', return_value=Mock(url='http://127.0.0.1:1')))
+        case.addCleanup(self.close)
+        self.pool = ThreadPoolExecutor(max_workers=12)
+
+    def connect(self, args, *, pass_fds, **kwargs):
+        self.commands, self.responses = map(os.dup, pass_fds[-2:])
+        self.connected.set()
+        return self.process
+
+    def close(self):
+        for name in ('commands', 'responses'):
+            fd = getattr(self, name)
+            if fd is not None:
+                os.close(fd)
+                setattr(self, name, None)
+        self.browser.close()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def recv(self):
+        if not self.connected.wait(3):
+            raise AssertionError('Edge startup did not reach Popen')
+        deadline = time.monotonic() + 3
+        while b'\0' not in self.buffer:
+            ready, _, _ = select.select([self.commands], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                raise AssertionError('Timed out waiting for next CDP command')
+            block = os.read(self.commands, 65536)
+            if not block:
+                raise AssertionError('Client closed its command pipe')
+            self.buffer += block
+        message, self.buffer = self.buffer.split(b'\0', 1)
+        return json.loads(message)
+
+    def send(self, message):
+        data = json.dumps(message).encode() + b'\0'
+        while data:
+            data = data[os.write(self.responses, data):]
+
+    def event(self, method, *, session=None, **params):
+        self.send({'method': method, 'sessionId': session, 'params': params})
+
+    def created(self, target, url):
+        self.event('Target.targetCreated', targetInfo={'targetId': target, 'type': 'page', 'url': url})
+
+    def reply(self, command, result=None):
+        self.send({'id': command['id'], 'result': result or {}})
+
+    def respond(self, command):
+        method = command['method']
+        params = command['params']
+        session = command.get('sessionId')
+        result = {}
+        if method == 'Target.createTarget':
+            result = {'targetId': f"page-{command['id']}"}
+        elif method == 'Target.attachToTarget':
+            result = {'sessionId': 'session-' + params['targetId']}
+        elif method == 'Target.closeTarget':
+            self.closed_targets.append(params['targetId'])
+        elif method == 'Page.navigate':
+            self.pages[session] = params['url']
+            self.event('Page.domContentEventFired', session=session)
+        elif method == 'Runtime.evaluate':
+            result = {'result': {'value': {'url': self.pages[session], 'text': self.pages[session]}}}
+        elif method == 'Page.captureScreenshot':
+            result = {'data': base64.b64encode(self.pages[session].encode()).decode()}
+        self.reply(command, result)
+
+    def take(self, method, count=1):
+        """Hold matched commands without replying. Answer intervening setup/cleanup commands."""
+        held = []
+        while len(held) < count:
+            command = self.recv()
+            if command['method'] == method:
+                held.append(command)
+            else:
+                self.respond(command)
+        return held
+
+    def read(self, index, settle=0):
+        return self.pool.submit(self.browser.read, f'https://x.com/page/{index}', settle=settle,
+                                max_settle=0, load_timeout=10, allowed_sites=[X])
+
+    def start(self):
+        startup = self.pool.submit(self.browser.start)
+        version, = self.take('Browser.getVersion')
+        self.reply(version)
+        startup.result(2)
+
+
+class ConcurrentPipeTests(unittest.TestCase):
+    def assert_pages(self, futures):
+        for i, future in enumerate(futures):
+            page, shot = future.result(2)
+            url = f'https://x.com/page/{i}'
+            self.assertEqual((page, shot), ({'url': url, 'text': url}, url.encode()))
+
+    def test_parallel_reads_route_reversed_replies_events_and_screenshots(self):
+        peer = PipePeer(self)
+        settle = 0.35
+        futures = [peer.read(i, settle) for i in range(3)]
+        # None of these batches can complete if a read or a command owns the whole pipe.
+        for command in reversed(peer.take('Target.createTarget', 3)):
+            peer.respond(command)
+        navigations = peer.take('Page.navigate', 3)
+        start = time.monotonic()
+        for command in navigations:
+            peer.pages[command['sessionId']] = command['params']['url']
+        for command in navigations[1:] + navigations[:1]:
+            peer.event('Page.domContentEventFired', session=command['sessionId'])
+        for command in reversed(navigations):
+            peer.reply(command)
+        for method in ('Runtime.evaluate', 'Page.captureScreenshot', 'Target.closeTarget'):
+            for command in reversed(peer.take(method, 3)):
+                peer.respond(command)
+        self.assert_pages(futures)
+        self.assertLess(time.monotonic() - start, 0.8 * (3 * settle))
+        peer.popen.assert_called_once()
+        self.assertEqual(peer.browser.pending_calls, {})
+
+    def test_target_creation_events_before_both_replies_preserve_sibling_tabs(self):
+        peer = PipePeer(self)
+        futures = [peer.read(0)]
+        first, = peer.take('Page.navigate')  # Discovery and the first guard are active.
+        futures.extend(peer.read(i) for i in (1, 2))
+        a, b = peer.take('Target.createTarget', 2)
+        peer.created('sibling-a', '')
+        peer.created('sibling-b', 'about:blank')
+        peer.created('blank-popup', 'about:blank')
+        peer.created('navigated-popup', 'https://popup.example/')
+        immediate = peer.recv()
+        self.assertEqual((immediate['method'], immediate['params']), ('Target.closeTarget', {'targetId': 'navigated-popup'}))
+        peer.respond(immediate)
+        peer.reply(b, {'targetId': 'sibling-b'})
+        sibling_b, = peer.take('Page.navigate')
+        self.assertEqual(peer.closed_targets, ['navigated-popup'])
+        peer.reply(a, {'targetId': 'sibling-a'})
+        sibling_a, = peer.take('Page.navigate')
+        self.assertEqual(peer.closed_targets, ['navigated-popup', 'blank-popup'])
+        for command in (first, sibling_a, sibling_b):
+            peer.respond(command)
+        for command in peer.take('Target.closeTarget', 3):
+            peer.respond(command)
+        self.assert_pages(futures)
+        self.assertEqual(peer.closed_targets.count('sibling-a'), 1)
+        self.assertEqual(peer.closed_targets.count('sibling-b'), 1)
+
+    def test_visible_reads_load_together_and_group_focus_with_capture(self):
+        peer = PipePeer(self, headless=False)
+        futures = [peer.read(i) for i in range(3)]
+        for command in peer.take('Target.createTarget', 3):
+            self.assertTrue(command['params']['background'])
+            peer.respond(command)
+        for command in peer.take('Page.navigate', 3):
+            peer.respond(command)
+        for command in peer.take('Runtime.evaluate', 3):
+            peer.respond(command)
+        captures = []
+        while len(peer.closed_targets) < 3:
+            command = peer.recv()
+            if command['method'] == 'Target.closeTarget':
+                peer.respond(command)
+                continue
+            self.assertEqual(command['method'], 'Page.bringToFront')
+            peer.reply(command)
+            shot = peer.recv()
+            while shot['method'] == 'Target.closeTarget':
+                peer.respond(shot)
+                shot = peer.recv()
+            self.assertEqual((shot['method'], shot['sessionId']), ('Page.captureScreenshot', command['sessionId']))
+            captures.append(shot['sessionId'])
+            peer.respond(shot)
+        self.assertEqual(set(captures), set(peer.pages))
+        self.assert_pages(futures)
+
+    def check_disconnect(self, cause):
+        peer = PipePeer(self)
+        browser = peer.browser
+        peer.start()
+        reader = browser._reader
+        waiters = [peer.pool.submit(browser.call, 'Test.pending', timeout=30) for _ in range(3)]
+        peer.take('Test.pending', 3)
+        for session in ('a', 'b'):
+            waiting = threading.Event()
+            with browser.lock:
+                condition, _ = browser._session_events(session)
+                original = condition.wait
+
+                def wait(timeout, original=original, waiting=waiting):
+                    waiting.set()
+                    return original(timeout)
+
+                self.enterContext(patch.object(condition, 'wait', side_effect=wait))
+            waiters.append(peer.pool.submit(browser.wait_event, 'Test.event', session, 30))
+            self.assertTrue(waiting.wait(2))
+        if cause == 'close':
+            closing = peer.pool.submit(browser.close)
+        elif cause == 'write':
+            os.close(peer.commands)
+            peer.commands = None
+            waiters.append(peer.pool.submit(browser.call, 'Test.brokenPipe'))
+        else:
+            os.close(peer.responses)
+            peer.responses = None
+        for future in waiters:
+            with self.assertRaises(cb.CdpError):
+                future.result(1)
+        if cause == 'close':
+            closing.result(2)
+        reader.join(1)
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(browser.pending_calls, {})
+
+    def test_eof_wakes_all_command_and_event_waiters(self):
+        self.check_disconnect('eof')
+
+    def test_close_wakes_all_command_and_event_waiters(self):
+        self.check_disconnect('close')
+
+    def test_write_error_wakes_all_command_and_event_waiters(self):
+        self.check_disconnect('write')
+
+    def test_partial_writes_timeout_cleanup_and_session_event_isolation(self):
+        peer = PipePeer(self)
+        peer.start()
+        browser = peer.browser
+        write = os.write
+
+        def short_write(fd, data):
+            return write(fd, data[:7] if fd == browser.to_browser else data)
+
+        with patch.object(os, 'write', side_effect=short_write):
+            expired = peer.pool.submit(browser.call, 'Test.timeout', timeout=0.05)
+            old = peer.recv()
+            with self.assertRaisesRegex(cb.CdpError, 'timed out'):
+                expired.result(1)
+            self.assertEqual(browser.pending_calls, {})
+            with self.assertRaises(TypeError):
+                browser.call('Test.invalid', {'data': object()})
+            self.assertEqual(browser.pending_calls, {})
+            pending = peer.pool.submit(browser.call, 'Test.next', {'text': 'partial' * 20})
+            current = peer.recv()
+            self.assertEqual(current['params']['text'], 'partial' * 20)
+            peer.event('Page.domContentEventFired', session='tab-a')
+            peer.reply(old, {'value': 'late'})
+            peer.reply(current, {'value': 'current'})
+            self.assertEqual(pending.result(1), {'value': 'current'})
+        self.assertFalse(browser.wait_event('Page.domContentEventFired', 'tab-b', 0))
+        self.assertTrue(browser.wait_event('Page.domContentEventFired', 'tab-a', 0))
+
+    def test_eof_with_saturated_command_pipe_and_popup(self):
+        peer = PipePeer(self)
+        peer.start()
+        full = threading.Event()
+        write = os.write
+
+        def observe_write(fd, data):
+            try:
+                return write(fd, data)
+            except BlockingIOError:
+                full.set()
+                raise
+
+        with patch.object(os, 'write', side_effect=observe_write):
+            writing = peer.pool.submit(peer.browser.call, 'Test.large', {'data': 'x' * (2 << 20)})
+            self.assertTrue(full.wait(2))
+            peer.created('popup', 'https://popup.example/')
+            os.close(peer.responses)
+            peer.responses = None
+            with self.assertRaises(cb.CdpError):
+                writing.result(1)
+
+    def test_slow_fetch_check_leaves_other_session_and_eof_independent(self):
+        peer = PipePeer(self)
+        reads = [peer.read(i) for i in range(2)]
+        slow, fast = peer.take('Page.navigate', 2)
+        started, release = threading.Event(), threading.Event()
+
+        def permitted(url, resource_type, sites):
+            if url == slow['params']['url']:
+                started.set()
+                if not release.wait(4):
+                    raise AssertionError('Slow Fetch check was not released')
+            return True
+
+        with patch.object(cb, '_request_permitted', side_effect=permitted):
+            try:
+                for nav in (slow, fast):
+                    peer.event('Fetch.requestPaused', session=nav['sessionId'], requestId='request',
+                               request={'url': nav['params']['url']}, resourceType='Document')
+                    if nav is slow:
+                        self.assertTrue(started.wait(2))
+                reply = peer.recv()
+                self.assertEqual((reply['method'], reply['sessionId']), ('Fetch.continueRequest', fast['sessionId']))
+                os.close(peer.responses)
+                peer.responses = None
+                for read in reads:
+                    with self.assertRaises(cb.CdpError):
+                        read.result(1)
+                peer.browser._reader.join(1)
+                self.assertFalse(peer.browser._reader.is_alive())
+            finally:
+                release.set()
+
+    def test_pump_accepts_a_directly_supplied_pipe(self):
+        browser = cb.PipeBrowser()
+        browser.from_browser, output = os.pipe()
+        self.addCleanup(os.close, output)
+        self.addCleanup(browser.close)
+        os.write(output, b'{"method":"Test.event","sessionId":"tab"}\0')
+        browser.pump_events('tab', 0)
+        self.assertTrue(browser.wait_event('Test.event', 'tab', 1))
+
+    def test_last_release_drains_direct_read_before_closing_shared_process(self):
+        peer = PipePeer(self, headless=False)
+        with patch.object(cb, 'PipeBrowser', return_value=peer.browser):
+            browser = cb.shared_browser(False)
+        reading = peer.read(0)
+        nav, = peer.take('Page.navigate')
+        draining = threading.Event()
+        original_wait = cb._SHARED_LOCK.wait
+
+        def wait(timeout=None):
+            draining.set()
+            return original_wait(timeout)
+
+        with patch.object(cb._SHARED_LOCK, 'wait', side_effect=wait):
+            release = peer.pool.submit(cb.release_shared_browser, False, browser)
+            self.assertTrue(draining.wait(2))
+            self.assertFalse(release.done())
+            peer.respond(nav)
+            target, = peer.take('Target.closeTarget')
+            peer.reply(target)
+            self.assert_pages([reading])
+            self.assertEqual(peer.recv()['method'], 'Browser.close')
+            release.result(2)
+        self.assertIsNone(browser.proc)
+
+
+class TabLimitTests(unittest.TestCase):
+    def test_limits_are_shared_across_tools_and_concurrent_calls(self):
+        from queue import Queue
+        for raw, limit in ((2, 2), ('bad', 4), (30, 8), (0, 1)):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as job:
+                cfg = {'browser_research': {'sites': [X], 'max_concurrent_tabs': raw}}
+                tools = [cb.BrowseTool(cfg, job), cb.BrowseTool(cfg, job)]
+                browser = Mock()
+                entered = Queue()
+                admitted = Queue()
+                release = threading.Event()
+                n = limit + 2
+                active = peak = 0
+                lock = threading.Lock()
+                real_semaphore = threading.BoundedSemaphore
+
+                class ObservedSemaphore(real_semaphore):
+                    def __enter__(self):
+                        immediate = self.acquire(blocking=False)
+                        admitted.put(immediate)
+                        if not immediate:
+                            self.acquire()
+                        return self
+
+                def read(url):
+                    nonlocal active, peak
+                    with lock:
+                        active += 1
+                        peak = max(peak, active)
+                    entered.put(url)
+                    try:
+                        if not release.wait(3):
+                            raise AssertionError('Read was not released')
+                        return {'url': url}, url.encode()
+                    finally:
+                        with lock:
+                            active -= 1
+
+                browser.read.side_effect = read
+                with ThreadPoolExecutor(n) as pool, patch.object(cb.threading, 'BoundedSemaphore', ObservedSemaphore), \
+                        patch.object(cb, 'PipeBrowser', return_value=browser) as create:
+                    calls = [pool.submit(tools[0].handle, {'arguments': {'url': 'https://x.com/p/0'}})]
+                    try:
+                        entered.get(timeout=2)
+                        cfg['browser_research']['max_concurrent_tabs'] = 8 if limit == 1 else 1
+                        calls.extend(pool.submit(tools[i % 2].handle, {'arguments': {'url': f'https://x.com/p/{i}'}})
+                                     for i in range(1, n))
+                        self.assertEqual(sum(admitted.get(timeout=2) for _ in range(n)), limit)
+                        for _ in range(limit - 1):
+                            entered.get(timeout=2)
+                    finally:
+                        release.set()
+                    self.assertTrue(all(f.result(3)['success'] for f in calls))
+                    create.assert_called_once_with(headless=True)
+                    for tool in tools:
+                        tool.close()
+                    browser.close.assert_called_once_with()
+                self.assertEqual(peak, limit)
+                self.assertEqual(len(list(Path(job, 'references', 'browse').glob('*.jpg'))), n)
+
+    def test_image_downloads_overlap_outside_single_tab_slot(self):
+        with tempfile.TemporaryDirectory() as job:
+            tool = cb.BrowseTool({'browser_research': {'sites': [X], 'max_concurrent_tabs': 1}}, job)
+            tool.browser = Mock()
+            src = 'https://images.example/picture.png'
+            tool.browser.read.side_effect = lambda url: ({'url': url, 'images': [{'src': src}]}, b'JPEG')
+            payload = io.BytesIO()
+            Image.new('RGB', (500, 300)).save(payload, 'PNG')
+            downloads = threading.Barrier(3)
+
+            def download(url):
+                downloads.wait(3)
+                return payload.getvalue()
+
+            with patch.object(cb, '_download_reference', side_effect=download), ThreadPoolExecutor(3) as pool:
+                params = {'arguments': {'url': 'https://x.com/p', 'save_images': 1}}
+                replies = list(pool.map(tool.handle, [params] * 3))
+            self.assertTrue(all(reply['success'] for reply in replies))
+            pages = [json.loads(reply['contentItems'][0]['text']) for reply in replies]
+            self.assertEqual(len({p['saved_images'][0]['file'] for p in pages}), 3)
+            self.assertEqual(len({p['screenshot_file'] for p in pages}), 3)
 
 
 if __name__ == '__main__': unittest.main()

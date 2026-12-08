@@ -341,3 +341,31 @@ def test_cli_errors_are_json_on_stderr(color_photo, task_dir, options, message):
     assert error['ok'] is False
     assert message in error['error']
     assert not output.exists()
+
+
+def test_paper_grain_cli_and_determinism(task_dir):
+    from photo_grade import generate_paper_grain
+    out1 = task_dir / 'grain1.png'
+    out2 = task_dir / 'grain2.png'
+    out3 = task_dir / 'grain3.png'
+    r1 = generate_paper_grain(out1, base_hex='#F6F1E7', width=64, height=64, intensity=0.035, seed=7, task_root=task_dir)
+    r2 = generate_paper_grain(out2, base_hex='f6f1e7', width=64, height=64, intensity=0.035, seed=7, task_root=task_dir)
+    assert r1['ok'] is True and r1['mode'] == 'paper_grain'
+    assert r1['sha256'] == r2['sha256']
+    assert out1.read_bytes() == out2.read_bytes()
+    with Image.open(out1) as im:
+        assert im.size == (64, 64) and im.mode == 'RGB'
+        px = list(im.getdata())
+        # Should hover around #F6F1E7 (246, 241, 231) with subtle non-zero variance.
+        assert len(set(px)) > 20
+        avg_r = sum(p[0] for p in px) / len(px)
+        assert 235 <= avg_r <= 253
+    res = _run_cli('--paper-grain', '--base-hex', '#151B18', '--width', '32', '--height', '32',
+                   '--intensity', '0.03', '--output', out3, '--task-root', task_dir)
+    assert res.returncode == 0
+    payload = json.loads(res.stdout)
+    assert payload['ok'] is True and payload['base_hex'] == '#151B18' and out3.is_file()
+    with pytest.raises(ValueError, match='intensity'):
+        generate_paper_grain(task_dir / 'bad.png', intensity=0.5, task_root=task_dir)
+    missing = _run_cli('--output', task_dir / 'missing.png')
+    assert missing.returncode == 1 and 'required' in json.loads(missing.stderr)['error']

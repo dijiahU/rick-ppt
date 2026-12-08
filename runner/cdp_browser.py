@@ -20,8 +20,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 import shutil
 import sys
@@ -303,11 +307,24 @@ class PipeBrowser:
 
     def __init__(self, profile=PROFILE, executable=EDGE, headless=True):
         self.profile = Path(profile); self.executable = executable; self.headless = headless
-        self.proc = None; self.next_id = 0; self.lock = threading.Lock()
-        self.buffer = b''; self.pending_events = []; self._ephemeral = None
+        self.proc = None
+        self.next_id = 0
+        self.lock = threading.RLock()
+        self._start_lock = threading.RLock()
+        self._write_lock = threading.Lock()
+        self._shot_lock = threading.Lock()
+        self.pending_calls = {}
+        self.pending_events = {}
+        self._reader = None
+        self._guard_workers = {}
+        self._pipe_error = None
+        self._stopped = threading.Event()
+        self._ephemeral = None
         self.to_browser = None; self.from_browser = None
         self._fetch_guards = {}; self._allowed_targets = set()
         self._blocked_documents = {}; self._main_frames = {}
+        self._creating_targets = 0
+        self._deferred_targets = set()
         self._relay = None
 
     def _matches_orphan_edge(self, cmd):
@@ -427,16 +444,24 @@ class PipeBrowser:
                     os.close(fd)
                 except OSError:
                     pass
-        self.buffer = b''; self.pending_events = []
         try:
+            self._start_reader()
             self.call('Browser.getVersion', timeout=20)
         except Exception:
             self.close()
             raise
 
     def start(self):
+        with self._start_lock:
+            self._start_locked()
+
+    def _start_locked(self):
         if self.proc and self.proc.poll() is None:
+            if self._pipe_error:
+                raise CdpError(self._pipe_error)
             return
+        if self.proc is not None:
+            self.close()
         if sys.platform == 'win32':
             raise CdpError('Browser research uses --remote-debugging-pipe, which needs macOS/Linux; built-in web search still works')
         if not Path(self.executable).is_file():
@@ -459,11 +484,27 @@ class PipeBrowser:
             raise
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
+        # Wake a startup handshake too, before waiting for its lifecycle lock.
+        self._stop_pipe()
+        with self._start_lock:
+            if not self._stopped.is_set():
+                self._stop_pipe()
+            self._close_locked()
+
+    def _stop_pipe(self):
+        if self._write_lock.acquire(blocking=False):
             try:
-                self.call('Browser.close', timeout=5)
-            except Exception:
+                proc = self.proc
+                if proc and proc.poll() is None and not self._stopped.is_set():
+                    self._send_unlocked('Browser.close', timeout=0)
+            except (OSError, CdpError):
                 pass
+            finally:
+                self._write_lock.release()
+        self._fail_pipe('DevTools pipe closed')
+
+    def _close_locked(self):
+        if self.proc and self.proc.poll() is None:
             try:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -480,14 +521,28 @@ class PipeBrowser:
                         break
                     except subprocess.TimeoutExpired:
                         pass
-        for name in ('to_browser', 'from_browser'):
-            fd = getattr(self, name, None)
-            setattr(self, name, None)
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+        if self._reader is not None:
+            self._reader.join(timeout=1)
+            self._reader = None
+        with self.lock:
+            for worker in self._guard_workers.values():
+                worker.shutdown(wait=False, cancel_futures=True)
+            self._guard_workers.clear()
+            self._fetch_guards.clear()
+            self._main_frames.clear()
+            self._blocked_documents.clear()
+            self._allowed_targets.clear()
+            self._deferred_targets.clear()
+            self.pending_events.clear()
+        with self._write_lock:
+            for name in ('to_browser', 'from_browser'):
+                fd = getattr(self, name)
+                setattr(self, name, None)
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
         self.proc = None
         if self._relay is not None:
             self._relay.close()
@@ -496,123 +551,263 @@ class PipeBrowser:
             self._ephemeral.cleanup()
             self._ephemeral = None
 
-    def _read_message(self, deadline):
-        import select
-        while b'\0' not in self.buffer:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CdpError('DevTools reply timed out')
-            ready, _, _ = select.select([self.from_browser], [], [], remaining)
-            if not ready:
-                continue
-            chunk = os.read(self.from_browser, 1 << 20)
-            if not chunk:
-                raise CdpError('Edge closed the DevTools pipe')
-            self.buffer += chunk
-        message, self.buffer = self.buffer.split(b'\0', 1)
-        return json.loads(message)
+    def _start_reader(self):
+        with self.lock:
+            if self._reader is not None:
+                return
+            if self._stopped.is_set():
+                self._stopped = threading.Event()
+                self._pipe_error = None
+            try:
+                if self.to_browser is not None:
+                    os.set_blocking(self.to_browser, False)
+            except OSError as error:
+                self._fail_pipe(error)
+                raise CdpError(self._pipe_error) from error
+            self._reader = threading.Thread(target=self._read_loop, args=(self.from_browser, self._stopped),
+                                            name='cdp-pipe-reader', daemon=True)
+            self._reader.start()
 
-    def _send_unlocked(self, method, params=None, *, session=None):
-        self.next_id += 1; ident = self.next_id
+    def _connection(self):
+        with self.lock:
+            # A caller can also supply pipe fds directly without launching Edge.
+            if self._reader is None and self.from_browser is not None and not self._stopped.is_set():
+                self._start_reader()
+            return self._stopped
+
+    def _fail_pipe(self, reason):
+        with self.lock:
+            if not self._pipe_error:
+                self._pipe_error = str(reason) or 'DevTools pipe closed'
+            self._stopped.set()
+            for pending in self.pending_calls.values():
+                pending['error'] = self._pipe_error
+                pending['event'].set()
+            self.pending_calls.clear()
+            for condition, _ in self.pending_events.values():
+                condition.notify_all()
+
+    def _session_events(self, session):
+        # Called with self.lock held. Each tab has its own backlog and wakeups.
+        if session not in self.pending_events:
+            self.pending_events[session] = threading.Condition(self.lock), deque(maxlen=200)
+        return self.pending_events[session]
+
+    def _forget_events(self, session):
+        events = self.pending_events.pop(session, None)
+        if events is not None:
+            events[0].notify_all()
+
+    def _read_loop(self, fd, stopped):
+        buffer = b''
+        try:
+            while not stopped.is_set():
+                ready, _, _ = select.select([fd], [], [], 0.1)
+                if not ready:
+                    continue
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    raise CdpError('Edge closed the DevTools pipe')
+                *messages, buffer = (buffer + chunk).split(b'\0')
+                for message in messages:
+                    if stopped.is_set():
+                        return
+                    event = json.loads(message)
+                    if 'id' in event:
+                        with self.lock:
+                            pending = self.pending_calls.pop(event['id'], None)
+                            if pending is not None:
+                                pending['reply'] = event
+                                pending['event'].set()
+                    elif 'method' in event and not self._handle_fetch_pause(event):
+                        with self.lock:
+                            if event['method'] == 'Target.detachedFromTarget':
+                                self._forget_events(event['params']['sessionId'])
+                            condition, queue = self._session_events(event.get('sessionId'))
+                            queue.append(event)
+                            condition.notify_all()
+        except Exception as error:
+            # An unexpected protocol/dispatch error must not strand pipe waiters either.
+            self._fail_pipe(error)
+
+    def _send_unlocked(self, method, params=None, *, session=None, pending=None, timeout=30):
+        # All callers own _write_lock. Register before the first byte can reach Edge.
+        self.next_id += 1
+        ident = self.next_id
         message = {'id': ident, 'method': method, 'params': params or {}}
         if session:
             message['sessionId'] = session
-        os.write(self.to_browser, json.dumps(message).encode() + b'\0')
+        data = memoryview(json.dumps(message).encode() + b'\0')
+        deadline = time.monotonic() + timeout
+        with self.lock:
+            if self._pipe_error or self.to_browser is None:
+                raise CdpError(self._pipe_error or 'DevTools pipe is not open')
+            if pending is not None:
+                self.pending_calls[ident] = pending
+        try:
+            while data:
+                if self._stopped.is_set():
+                    raise CdpError(self._pipe_error)
+                try:
+                    written = os.write(self.to_browser, data)
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise CdpError('DevTools pipe write timed out')
+                    select.select([], [self.to_browser], [], min(remaining, 0.1))
+                    continue
+                if not written:
+                    raise CdpError('DevTools pipe write failed')
+                data = data[written:]
+        except (OSError, ValueError, CdpError) as error:
+            # A partial frame cannot safely be followed by another command.
+            self._fail_pipe(error)
+            raise CdpError(self._pipe_error) from error
         return ident
+
+    def _schedule_guard(self, session, action, *args):
+        # Called under self.lock. DNS and pipe backpressure must not block the reader.
+        # Preserve the ordering of Fetch decisions within a tab, including its first blocked document.
+        if self._reader is None:
+            return False
+        if not self._stopped.is_set():
+            if session not in self._guard_workers:
+                self._guard_workers[session] = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cdp-guard')
+            self._guard_workers[session].submit(action, *args, self._stopped)
+        return True
+
+    def _dismiss_target(self, tid, stopped):
+        with self._write_lock:
+            if not stopped.is_set():
+                self._send_unlocked('Target.closeTarget', {'targetId': tid})
 
     def _handle_fetch_pause(self, event):
         method = event.get('method')
-        if method == 'Target.targetCreated' and self._fetch_guards:
+        if method == 'Target.targetCreated':
             info = (event.get('params') or {}).get('targetInfo') or {}
             tid = info.get('targetId')
-            if info.get('type') == 'page' and tid and tid not in self._allowed_targets:
-                self._send_unlocked('Target.closeTarget', {'targetId': tid})
-                return True
-            return False
+            with self.lock:
+                if info.get('type') != 'page' or not tid or tid in self._allowed_targets:
+                    return False
+                if self._creating_targets and info.get('url') in (None, '', 'about:blank'):
+                    self._deferred_targets.add(tid)
+                    return True
+                if self._schedule_guard(None, self._dismiss_target, tid):
+                    return True
+            self._dismiss_target(tid, self._stopped)
+            return True
         if method != 'Fetch.requestPaused':
             return False
         session = event.get('sessionId')
-        sites = self._fetch_guards.get(session)
-        if sites is None:
-            return False
-        params = event.get('params') or {}
-        req_id = params.get('requestId')
-        req_url = (params.get('request') or {}).get('url', '')
-        rtype = params.get('resourceType', '')
-        if req_id:
-            if _request_permitted(req_url, rtype, sites):
-                self._send_unlocked('Fetch.continueRequest', {'requestId': req_id}, session=session)
-            else:
-                main_frame = self._main_frames.get(session)
-                frame_id = params.get('frameId')
-                is_main_frame = main_frame is None or frame_id is None or frame_id == main_frame
-                if rtype == 'Document' and is_main_frame and session not in self._blocked_documents:
-                    if isinstance(req_url, str) and allowed(req_url, sites):
-                        self._blocked_documents[session] = 'Page blocked by the public-host guard.'
-                    else:
-                        self._blocked_documents[session] = _PAGE_LEFT_AUTHORIZED_SITES
-                self._send_unlocked('Fetch.failRequest', {'requestId': req_id, 'errorReason': 'BlockedByClient'}, session=session)
+        with self.lock:
+            sites = self._fetch_guards.get(session)
+            if sites is None:
+                return False
+            params = event.get('params') or {}
+            if self._schedule_guard(session, self._answer_fetch, session, sites, params):
+                return True
+        self._answer_fetch(session, sites, params, self._stopped)
         return True
 
-    def pump_events(self, session, duration):
-        """Drain incoming CDP events (including Fetch.requestPaused) while waiting."""
-        deadline = time.monotonic() + duration
-        with self.lock:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+    def _answer_fetch(self, session, sites, params, stopped):
+        req_id = params.get('requestId')
+        if not req_id or stopped.is_set():
+            return
+        req_url = (params.get('request') or {}).get('url', '')
+        rtype = params.get('resourceType', '')
+        permitted = _request_permitted(req_url, rtype, sites)
+        with self._write_lock:
+            with self.lock:
+                if stopped.is_set() or self._fetch_guards.get(session) is not sites:
                     return
-                try:
-                    event = self._read_message(min(deadline, time.monotonic() + min(0.25, remaining)))
-                except CdpError as error:
-                    if 'timed out' in str(error):
-                        continue
-                    raise
-                if self._handle_fetch_pause(event):
-                    continue
-                if 'method' in event:
-                    self.pending_events.append(event)
-                    del self.pending_events[:-200]
+                main_frame = self._main_frames.get(session)
+                is_main = main_frame is None or params.get('frameId') in (None, main_frame)
+                if not permitted and rtype == 'Document' and is_main:
+                    reason = ('Page blocked by the public-host guard.' if isinstance(req_url, str) and allowed(req_url, sites)
+                              else _PAGE_LEFT_AUTHORIZED_SITES)
+                    self._blocked_documents.setdefault(session, reason)
+            if permitted:
+                self._send_unlocked('Fetch.continueRequest', {'requestId': req_id}, session=session)
+            else:
+                self._send_unlocked('Fetch.failRequest', {'requestId': req_id, 'errorReason': 'BlockedByClient'},
+                                    session=session)
+
+    def pump_events(self, session, duration):
+        """The reader drains events throughout the settle interval."""
+        if self._connection().wait(duration):
+            raise CdpError(self._pipe_error or 'DevTools pipe closed')
 
     def call(self, method, params=None, *, session=None, timeout=30):
-        with self.lock:
-            ident = self._send_unlocked(method, params, session=session)
-            deadline = time.monotonic() + timeout
-            while True:
-                reply = self._read_message(deadline)
-                if reply.get('id') == ident:
-                    if 'error' in reply:
-                        raise CdpError(f"{method}: {reply['error'].get('message')}")
-                    return reply.get('result', {})
-                if self._handle_fetch_pause(reply):
-                    continue
-                if 'method' in reply:
-                    self.pending_events.append(reply)
-                    del self.pending_events[:-200]
+        pending = {'event': threading.Event(), 'reply': None, 'error': None}
+        stopped = self._connection()
+        ident = None
+        try:
+            with self._write_lock:
+                if stopped.is_set():
+                    raise CdpError(self._pipe_error or 'DevTools pipe closed')
+                ident = self._send_unlocked(method, params, session=session, pending=pending, timeout=timeout)
+            if not pending['event'].wait(timeout):
+                raise CdpError('DevTools reply timed out')
+            if pending['error']:
+                raise CdpError(pending['error'])
+            reply = pending['reply']
+            if 'error' in reply:
+                raise CdpError(f"{method}: {reply['error'].get('message')}")
+            return reply.get('result', {})
+        finally:
+            with self.lock:
+                self.pending_calls.pop(ident, None)
 
     def wait_event(self, method, session, timeout):
         deadline = time.monotonic() + timeout
         with self.lock:
-            while time.monotonic() < deadline:
-                for event in self.pending_events:
-                    if event.get('method') == method and event.get('sessionId') == session:
-                        self.pending_events.remove(event); return True
-                try:
-                    event = self._read_message(min(deadline, time.monotonic() + 0.5))
-                except CdpError as error:
-                    if 'timed out' in str(error):
-                        continue
-                    raise
-                if self._handle_fetch_pause(event):
-                    continue
-                if event.get('method') == method and event.get('sessionId') == session:
-                    return True
-                if 'method' in event:
-                    self.pending_events.append(event)
-        return False
+            stopped = self._connection()
+            events = self._session_events(session)
+            condition, queue = events
+            while True:
+                if stopped.is_set():
+                    raise CdpError(self._pipe_error or 'DevTools pipe closed')
+                if self.pending_events.get(session) is not events:
+                    return False
+                for event in queue:
+                    if event['method'] == method:
+                        queue.remove(event)
+                        return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                condition.wait(remaining)
+
+    def _create_target(self):
+        params = {'url': 'about:blank'}
+        if not self.headless:
+            # Opening another tab must not steal focus during a sibling's capture.
+            params['background'] = True
+        with self.lock:
+            self._creating_targets += 1
+        try:
+            target = self.call('Target.createTarget', params)['targetId']
+            with self.lock:
+                self._allowed_targets.add(target)
+                self._deferred_targets.discard(target)
+            return target
+        finally:
+            with self.lock:
+                self._creating_targets -= 1
+                unknown = set()
+                if not self._creating_targets:
+                    unknown = self._deferred_targets - self._allowed_targets
+                    self._deferred_targets.clear()
+            for tid in unknown:
+                with self._write_lock:
+                    self._send_unlocked('Target.closeTarget', {'targetId': tid})
 
     def read(self, url, *, settle=1.0, max_settle=8.0, load_timeout=15, allowed_sites=None):
         """Open url in a fresh tab, return (page data, JPEG screenshot bytes), close the tab."""
+        with _reading_tab(browser=self):
+            return self._read_page(url, settle, max_settle, load_timeout, allowed_sites)
+
+    def _read_page(self, url, settle, max_settle, load_timeout, allowed_sites):
         if allowed_sites is not None:
             from urllib.parse import urlunsplit
             from progress import public_url
@@ -622,16 +817,17 @@ class PipeBrowser:
             if parsed_url.fragment:
                 url = urlunsplit((parsed_url.scheme, parsed_url.netloc, parsed_url.path, parsed_url.query, ''))
         self.start()
-        target = self.call('Target.createTarget', {'url': 'about:blank'})['targetId']
-        session = self.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
+        target = self._create_target()
+        session = None
         try:
-            self._allowed_targets.add(target)
+            session = self.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
             self.call('Page.enable', session=session)
             if allowed_sites is not None:
                 frame_tree = self.call('Page.getFrameTree', session=session) or {}
                 main_frame = ((frame_tree.get('frameTree') or {}).get('frame') or {}).get('id')
-                self._main_frames[session] = main_frame
-                self._fetch_guards[session] = list(allowed_sites)
+                with self.lock:
+                    self._main_frames[session] = main_frame
+                    self._fetch_guards[session] = list(allowed_sites)
                 self.call('Target.setDiscoverTargets', {'discover': True})
                 self.call('Page.addScriptToEvaluateOnNewDocument',
                           {'source': 'window.open = () => null;'}, session=session)
@@ -640,17 +836,15 @@ class PipeBrowser:
                       'deviceScaleFactor': 1, 'mobile': False}, session=session)
             navigation = self.call('Page.navigate', {'url': url}, session=session)
             if navigation.get('errorText'):
-                raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
+                with self.lock:
+                    raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
             # Feeds keep loading forever; the document plus a short settle is enough to read results.
             self.wait_event('Page.domContentEventFired', session, load_timeout)
             # Result lists render after the document: wait until text and loaded images stop growing.
             probe = ('(() => [document.body ? document.body.innerText.length : 0, '
                      '[...document.images].filter(i => i.complete && i.naturalWidth > 80).length])()')
             last, stable, deadline = None, 0, time.monotonic() + max_settle
-            if allowed_sites is not None:
-                self.pump_events(session, settle)
-            else:
-                time.sleep(settle)
+            self.pump_events(session, settle)
             while time.monotonic() < deadline:
                 now = (self.call('Runtime.evaluate', {'expression': probe, 'returnByValue': True},
                                  session=session).get('result') or {}).get('value')
@@ -658,25 +852,33 @@ class PipeBrowser:
                 if stable >= 2:
                     break
                 last = now
-                if allowed_sites is not None:
-                    self.pump_events(session, 0.5)
-                else:
-                    time.sleep(0.5)
+                self.pump_events(session, 0.5)
             data = self.call('Runtime.evaluate', {'expression': READ_PAGE, 'returnByValue': True}, session=session)
             value = (data.get('result') or {}).get('value') or {}
             if _is_browser_error_page(value.get('url')):
-                raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
-            shot = self.call('Page.captureScreenshot', {'format': 'jpeg', 'quality': 70}, session=session)
+                with self.lock:
+                    raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
+            with self._shot_lock if not self.headless else nullcontext():
+                if not self.headless:
+                    self.call('Page.bringToFront', session=session)
+                shot = self.call('Page.captureScreenshot', {'format': 'jpeg', 'quality': 70}, session=session)
             return value, base64.b64decode(shot['data'])
         finally:
-            self._fetch_guards.pop(session, None)
-            self._blocked_documents.pop(session, None)
-            self._main_frames.pop(session, None)
-            self._allowed_targets.discard(target)
             try:
                 self.call('Target.closeTarget', {'targetId': target}, timeout=5)
             except CdpError:
                 pass
+            finally:
+                with self.lock:
+                    self._allowed_targets.discard(target)
+                    if session is not None:
+                        self._fetch_guards.pop(session, None)
+                        self._blocked_documents.pop(session, None)
+                        self._main_frames.pop(session, None)
+                        self._forget_events(session)
+                        worker = self._guard_workers.pop(session, None)
+                        if worker is not None:
+                            worker.shutdown(wait=False, cancel_futures=True)
 
 
 def allowed(url, sites):
@@ -845,9 +1047,53 @@ def _download_reference(url):
 # another window" (2026-11-21: two parallel jobs lost all Pinterest research). Share one.
 _SHARED = {}
 _SHARED_REFS = {}
-_SHARED_LOCK = threading.Lock()
-_READ_LOCK = threading.Lock()
+_SHARED_LOCK = threading.Condition()
+_TAB_POOLS = WeakKeyDictionary()
+_CURRENT_TAB = threading.local()
 _IMAGE_SAVE_LOCK = threading.Lock()
+
+
+class _TabPool:
+    def __init__(self, limit):
+        if type(limit) is not int:
+            try:
+                limit = int(limit) if isinstance(limit, str) else 4
+            except ValueError:
+                limit = 4
+        self.slots = threading.BoundedSemaphore(max(1, min(8, limit)))
+        self.readers = 0  # Includes queued readers so the last release drains them too.
+
+
+@contextmanager
+def _reading_tab(*, browser=None, tool=None):
+    previous = getattr(_CURRENT_TAB, 'browser', None)
+    if browser is not None and browser is previous:
+        # BrowseTool already admitted this call to PipeBrowser.read.
+        yield browser
+        return
+    with _SHARED_LOCK:
+        if tool is not None:
+            if tool.browser is None:
+                tool.browser = shared_browser(tool.headless)
+            browser = tool.browser
+        pool = _TAB_POOLS.get(browser)
+        if pool is None:
+            # One capacity for this browser's lifetime, chosen by its first reader.
+            limit = tool._research.get('max_concurrent_tabs', 4) if tool is not None else 4
+            pool = _TAB_POOLS[browser] = _TabPool(limit)
+        pool.readers += 1
+    try:
+        with pool.slots:
+            _CURRENT_TAB.browser = browser
+            try:
+                yield browser
+            finally:
+                _CURRENT_TAB.browser = previous
+    finally:
+        with _SHARED_LOCK:
+            pool.readers -= 1
+            if not pool.readers:
+                _SHARED_LOCK.notify_all()
 
 
 def _close_all_shared():
@@ -855,6 +1101,7 @@ def _close_all_shared():
         browsers = list(_SHARED.values())
         _SHARED.clear()
         _SHARED_REFS.clear()
+        _SHARED_LOCK.notify_all()
     for browser in browsers:
         try:
             browser.close()
@@ -872,23 +1119,25 @@ def shared_browser(headless):
             browser = _SHARED[headless] = PipeBrowser(headless=headless)
             _SHARED_REFS[headless] = 0
         _SHARED_REFS[headless] = _SHARED_REFS.get(headless, 0) + 1
+        _SHARED_LOCK.notify_all()
         return browser
 
 
 def release_shared_browser(headless, browser):
-    to_close = None
     with _SHARED_LOCK:
-        if _SHARED.get(headless) is browser:
-            remaining = max(0, _SHARED_REFS.get(headless, 1) - 1)
-            if remaining == 0:
-                _SHARED.pop(headless, None)
-                _SHARED_REFS.pop(headless, None)
-                to_close = browser
-            else:
-                _SHARED_REFS[headless] = remaining
-    if to_close is not None:
-        with _READ_LOCK:
-            to_close.close()
+        if _SHARED.get(headless) is not browser:
+            return
+        _SHARED_REFS[headless] = max(0, _SHARED_REFS[headless] - 1)
+        pool = _TAB_POOLS.get(browser)
+        while _SHARED.get(headless) is browser and not _SHARED_REFS[headless]:
+            if pool is None or not pool.readers:
+                del _SHARED[headless], _SHARED_REFS[headless]
+                try:
+                    browser.close()
+                finally:
+                    _SHARED_LOCK.notify_all()
+                return
+            _SHARED_LOCK.wait()
 
 
 class BrowseTool:
@@ -897,7 +1146,8 @@ class BrowseTool:
     def __init__(self, cfg, job, *, trajectory=None):
         from browser_sources import configured_sites
         self.sites = configured_sites(cfg); self.job = Path(job)
-        self.headless = cfg['browser_research'].get('headless', True) is not False
+        self._research = cfg.get('browser_research', {})
+        self.headless = self._research.get('headless', True) is not False
         self.trajectory = trajectory; self.browser = None
 
     def specs(self):
@@ -921,15 +1171,12 @@ class BrowseTool:
                     'Use a full https URL on: ' + ', '.join(self.sites)}]}
         started = time.monotonic()
         try:
-            if self.browser is None:
-                # headless=false shows a normal Edge window, for sites that refuse headless browsers.
-                self.browser = shared_browser(self.headless)
-            with _READ_LOCK:  # one page at a time on the shared browser
+            with _reading_tab(tool=self) as browser:
                 import inspect
-                if 'allowed_sites' in inspect.signature(self.browser.read).parameters:
-                    page, shot = self.browser.read(url, allowed_sites=self.sites)
+                if 'allowed_sites' in inspect.signature(browser.read).parameters:
+                    page, shot = browser.read(url, allowed_sites=self.sites)
                 else:
-                    page, shot = self.browser.read(url)
+                    page, shot = browser.read(url)
         except _PageLoadError as error:
             return {'success': False, 'contentItems': [{'type': 'inputText', 'text': str(error)}]}
         except (CdpError, OSError) as error:
@@ -1002,8 +1249,9 @@ class BrowseTool:
         return saved
 
     def close(self):
-        if self.browser is not None:
+        with _SHARED_LOCK:
             browser, self.browser = self.browser, None
+        if browser is not None:
             release_shared_browser(self.headless, browser)
 
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import stat
 import sys
@@ -281,6 +282,51 @@ def grade_image(input_path, output_path, *, mode, target_hex=None, strength=0.75
     }
 
 
+def generate_paper_grain(output_path, *, base_hex='#F6F1E7', width=256, height=256,
+                         intensity=0.035, seed=42, task_root=None, quality=92) -> dict:
+    """Create a subtle deterministic seamless-friendly paper/film micro-grain tile."""
+    if not isinstance(base_hex, str) or not re.fullmatch(r'#?[0-9a-fA-F]{6}', base_hex):
+        raise ValueError('base_hex must be a six-digit hexadecimal color')
+    base_hex = '#' + base_hex.lstrip('#').upper()
+    if type(width) is not int or type(height) is not int or not (16 <= width <= 2048 and 16 <= height <= 2048):
+        raise ValueError('width and height must be integers between 16 and 2048')
+    if type(intensity) not in (int, float) or not 0 <= float(intensity) <= 0.15:
+        raise ValueError('intensity must be between 0 and 0.15')
+    intensity = float(intensity)
+    root = Path(task_root).resolve(strict=True) if task_root is not None else None
+    out_path = _checked_path(output_path, root)
+    br, bg, bb = (int(base_hex[i:i + 2], 16) for i in (1, 3, 5))
+    rng = random.Random(int(seed))
+    amp = 255.0 * intensity
+    buf = bytearray(width * height * 3)
+    idx = 0
+    for y in range(height):
+        row_bias = (rng.random() - 0.5) * amp * 0.25 if (y % 2 == 0) else 0.0
+        for _ in range(width):
+            delta = (rng.random() - 0.5) * 2.0 * amp + row_bias
+            chroma = (rng.random() - 0.5) * amp * 0.22
+            r = max(0, min(255, round(br + delta + chroma)))
+            g = max(0, min(255, round(bg + delta)))
+            b = max(0, min(255, round(bb + delta - chroma)))
+            buf[idx] = r; buf[idx + 1] = g; buf[idx + 2] = b
+            idx += 3
+    tile = Image.frombytes('RGB', (width, height), bytes(buf))
+    with _open_parent(out_path) as output_dir:
+        _check_destination(output_dir, out_path, ())
+        digest, written = _save_atomic(output_dir, out_path, tile, quality, ())
+    return {
+        'ok': True,
+        'output': str(out_path),
+        'mode': 'paper_grain',
+        'base_hex': base_hex,
+        'intensity': round(intensity, 4),
+        'seed': int(seed),
+        'size': [width, height],
+        'sha256': digest,
+        'bytes': written.st_size,
+    }
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message)
@@ -288,8 +334,15 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def _main():
     parser = _ArgumentParser(description=__doc__)
-    parser.add_argument('input_path', metavar='INPUT')
-    parser.add_argument('--mode', required=True, choices=MODES)
+    parser.add_argument('input_path', metavar='INPUT', nargs='?')
+    parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--paper-grain', action='store_true',
+                        help='Generate a subtle matte paper/film micro-grain tile instead of grading INPUT')
+    parser.add_argument('--base-hex', default='#F6F1E7')
+    parser.add_argument('--width', type=int, default=256)
+    parser.add_argument('--height', type=int, default=256)
+    parser.add_argument('--intensity', type=float, default=0.035)
+    parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', dest='output_path', required=True)
     parser.add_argument('--target-hex')
     parser.add_argument('--strength', type=float, default=0.75)
@@ -297,7 +350,20 @@ def _main():
     parser.add_argument('--task-root')
     parser.add_argument('--quality', type=int, default=90)
     try:
-        receipt = grade_image(**vars(parser.parse_args()))
+        ns = parser.parse_args()
+        if ns.paper_grain:
+            receipt = generate_paper_grain(
+                ns.output_path, base_hex=ns.base_hex, width=ns.width, height=ns.height,
+                intensity=ns.intensity, seed=ns.seed, task_root=ns.task_root, quality=ns.quality,
+            )
+        else:
+            if not ns.input_path or not ns.mode:
+                raise ValueError('INPUT and --mode are required unless --paper-grain is set')
+            receipt = grade_image(
+                ns.input_path, ns.output_path, mode=ns.mode, target_hex=ns.target_hex,
+                strength=ns.strength, preview_path=ns.preview_path, task_root=ns.task_root,
+                quality=ns.quality,
+            )
     except (ValueError, OSError, SyntaxError) as exc:
         print(json.dumps({'ok': False, 'error': str(exc)}), file=sys.stderr)
         return 1

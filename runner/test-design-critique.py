@@ -55,6 +55,42 @@ class Tests(unittest.TestCase):
             self.assertEqual([p.name for p in once.call_args.args[2]], [f'{i:02d}.png' for i in range(8)])
         self.assertLessEqual(len(self.tool._prior_fix_now_summary(max_chars=12)), 12)
 
+    def test_empty_critique_text_triggers_fallback_and_never_succeeds_blank(self):
+        import claude_vision
+        self.tool.art_session = Mock(lock=threading.RLock(), has_director_brief=True)
+        self.tool.art_session.ask.return_value = {'model': 'fake-session', 'text': '   ', 'seconds': 151.0}
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value={'model': 'fake-slot', 'text': '', 'seconds': 157.1}), \
+                patch.object(dc, 'record') as events:
+            reply = self.call(images=['r/page-1.png'], pages=[10])
+        self.assertTrue(reply['success'])
+        self.assertIn('DECK DIRECTION', reply['contentItems'][0]['text'])
+        emitted = [c.args[2] for c in events.call_args_list if len(c.args) >= 3]
+        self.assertGreaterEqual(emitted.count('design_critique.empty'), 2)
+        self.tool.art_session = None
+        self.tool.started = 0
+        before_receipts = set(self.tool.folder.glob('*.json')) if self.tool.folder.exists() else set()
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value={'model': 'fake-slot', 'text': ''}), \
+                patch.object(FakeServer, 'result_text', return_value='  \n  '):
+            blank_reply = self.call(images=['r/page-1.png'], pages=[10])
+        self.assertFalse(blank_reply['success'])
+        after_receipts = set(self.tool.folder.glob('*.json')) if self.tool.folder.exists() else set()
+        self.assertEqual(before_receipts, after_receipts)
+
+    def test_slide_build_spec_md_is_injected_into_critique_prompt(self):
+        import claude_vision
+        waves = self.job / 'waves'
+        waves.mkdir(parents=True, exist_ok=True)
+        (waves / 'slide-p08-spec.md').write_text('## 5. Done 验收清单\n- [ ] 右下角必须画出 3x3 原生圆点对位矩阵\n', encoding='utf-8')
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value={'model': 'fake', 'text': 'FIX_NOW: None'}) as once:
+            reply = self.call(images=['r/page-1.png'], pages=[8])
+        self.assertTrue(reply['success'])
+        prompt = once.call_args.args[1]
+        self.assertIn('slide-p08-spec.md', prompt)
+        self.assertIn('3x3 原生圆点对位矩阵', prompt)
+
     def test_repair_grant_admits_exactly_one_additional_call(self):
         self.tool.cfg['design_critique_max_calls'] = 1
         args = {'images': ['r/page-1.png']}

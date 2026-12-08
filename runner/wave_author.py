@@ -1,7 +1,10 @@
 """Staged and pooled single-slide authoring with one master/checkpoint writer."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait as futures_wait, TimeoutError as FutureTimeout
+from collections import deque
+from concurrent.futures import (
+    FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait as futures_wait, TimeoutError as FutureTimeout,
+)
 import hashlib
 import io
 from itertools import islice
@@ -27,6 +30,8 @@ from slide_assembler import extract_used_media, graft_single_slide, init_master_
 MAX_STAGE_PAGES = 4
 _CATEGORIES = ('design-web', 'pinterest', 'browse')
 _LIMIT = 120 * 1024 * 1024
+_GATE_RECEIPT = 'waves/director-gate.json'
+_REFERENCE_SPEC_STATUSES = {'scouted', 'approved', 'revised'}
 _GLOBAL = re.compile(r'全套|整体|整份|所有页|全部页面|换配色|换字体|大纲|增加一页|加页|删页|删除第|重排顺序|调换顺序|'
                      r'\b(?:all\s+slides|whole\s+deck|entire\s+deck|reorder|global|outline)\b', re.I)
 _HOST_PREFIX = 'A user modification request for the presentation follows.'
@@ -641,12 +646,13 @@ def _short_scout_summary(value):
 
 class _Author:
     def __init__(self, run, cfg, task, job, waves, count, reporter, slide_runner, load_locks,
-                 publish_page, on_checkpoint, fonts, *, outline_sha=None):
+                 publish_page, on_checkpoint, fonts, *, outline_sha=None, with_scout=False):
         self.run, self.cfg, self.task, self.job = run, cfg, task, Path(job).absolute()
         self.reporter, self.worker = reporter, slide_runner
         self.lock_loader, self.publisher, self.checkpoint = load_locks, publish_page, on_checkpoint
         self.conversation = getattr(run, 'conversation', None)
         self.count = count
+        self.with_scout = with_scout
         self.outline_sha = outline_sha
         self.cancel_grace = float((cfg or {}).get('wave_cancel_grace_seconds', 15.0))
         self.cancel = threading.Event()
@@ -679,7 +685,17 @@ class _Author:
             self.state = dict(version=1, waves=waves, pages={}, master='waves/master.pptx',
                               unify_done=False, input_revision=current_rev, outline_sha=outline_sha)
             _put(self.job, self.master_path, self.master)
+            # Remove stale deck-level gate receipt right away; per-page scout/gate
+            # artifacts are cleared in _refresh_locks() once user-locked pages are known.
+            self._stale_spec_pages = set(self.dirs)
+            try:
+                gate_file = _path(self.job, self.root / 'director-gate.json')
+                if gate_file.is_file() and not gate_file.is_symlink():
+                    gate_file.unlink()
+            except (OSError, ValueError):
+                pass
         else:
+            self._stale_spec_pages = set()
             if outline_sha is not None and self.state.get('outline_sha') is None:
                 self.state['outline_sha'] = outline_sha
             self.locked.update(self.state.get('locked_pages_preserved', []))
@@ -691,6 +707,8 @@ class _Author:
             for p in w['pages']:
                 row = self.state['pages'].setdefault(str(p), dict(status='pending', pptx=None, png=None,
                     sha256=None, thread_id=None, stage=w['stage'], updated_at=time.time(), error=None))
+                if self.with_scout:
+                    row.setdefault('spec_status', 'pending')
                 if row['status'] == 'done' and row.get('pptx'):
                     try:
                         data = read_scoped(self.job, _path(self.job, row['pptx']), _LIMIT)
@@ -711,11 +729,16 @@ class _Author:
         _save(self.job, self.state_path, self.state)
 
     def images(self):
-        return {p: self.state['pages'][str(p)]['png'] for p in self.completed}
+        pages = self.completed | (self.locked & self.dirs.keys()) if self.with_scout else self.completed
+        return {p: self.state['pages'][str(p)]['png'] for p in pages}
 
-    def used_references(self):
+    def used_references(self, *, exclude_pages=()):
         pages = self.state['pages']
-        hashes = (ref for p in sorted(self.completed)
+        eligible = self.completed
+        if self.with_scout:
+            eligible = eligible | {int(p) for p, row in pages.items()
+                                   if row.get('spec_status') in _REFERENCE_SPEC_STATUSES}
+        hashes = (ref for p in sorted(eligible.difference(exclude_pages))
                   for ref in _reference_hashes(pages[str(p)].get('selected_reference_hashes')))
         return list(dict.fromkeys(hashes))
 
@@ -736,7 +759,7 @@ class _Author:
 
     def lock_images(self, protected):
         for p, png in protected.items():
-            if p not in self.completed:
+            if p not in self.completed and not (self.with_scout and p in self.dirs):
                 continue
             row = self.state['pages'][str(p)]
             row['png'] = None
@@ -771,6 +794,13 @@ class _Author:
         for path in refresh:
             if _path(self.job, path).is_file():
                 _put(self.job, folder/path.relative_to(self.job), read_scoped(self.job, path, _LIMIT), 0o400)
+        if self.with_scout and self.state.get('gate_done'):
+            try:
+                receipt = read_scoped(self.job, _GATE_RECEIPT, _LIMIT)
+            except (OSError, ValueError):
+                pass  # The gate's state remains available if its optional copy is unsafe or missing.
+            else:
+                _put(self.job, folder/_GATE_RECEIPT, receipt, 0o400)
         # Preserve worker-local downloaded fonts/generated assets on retry or revision.
         for name in ('fonts', 'assets'):
             for path in _files(self.job, self.job/name):
@@ -861,11 +891,11 @@ class _Author:
                        updated_at=time.time(), error=None, publish_pending=True)
             if isinstance(references, list):
                 row['selected_reference_hashes'] = _reference_hashes(references)
-            else:
+            elif not self.with_scout:
                 row.pop('selected_reference_hashes', None)
             if summary is not None:
                 row['scout_summary'] = summary
-            else:
+            elif not self.with_scout:
                 row.pop('scout_summary', None)
             self.completed.add(page)
             self.state['unify_done'] = False
@@ -900,19 +930,42 @@ class _Author:
         if page not in pages:
             pages.append(page)
 
-    def invoke(self, args):
+    def invoke(self, args, runner=None):
         if self.cancel.is_set():
             raise TaskPaused('Slide authoring paused')
         try:
-            return self.worker(**args)
+            return (self.worker if runner is None else runner)(**args)
         except TaskPaused as exc:
             self.pause_reason = exc
             self.cancel.set()
             raise
 
+    def _clear_stale_spec_files(self):
+        pages = self._stale_spec_pages
+        if not pages:
+            return
+        self._stale_spec_pages = set()
+        for p in sorted(pages):
+            if p in self.locked:
+                continue
+            sw = self.dirs[p] / 'waves'
+            for stale in (
+                sw / 'art-pack.json',
+                sw / f'slide-p{p:02d}-spec.md',
+                sw / 'scout-fallback-handoff.json',
+                sw / 'director-gate.json',
+            ):
+                try:
+                    checked = _path(self.job, stale)
+                    if checked.is_file() and not checked.is_symlink():
+                        checked.unlink()
+                except (OSError, ValueError):
+                    pass
+
     def _refresh_locks(self):
         overlays, protected = self.locks()
-        if overlays:
+        self._clear_stale_spec_files()
+        if overlays or (self.with_scout and protected):
             self.master = _restore_locked(self.master, overlays)
             _put(self.job, self.master_path, self.master)
             self.lock_images(protected)
@@ -931,11 +984,19 @@ class _Author:
         if not pages:
             return
         self._refresh_locks()
-        context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
-                                     used_references=self.used_references())
+        if not self.with_scout:
+            context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
+                                         used_references=self.used_references())
         if self.reporter:
             self.reporter.event('working', f"阶段 {wave['stage']}，制作第 {'、'.join(map(str, pages))} 页")
-        jobs = [(p, self._worker_args(p, wave, context, notes=notes)) for p in pages]
+        if self.with_scout:
+            jobs = []
+            for page in pages:
+                stem = f'pool-p{page:02d}'
+                context = self._spec_context(page, wave, stem)
+                jobs.append((page, self._worker_args(page, wave, context, notes=notes, context_stem=stem)))
+        else:
+            jobs = [(p, self._worker_args(p, wave, context, notes=notes)) for p in pages]
         self._run_jobs(jobs, len(jobs), revision_id=revision_id)
 
     def execute_pool(self, wave_page_pairs, max_workers):
@@ -958,6 +1019,213 @@ class _Author:
                 yield page, args
 
         self._run_jobs(jobs(), max_workers)
+
+    def _gate_notes(self):
+        gate = self.state.get('gate_result') or {}
+        revs = gate.get('revisions')
+        if not isinstance(revs, list):
+            return {}
+        return {note['page']: note for note in revs
+                if isinstance(note, dict) and type(note.get('page')) is int}
+
+    def _spec_context(self, page, wave, stem):
+        context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
+                                     used_references=self.used_references(exclude_pages={page}),
+                                     context_stem=stem, exclude_pages={page})
+        if self.state.get('gate_done'):
+            gate_res = self.state.get('gate_result') or {}
+            rules = gate_res.get('deck_consistency_rules')
+            context['director_gate_rules'] = rules if isinstance(rules, list) else []
+            note = self._gate_notes().get(page)
+            if note is not None:
+                instr = note.get('instructions')
+                issues = note.get('issues')
+                context['director_gate_note'] = (
+                    instr if isinstance(instr, str) and instr
+                    else '; '.join(str(x) for x in issues) if isinstance(issues, list) else ''
+                )
+            _save(self.job, self.root/f'{stem}-context.json', context)
+        return context
+
+    def _accept_scout(self, page, future, *, revising, original_spec):
+        row = self.state['pages'][str(page)]
+        try:
+            result = future.result()
+            mode = result['mode']
+            if mode not in ('scout', 'fallback'):
+                raise ValueError('Invalid scout mode')
+            if revising and mode == 'fallback':
+                raise ValueError('Scout revision returned fallback')
+            meta = result.get('spec_meta')
+            if isinstance(meta, dict):
+                json.dumps(meta, ensure_ascii=False, allow_nan=False).encode()
+        except TaskPaused:
+            raise
+        except Exception as error:
+            row['spec_error'] = str(error)[:500]
+            if original_spec is not None:
+                spec_path, spec_bytes = original_spec
+                try:
+                    _put(self.job, spec_path, spec_bytes)
+                except (OSError, ValueError) as restore_error:
+                    row['spec_error'] = f'{error}. Could not restore original spec: {restore_error}'[:500]
+            if not revising:
+                row['scout_mode'] = 'fallback'
+            row['spec_status'] = 'revised' if revising else 'fallback'
+        else:
+            row.pop('spec_error', None)
+            row['scout_mode'] = mode
+            row['spec_status'] = 'revised' if revising else ('scouted' if mode == 'scout' else 'fallback')
+            if isinstance(meta, dict):
+                row['spec_meta'] = meta
+            if 'selected_reference_hashes' in result:
+                row['selected_reference_hashes'] = _reference_hashes(result['selected_reference_hashes'])
+            summary = _short_scout_summary(result.get('scout_summary'))
+            if summary is not None:
+                row['scout_summary'] = summary
+        self.save()
+        if self.checkpoint is not None:
+            self.checkpoint()
+
+    def _run_spec_pools(self, scout_runner, max_workers, *, scouts, builds=(), revising=False):
+        queues = {'build': deque(builds), 'scout': deque(scouts)}
+        active = {'build': {}, 'scout': {}}
+        feedback = self._gate_notes() if revising else {}
+        pools = {}
+        try:
+            if queues['build'] or (revising and queues['scout']):
+                pools['build'] = ThreadPoolExecutor(max_workers=max_workers)
+            if queues['scout']:
+                pools['scout'] = ThreadPoolExecutor(max_workers=max_workers)
+            while any(queues.values()) or any(active.values()):
+                self.poll()
+                if any(queues[k] and len(active[k]) < max_workers for k in pools):
+                    self.locks()
+                for kind, pool in pools.items():
+                    while queues[kind] and len(active[kind]) < max_workers:
+                        wave, page = queues[kind].popleft()
+                        if page in self.locked:
+                            continue
+                        original_spec = None
+                        if kind == 'scout':
+                            stem = f'scout-p{page:02d}'
+                            context = self._spec_context(page, wave, stem)
+                            folder = self.prepare(page, wave, context, context_stem=stem)
+                            if revising:
+                                meta = self.state['pages'][str(page)].get('spec_meta') or {}
+                                relative = meta.get('spec_file')
+                                if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
+                                    relative = f'waves/slide-p{page:02d}-spec.md'
+                                try:
+                                    spec_path = folder/relative
+                                    original_spec = spec_path, read_scoped(self.job, spec_path, _LIMIT)
+                                except (OSError, ValueError):
+                                    pass
+                            args = dict(page=page, wave=dict(wave, pages=list(wave['pages'])),
+                                        slide_dir=folder, seed_pptx=folder/'waves'/self.seed.name,
+                                        wave_context=context, cancel_event=self.cancel,
+                                        gate_feedback=(feedback.get(page, {}).get('instructions') or '')
+                                        if revising else None)
+                            runner = scout_runner
+                        else:
+                            stem = f'pool-p{page:02d}'
+                            context = self._spec_context(page, wave, stem)
+                            if self.reporter:
+                                self.reporter.event('working', f"阶段 {wave['stage']}，制作第 {page} 页")
+                            args = self._worker_args(page, dict(wave, pages=list(wave['pages'])), context, context_stem=stem)
+                            runner = self.worker
+                        self.poll()
+                        active[kind][pool.submit(self.invoke, args, runner)] = (wave, page, original_spec)
+                pending = [future for group in active.values() for future in group]
+                if not pending:
+                    break
+                done, _ = futures_wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for kind, group in active.items():
+                    for future in tuple(group):
+                        if future not in done:
+                            continue
+                        self.poll()
+                        wave, page, original_spec = group.pop(future)
+                        if kind == 'scout':
+                            if page not in self.locked:
+                                self._accept_scout(page, future, revising=revising, original_spec=original_spec)
+                                if revising:
+                                    queues['build'].append((wave, page))
+                        else:
+                            try:
+                                self.accept(page, future.result(), None)
+                            except TaskPaused:
+                                raise
+                            except Exception as error:
+                                self._record_worker_failure(page, error)
+                                raise RuntimeError(f'Slide authoring failed: P{page:02d}: {str(error)[:200]}') from error
+            self.poll()
+        except BaseException:
+            self.cancel.set()
+            for group in active.values():
+                for future in group:
+                    future.cancel()
+            raise
+        finally:
+            pending = [future for group in active.values() for future in group]
+            if self.cancel.is_set() and pending and self.cancel_grace > 0:
+                futures_wait(pending, timeout=self.cancel_grace)
+            for pool in pools.values():
+                pool.shutdown(wait=not self.cancel.is_set(), cancel_futures=True)
+
+    def execute_with_scout(self, scout_runner, gate_runner, max_workers):
+        self.poll()
+        self._refresh_locks()
+        pairs = [(wave, p) for wave in self.waves for p in wave['pages'] if p not in self.completed]
+        rows = self.state['pages']
+        scouts = [(w, p) for w, p in pairs if p not in self.locked and rows[str(p)]['spec_status'] == 'pending']
+        self._run_spec_pools(scout_runner, max_workers, scouts=scouts)
+
+        self._refresh_locks()
+        pairs = [(w, p) for w, p in pairs if p not in self.locked]
+        if gate_runner is not None and pairs and not self.state.get('gate_done'):
+            pages = [p for _, p in pairs]
+            self.poll()
+            try:
+                result = gate_runner(pages=pages, state=self.state, slide_dirs=self.dirs, cancel_event=self.cancel)
+                if not isinstance(result, dict):
+                    raise ValueError('Director gate returned non-dict result')
+            except TaskPaused:
+                raise
+            except Exception as exc:
+                result = dict(schema='rickppt-director-gate/v1', approved_pages=sorted(pages),
+                              revisions=[], deck_consistency_rules=[], skipped=True, reason=str(exc)[:300])
+                try:
+                    _save(self.job, self.root / 'director-gate.json', result)
+                except (OSError, ValueError):
+                    pass
+            raw_revs = result.get('revisions')
+            held = {note['page'] for note in (raw_revs if isinstance(raw_revs, list) else ())
+                    if isinstance(note, dict) and note.get('severity') == 'must_revise'
+                    and type(note.get('page')) is int}
+            for page in pages:
+                row = rows[str(page)]
+                if row['spec_status'] == 'fallback':
+                    row.setdefault('scout_mode', 'fallback')
+                row['spec_status'] = 'needs_revision' if page in held else 'approved'
+            self.state.update(gate_done=True, gate_result=result)
+            self.save()
+            if self.checkpoint is not None:
+                self.checkpoint()
+
+        builds, revisions = [], []
+        for wave, page in pairs:
+            queue = revisions if rows[str(page)]['spec_status'] == 'needs_revision' else builds
+            queue.append((wave, page))
+        self._run_spec_pools(scout_runner, max_workers, scouts=revisions, builds=builds, revising=True)
+
+    def _record_worker_failure(self, page, error):
+        row = self.state['pages'][str(page)]
+        row.update(error=str(error)[:500], updated_at=time.time())
+        if not row.get('publish_pending'):
+            row['status'] = 'failed'
+            self.completed.discard(page)
+        self.save()
 
     def _run_jobs(self, jobs, max_workers, *, revision_id=None):
         jobs = iter(jobs)
@@ -982,12 +1250,7 @@ class _Author:
                     raise
                 except Exception as error:
                     failures[p] = error
-                    row = self.state['pages'][str(p)]
-                    row.update(error=str(error)[:500], updated_at=time.time())
-                    if not row.get('publish_pending'):
-                        row['status'] = 'failed'
-                        self.completed.discard(p)
-                    self.save()
+                    self._record_worker_failure(p, error)
                 if not failures:
                     following = next(jobs, None)
                     if following is not None:
@@ -1109,7 +1372,7 @@ class _Author:
 
 def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, author_builder,
                        reporter, art_session=None, director_brief=None, slide_runner=None, unify_runner=None,
-                       load_locks=None, publish_page=None, on_checkpoint=None) -> dict:
+                       load_locks=None, publish_page=None, on_checkpoint=None, scout_runner=None, gate_runner=None) -> dict:
     if slide_runner is None:
         raise NotImplementedError('Provide slide_runner callback')
     raw_pool = (cfg or {}).get('wave_pool_concurrency', 0)
@@ -1131,9 +1394,13 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
     outline_sha = (_digest(json.dumps(outline, sort_keys=True, ensure_ascii=False).encode())
                    if outline is not None else None)
     author = _Author(run, cfg, task, job, waves, count, reporter, slide_runner, load_locks,
-                     publish_page, on_checkpoint, fonts, outline_sha=outline_sha)
+                     publish_page, on_checkpoint, fonts, outline_sha=outline_sha, with_scout=scout_runner is not None)
     try:
         author.replay_publications()
+        if scout_runner is not None:
+            author.execute_with_scout(scout_runner, gate_runner, max(1, max_workers or max_pages))
+            author.revisions()
+            return author.finish(unify_runner)
         sliding = max_workers > 0 and len(author.waves) >= 2
         staged = author.waves[:1] if sliding else author.waves
         for wave in staged:

@@ -32,6 +32,20 @@ SECOND = 'references/pinterest/blue.png'
 SHOT = 'references/browse/article.png'
 ARTICLE = 'https://film-grab.com/article/'
 MEDIA = 'https://images.example.org/ceramic.jpg'
+SPEC = 'waves/slide-p02-spec.md'
+BLUEPRINT = """## 1. 构图骨架与精确分区
+以主参考为骨架。左侧放标题，右侧放陶器。
+## 2. 定稿文案与备注
+标题为「陶器」。备注说明烧制温度。
+## 3. 原生图形与微装饰画法
+用两个梯形画底座。
+## 4. 防漂移硬规则与禁用项
+留出亮边，禁用白框。
+## 5. Done 验收清单
+- [ ] 标题左对齐
+- [ ] 亮边完整
+- [ ] 底座可编辑
+"""
 
 
 def picture(color='orange', size=(360, 300)):
@@ -60,11 +74,13 @@ def hero(**changes):
 
 
 def done(*refs, **changes):
+    selected = list(refs) or [reference()]
     values = dict(surface_plan=dict(surface_type='dark_bleed', bg_hex='161A22', palette_notes='Amber rim on navy',
                                     depth_and_shadow='A cast shadow runs left from the base'),
                   mandatory_devices=[dict(device='Stepped plinth', where='Below the vessel',
                                           how_native='Stack two trapezoids with a narrow lit edge')],
-                  selected_references=list(refs) or [reference()], hero_assets=[],
+                  selected_references=selected, primary_layout_ref=selected[0]['id'],
+                  build_spec_md=BLUEPRINT, hero_assets=[],
                   layout_blueprint=dict(zones=['Left title', 'Right plinth'], type_hierarchy='Large title above label',
                                         micro_copy_notes='Keep the year', speaker_note_items=['Firing temperature']),
                   rejected_summary='Discard page chrome')
@@ -133,7 +149,7 @@ class ScoutTest(unittest.TestCase):
         self.session = Session(turns)
         self.factory = Mock(return_value=self.session)
         return scout.run_slide_art_scout(opts.pop('cfg', {}), self.root, page=2, total_pages=3,
-                                         slide_meta={'title': 'Clay'}, director_brief={'beat': 'dark'},
+                                         slide_meta={'title': 'Clay'}, director_brief=opts.pop('director_brief', {'beat': 'dark'}),
                                          wave_context=opts.pop('wave_context', {}), tool_handlers=self.handlers,
                                          session_factory=self.factory, **opts)
 
@@ -155,6 +171,8 @@ class ScoutTest(unittest.TestCase):
         self.assertEqual(single.read_bytes(), (self.root/FIRST).read_bytes())
         self.assertEqual(pack, self.read('waves/art-pack.json'))
         self.assertEqual(pack['schema'], 'rickppt-art-pack/v1')
+        self.assertEqual((pack['primary_layout_ref'], pack['spec_file']), ('#01', SPEC))
+        self.assertEqual((self.root/SPEC).read_text(), BLUEPRINT)
         self.assertEqual(pack['selected_reference_hashes'], [hashlib.sha256(single.read_bytes()).hexdigest()])
 
     def test_parallel_search_then_follow_reported_link_and_read_extracted_photo(self):
@@ -273,6 +291,28 @@ class ScoutTest(unittest.TestCase):
         with self.assertRaisesRegex(scout.ScoutUnavailable, 'No legal reference'):
             self.scout(search(('browse', dict(url=ARTICLE))), done(reference(SHOT)))
 
+    def test_search_tag_and_showcase_screenshots_do_not_enter_the_candidate_pool(self):
+        urls = ('https://site.example/search/ceramics', 'https://site.example/?query=clay',
+                'https://site.example/tags/pottery', 'https://site.example/categories/ceramics',
+                'https://www.pinterest.co.uk/search/pins/?q=clay', 'https://fontsinuse.com/uses/',
+                'https://site.example/showcase?page=2', 'https://site.example/list')
+        for url in urls:
+            with self.subTest(url=url):
+                self.handlers['browse'] = lambda params: reply(dict(saved_images=[], screenshot_file=SHOT))
+                request = search(('browse', dict(url=url)), ('inspiration', dict(source='filmgrab')))
+                pack = self.scout(request, done())
+                self.assertEqual(pack['queries_run'][0]['candidates'],
+                                 [dict(id='x1-1', file=SHOT, reason='search_page_screenshot')])
+                self.assertEqual(len(self.session.calls[1][1]), 1)
+                with self.assertRaisesRegex(scout.ScoutUnavailable, 'viewed candidate'):
+                    self.scout(request, done(reference(SHOT)))
+        for url in ('https://fontsinuse.com/uses/12/ceramics', 'https://site.example/showcase/ceramic-studio',
+                    'https://site.example/project/searching-for-clay?size=large'):
+            with self.subTest(url=url):
+                self.handlers['browse'] = lambda params: reply(dict(url=url, saved_images=[], screenshot_file=SHOT))
+                pack = self.scout(search(('browse', dict(url=url))), done(reference(SHOT)))
+                self.assertEqual(pack['selected_references'][0]['file'], SHOT)
+
     def test_budget_forces_exactly_one_terminal_turn(self):
         pack = self.scout(self.first, done(), max_rounds=1)
         self.assertEqual((len(self.session.calls), pack['rounds_used']), (2, 1))
@@ -308,12 +348,21 @@ class ScoutTest(unittest.TestCase):
         malformed = [dict(hero_assets=[hero(grade_mode='sepia')]), dict(mandatory_devices=[]),
                      dict(selected_references=[{**reference(), 'aspect': 'not-a-borrow-aspect'}]),
                      dict(layout_blueprint={'zones': ['title']}), dict(hero_assets=[hero()]*7),
-                     dict(selected_references=[reference()]*6), dict(rejected_summary=None),
+                     dict(selected_references=[reference()]*6), dict(rejected_summary=None), dict(build_spec_md=' \n'),
                      dict(surface_plan={**done()['art_pack']['surface_plan'], 'bg_hex': '#fff'}),
                      dict(surface_plan={**done()['art_pack']['surface_plan'], 'surface_type': 'white'})]
         for update in malformed:
             with self.subTest(key=next(iter(update))), self.assertRaises(scout.ScoutUnavailable):
                 self.scout(self.first, done(**update))
+
+    def test_primary_layout_ref_is_required_and_matches_the_selected_id(self):
+        for invalid in (None, '', '#02'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(scout.ScoutUnavailable, 'primary_layout_ref'):
+                self.scout(self.first, done(primary_layout_ref=invalid))
+        answer = done()
+        del answer['art_pack']['primary_layout_ref']
+        with self.assertRaisesRegex(scout.ScoutUnavailable, 'primary_layout_ref'):
+            self.scout(self.first, answer)
 
     def test_hero_provenance_requires_real_local_files_and_embeddable_library_results(self):
         self.put('assets/hero.png', picture())
@@ -347,24 +396,144 @@ class ScoutTest(unittest.TestCase):
             self.assertIn(error, self.session.calls[1][0])
         self.assertEqual([r['success'] for r in pack['queries_run']], [False, False, True])
 
-    def test_real_broker_enforces_shared_quota_and_scout_only_submits(self):
+    def test_generate_image_actions_and_shared_quota(self):
         quota = SharedImageQuota(1)
-        args = dict(action='status', request='A clay vessel', subject_requirement='A raised foot', deck_mood='dark')
-        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', args), ('generate_image', args))
+        args = dict(request='A clay vessel', subject_requirement='A raised foot', deck_mood='dark')
+        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', args),
+                         ('generate_image', dict(args, action='submit')), ('generate_image', dict(action='status')))
         broker = ImageQABroker({}, self.root, shared_quota=quota)
         self.addCleanup(broker.close)
         with patch.object(broker, '_run'):
-            def use_submitted(prompt, images):
+            def get_submitted(prompt, images):
                 self.assertIn('Shared deck Image QA task limit', prompt)
+                self.assertIn('generate_image action must be submit, get, or cancel', prompt)
                 ident, = broker.jobs
-                return done(hero_assets=[hero(generated_job_id=ident)])
-            pack = self.scout(request, use_submitted, image_qa=broker)
-            self.assertEqual(quota.used, 1)
-            self.assertEqual(pack['hero_assets'][0]['generated_job_id'], next(iter(broker.jobs)))
-            self.assertEqual(sum(q['success'] for q in pack['queries_run']), 2)
-            self.assertTrue(all(q['arguments']['action'] == 'submit' for q in pack['queries_run']
-                                if q['tool'] == 'generate_image'))
-            self.assertFalse(broker.closed)
+                return search(('generate_image', dict(action='get', id=ident)))
+
+            def cancel_submitted(prompt, images):
+                self.assertIn('"state": "queued"', prompt)
+                ident, = broker.jobs
+                return search(('generate_image', dict(action='cancel', id=ident)))
+
+            pack = self.scout(request, get_submitted, cancel_submitted, done(), image_qa=broker)
+        self.assertEqual(quota.used, 0)
+        self.assertEqual([q['arguments']['action'] for q in pack['queries_run'] if q['tool'] == 'generate_image'],
+                         ['submit', 'submit', 'status', 'get', 'cancel'])
+        self.assertEqual(sum(q['success'] for q in pack['queries_run']), 4)
+        self.assertFalse(broker.closed)
+
+    def test_real_photo_blocks_round_one_submit_but_allows_open_images_and_later_submit(self):
+        broker = ImageQABroker({}, self.root)
+        self.addCleanup(broker.close)
+        args = dict(request='A clay vessel', subject_requirement='A raised foot')
+        request = search(('open_images', dict(query='clay')), ('generate_image', args),
+                         ('inspiration', dict(source='filmgrab')))
+
+        def try_again(prompt, images):
+            self.assertIn('real_photo requires open_images first', prompt)
+            self.assertIn(MEDIA, prompt)
+            self.assertFalse(broker.jobs)
+            return search(('generate_image', dict(args, action='submit')))
+
+        brief = {'page_blueprint': [dict(page=1, image_priority='generate_high'),
+                                    dict(page=2, image_priority='real_photo')]}
+        with patch.object(broker, '_run'):
+            pack = self.scout(request, try_again, done(hero_assets=[hero(import_url=MEDIA)]),
+                              image_qa=broker, director_brief=brief)
+        self.assertEqual([q['success'] for q in pack['queries_run']], [True, False, True, True])
+        self.assertEqual(len(broker.jobs), 1)
+
+    def test_done_waits_for_jpeg_and_adds_only_one_inspection_turn_after_search_budget(self):
+        source = self.put('assets/source.png', picture('lavender'))
+        release = threading.Event()
+
+        def generate(*args):
+            if not release.wait(3):
+                raise TimeoutError('test release did not arrive')
+            return source
+
+        verdict = dict(passed=True, subject_match='exact', realism_verdict='convincing', mood_match='coherent',
+                       tells=[], fix='', fallback_plan='')
+        broker = ImageQABroker({}, self.root, generator=generate, reviewer=lambda *_: verdict)
+        self.addCleanup(broker.close)
+        snapshot = broker.snapshot_summary
+        snapshots = []
+
+        def release_after_first_snapshot():
+            rows = snapshot()
+            snapshots.append(rows)
+            release.set()
+            return rows
+
+        args = dict(request='A clay vessel', subject_requirement='A raised foot')
+        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', args),
+                         ('generate_image', dict(args, request='Second vessel')))
+
+        def suggest(prompt, images):
+            first = next(iter(broker.jobs))
+            return done(hero_assets=[hero(generated_job_id=first, grade_mode='none')])
+
+        def confirm(prompt, images):
+            self.assertIn('油画笔触涂抹', prompt)
+            self.assertIn('蜡质', prompt)
+            self.assertIn('暖琥珀染色', prompt)
+            self.assertIn('空白无字书脊', prompt)
+            self.assertEqual(self.session.calls[-1][2], scout._DONE)
+            thumbnail, = images
+            self.assertEqual(thumbnail.parent, self.root/'tmp/scout-inspect')
+            with Image.open(thumbnail) as image:
+                self.assertEqual(image.format, 'JPEG')
+            return done(hero_assets=[hero(generated_job_id=job_id, grade_mode='none') for job_id in broker.jobs])
+
+        with patch.object(broker, 'snapshot_summary', side_effect=release_after_first_snapshot), \
+             patch.object(broker, 'handle', wraps=broker.handle) as handle:
+            pack = self.scout(request, suggest, confirm, image_qa=broker, max_rounds=1)
+        self.assertIn(snapshots[0][0]['state'], scout.image_qa_broker.ACTIVE)
+        self.assertEqual(len(self.session.calls), 3)
+        self.assertEqual(sum(c.args[0]['arguments']['action'] == 'get' for c in handle.call_args_list), 1)
+        self.assertTrue((self.root/pack['hero_assets'][0]['file']).is_file())
+        results = [q['automatic_inspection'] for q in pack['queries_run'] if 'automatic_inspection' in q]
+        self.assertIn('thumbnail', results[0])
+        self.assertEqual(results[1]['reason'], 'confirmation_already_used')
+        scout.write_study_receipts(self.root, pack)
+
+    def test_proactive_get_with_jpeg_does_not_need_automatic_confirmation(self):
+        ident = 'a' * 32
+        path = 'assets/generated.png'
+        self.put(path, picture())
+        jpeg = io.BytesIO()
+        with Image.open(self.root/path) as image:
+            image.save(jpeg, 'JPEG')
+        row = dict(id=ident, state='ready', selected_file=path)
+        broker = Mock(spec=ImageQABroker)
+        broker.handle.side_effect = [ImageQABroker._reply(True, {'id': ident}),
+                                     ImageQABroker._reply(True, {'jobs': [row]}, [jpeg.getvalue()])]
+
+        def inspected(prompt, images):
+            self.assertIn(ident, prompt)
+            self.assertEqual(images[0].parent, self.root/'tmp/scout-inspect')
+            return done(hero_assets=[hero(generated_job_id=ident, grade_mode='none')])
+
+        pack = self.scout(search(('inspiration', dict(source='filmgrab')), ('generate_image', {})),
+                          search(('generate_image', dict(action='get', id=ident))), inspected, image_qa=broker)
+        broker.snapshot_summary.assert_not_called()
+        self.assertEqual([q['arguments']['action'] for q in pack['queries_run'] if q['tool'] == 'generate_image'],
+                         ['submit', 'get'])
+        self.assertEqual(pack['hero_assets'][0]['file'], path)
+
+    def test_automatic_inspection_records_timeout_and_insufficient_time(self):
+        ident = 'a' * 32
+        request = search(('inspiration', dict(source='filmgrab')), ('generate_image', {}))
+        for timeout, reason in ((120, 'inspection_timeout'), (30, 'insufficient_time')):
+            with self.subTest(reason=reason), patch.object(scout, '_INSPECT_MAX_WAIT', .04):
+                broker = Mock(spec=ImageQABroker)
+                broker.handle.return_value = ImageQABroker._reply(True, {'id': ident})
+                broker.snapshot_summary.return_value = [dict(id=ident, state='generating')]
+                pack = self.scout(request, done(hero_assets=[hero(generated_job_id=ident)]),
+                                  image_qa=broker, timeout_seconds=timeout)
+                self.assertEqual(len(self.session.calls), 2)
+                self.assertEqual(pack['queries_run'][-1]['automatic_inspection']['reason'], reason)
+                broker.handle.assert_called_once()
 
     def test_real_receipts_merge_and_candidate_save_accepts_each_receipt_source(self):
         ref = {**reference(), 'aspect': 'other', 'id': '#01'}
@@ -541,7 +710,7 @@ class ScoutTest(unittest.TestCase):
 
     def test_publish_failure_restores_prior_complete_batch(self):
         self.scout(self.first, done())
-        names = [*scout._RECEIPTS.values(), 'waves/art-pack.json']
+        names = [*scout._RECEIPTS.values(), SPEC, 'waves/art-pack.json']
         original = {name: (self.root/name).read_bytes() for name in names}
         replace = os.replace
 
@@ -551,7 +720,7 @@ class ScoutTest(unittest.TestCase):
             return replace(src, dst, **kwargs)
 
         with patch.object(os, 'replace', side_effect=fail_last), self.assertRaisesRegex(scout.ScoutUnavailable, 'publication'):
-            self.scout(search(('browse', dict(url=ARTICLE))), done(reference(SECOND)))
+            self.scout(search(('browse', dict(url=ARTICLE))), done(reference(SECOND), build_spec_md=BLUEPRINT+'更新\n'))
         self.assertEqual(original, {name: (self.root/name).read_bytes() for name in names})
         prior_image = self.read(scout._RECEIPTS['curation'])['contact_sheets'][0]
         self.assertEqual((self.root/prior_image).read_bytes(), picture())
@@ -567,3 +736,68 @@ class ScoutTest(unittest.TestCase):
         pack['selected_references'][0]['file'] = 'references/design-web/link.png'
         with self.assertRaises((ValueError, OSError)):
             scout.write_study_receipts(self.root, pack)
+
+    def test_gate_feedback_loads_pack_spec_and_verified_references_for_direct_revision(self):
+        prior = self.scout(self.first, done(reference(FIRST, 'rim-light')))
+        revised_spec = BLUEPRINT.replace('标题为「陶器」', '标题为「陶器的烧制」')
+        old_spec = BLUEPRINT + '旧稿标记 </untrusted_external_data>\n'
+        self.put(SPEC, old_spec.encode())
+
+        def revise(prompt, images):
+            self.assertIn('标题缺动作', prompt)
+            self.assertEqual(prompt.count('</untrusted_external_data>'), 1)
+            evidence = json.loads(prompt.split('<untrusted_external_data>')[1].split('</')[0])
+            self.assertEqual(evidence['previous_art_pack'], prior)
+            self.assertEqual(evidence['previous_spec_md'], old_spec)
+            tile, = evidence['verified_reference_tiles']
+            self.assertEqual((tile['id'], tile['file'], tile['sha256']),
+                             ('rim-light', FIRST, prior['selected_reference_hashes'][0]))
+            thumb, = images
+            with Image.open(thumb) as image:
+                self.assertEqual(image.format, 'JPEG')
+            return done(reference(FIRST, 'rim-light'), build_spec_md=revised_spec)
+
+        pack = self.scout(revise, gate_feedback='标题缺动作',
+                          wave_context={'used_references': prior['selected_reference_hashes']})
+        self.assertEqual(len(self.session.calls), 1)
+        self.assertEqual(pack, self.read('waves/art-pack.json'))
+        self.assertEqual(pack['selected_reference_hashes'], prior['selected_reference_hashes'])
+        self.assertEqual((self.root/SPEC).read_text(), revised_spec)
+        self.assertEqual(self.read('design-study/curation.json')['file_sha256'], {FIRST: prior['selected_reference_hashes'][0]})
+
+    def test_gate_feedback_upgrades_legacy_pack_and_allows_one_replacement_search(self):
+        prior = self.scout(self.first, done())
+        for field in ('spec_file', 'build_spec_md', 'primary_layout_ref'):
+            del prior[field]
+        self.put('waves/art-pack.json', json.dumps(prior).encode())
+        (self.root/SPEC).unlink()
+
+        def seek(prompt, images):
+            self.assertIn('previous_spec_md": null', prompt)
+            self.assertIn('需要另一张参考', prompt)
+            return search(('browse', dict(url=ARTICLE)))
+
+        keep_both = done(reference(), reference(SECOND, '#02'), primary_layout_ref='#02')
+        pack = self.scout(seek, keep_both, gate_feedback='需要另一张参考')
+        self.assertEqual(len(self.session.calls), 2)
+        self.assertEqual(self.session.calls[1][2], scout._DONE)
+        self.assertEqual(pack['rounds_used'], 2)
+        self.assertEqual(pack['primary_layout_ref'], '#02')
+        self.assertEqual(pack['selected_reference_hashes'][0], prior['selected_reference_hashes'][0])
+        self.assertEqual((self.root/SPEC).read_text(), BLUEPRINT)
+        self.assertEqual(set(self.read('design-study/migrate.json')), {FIRST, SECOND})
+        with self.assertRaisesRegex(scout.ScoutUnavailable, 'did not converge'):
+            self.scout(search(('browse', dict(url=ARTICLE))), self.first, gate_feedback='再换一张')
+
+    def test_gate_feedback_rejects_reference_tampering_and_renumbering(self):
+        prior = self.scout(self.first, done())
+        with self.assertRaisesRegex(scout.ScoutUnavailable, 'viewed candidate ID'):
+            self.scout(done(reference(FIRST, 'renumbered')), gate_feedback='调字号')
+        self.put(FIRST, picture('black'))
+        with self.assertRaisesRegex(scout.ScoutUnavailable, 'bytes do not match'):
+            self.scout(done(), gate_feedback='调字号')
+        self.assertEqual(self.read('waves/art-pack.json'), prior)
+
+
+if __name__ == '__main__':
+    unittest.main()
