@@ -833,7 +833,7 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
     per_slide_timeout = int(cfg.get('wave_slide_timeout_seconds', 2400))
     scout_timeout = int(cfg.get('wave_scout_timeout_seconds', 900))
     gate_timeout = int(cfg.get('wave_director_gate_timeout_seconds', 300))
-    unify_timeout = int(cfg.get('wave_unify_timeout_seconds', 1200))
+    unify_timeout = int(cfg.get('wave_unify_timeout_seconds', 1800))
     scout_enabled = bool(cfg.get('wave_gemini_scout', True))
     prebuild_gate_enabled = bool(cfg.get('wave_prebuild_gate', True)) and scout_enabled
     slides_list = (outline or {}).get('slides') or []
@@ -1108,9 +1108,33 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
             locked_pages=locked_pages, waves=waves, page_count=total_pages,
             skill=skill, out_rel=out_rel, digest_rel=digest_rel,
         )
-        _, unify_thread = run.phase('author-unify', prompt, root=job, public=False, timeout=unify_timeout, slide_worker=True)
-        if unify_thread:
-            run.author_thread = unify_thread
+        try:
+            _, unify_thread = run.phase('author-unify', prompt, root=job, public=False, timeout=unify_timeout, slide_worker=True)
+            if unify_thread:
+                run.author_thread = unify_thread
+        except StageDeadline:
+            unified_cand = _ensure_no_symlink_under(job, job / out_rel)
+            salvaged_raw = None
+            if unified_cand.is_file() and not unified_cand.is_symlink():
+                try:
+                    cand_raw = read_scoped(job, unified_cand, 120 * 1024 * 1024)
+                    validate_delivery(cand_raw, single_file=True)
+                    if len(native_pages(cand_raw)) == total_pages:
+                        _check_worker_slide_guards(cfg, job, unified_cand, job, raw=cand_raw)
+                        salvaged_raw = cand_raw
+                except Exception:
+                    salvaged_raw = None
+            if salvaged_raw is not None:
+                traj_record(getattr(run, 'trajectory', None), 'emit', 'wave.unify_timeout_salvaged',
+                            {'path': out_rel, 'bytes': len(salvaged_raw)})
+                return _slim_pptx_bytes(cfg, salvaged_raw, job)
+            fallback_raw = read_scoped(job, Path(master_path), 120 * 1024 * 1024)
+            validate_delivery(fallback_raw, single_file=True)
+            if len(native_pages(fallback_raw)) != total_pages:
+                raise ValueError(f'Unification fallback slide count mismatch: expected {total_pages}')
+            traj_record(getattr(run, 'trajectory', None), 'emit', 'wave.unify_timeout_fallback',
+                        {'path': master_rel, 'bytes': len(fallback_raw)})
+            return _slim_pptx_bytes(cfg, fallback_raw, job)
         unified = _ensure_no_symlink_under(job, job / out_rel)
         chosen = unified if unified.is_file() else Path(master_path)
         raw = read_scoped(job, chosen, 120 * 1024 * 1024)
