@@ -791,6 +791,45 @@ class ScoutTest(unittest.TestCase):
         self.assertEqual(schema['required'], ['build_spec_md'])
         check_schema(schema)
 
+    def test_scout_spec_skips_advisor_full_spec_and_forwards_selected_open_images_preview(self):
+        unselected_url = 'https://images.example.org/unused.jpg'
+        selected_preview = picture('teal', size=(120, 90))
+        unused_preview = picture('crimson', size=(120, 90))
+
+        def open_images(params):
+            q = params['arguments']['query']
+            if q == 'chosen':
+                return reply({'candidates': [{'media_url': MEDIA, 'embeddable': True, 'title': 'Chosen'}]},
+                             preview=selected_preview)
+            return reply({'candidates': [{'media_url': unselected_url, 'embeddable': True, 'title': 'Unused'}]},
+                         preview=unused_preview)
+
+        self.handlers['open_images'] = open_images
+        r1 = search(('inspiration', dict(source='filmgrab')),
+                    ('open_images', dict(source='openverse', query='chosen')),
+                    ('open_images', dict(source='openverse', query='unused')))
+        seen = {}
+
+        def write_spec(prompt, images, schema, budget):
+            seen['prompt'] = prompt
+            seen['images'] = images
+            return {'build_spec_md': BLUEPRINT}
+
+        pack = self.scout(r1, done(hero_assets=[hero(import_url=MEDIA)], build_spec_md='简短交接：左文右图'),
+                          spec_asker=write_spec)
+        self.assertIn('单写分工', self.session.calls[0][0])
+        self.assertNotIn('## 1. 构图骨架与宏观分区', self.session.calls[0][0])
+        self.assertIn('## 1. 构图骨架与宏观分区', seen['prompt'])
+        self.assertIn('SaaS 便当盒双卡', seen['prompt'])
+        self.assertEqual([p.name.split('-', 2)[:2] for p in seen['images']], [['reference', '1'], ['media', 'preview']])
+        self.assertEqual([p.read_bytes() for p in seen['images']], [(self.root/FIRST).read_bytes(), selected_preview])
+        self.assertEqual(pack['build_spec_md'], BLUEPRINT)
+
+        # Without scout_spec, advisor still receives the full 5-section spec instructions.
+        self.scout(self.first, done())
+        self.assertIn('## 1. 构图骨架与宏观分区', self.session.calls[0][0])
+        self.assertNotIn('单写分工', self.session.calls[0][0])
+
     def test_scout_spec_requires_explicit_supported_usable_slot_and_live_session(self):
         cfg = {'model_slots': {'scout_spec': {'adapter': 'agy_cli'}}}
         with patch.object(scout, '_agy_slot', return_value={}) as agy, \
