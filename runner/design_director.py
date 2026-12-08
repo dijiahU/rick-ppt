@@ -136,7 +136,7 @@ def read_director_brief(job):
     return brief if isinstance(brief, dict) else None
 
 
-def format_director_brief_for_prompt(job, *, max_chars=14000):
+def format_director_brief_for_prompt(job, *, max_chars=20000):
     brief = read_director_brief(job)
     if not brief or max_chars <= 0:
         return ''

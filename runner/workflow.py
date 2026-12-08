@@ -104,7 +104,8 @@ def _source_meta_digest(job, payload=None, recoveries=None):
             try:
                 resolved = resolve_delivery({'path': item['path']}, job, rec)['path']
                 relative = Path(resolved).relative_to(job_root)
-                data = read_scoped(job, relative, 20 * 1024 * 1024)
+                from attachments import MAX_FILE as _MAX_ATTACHMENT_FILE
+                data = read_scoped(job, relative, _MAX_ATTACHMENT_FILE)
             except (OSError, ValueError):
                 return None
             if item.get('sha256') and hashlib.sha256(data).hexdigest() != item['sha256']:
@@ -1299,7 +1300,8 @@ class Execution:
             if not path:continue
             resolved=resolve_delivery({'path':path},self.job,recoveries)['path']
             relative=Path(resolved).relative_to(job_root)
-            data=read_scoped(self.job,relative,20*1024*1024)
+            from attachments import MAX_FILE as _MAX_ATTACHMENT_FILE
+            data=read_scoped(self.job,relative,_MAX_ATTACHMENT_FILE)
             if item.get('sha256') and hashlib.sha256(data).hexdigest()!=item['sha256']:
                 raise ValueError('Original review attachment checksum changed')
             if item.get('size') is not None and len(data)!=item['size']:
@@ -1696,7 +1698,8 @@ class Execution:
         except FileNotFoundError:pass
         for identifier in ids:
             for attached in self.journal.state['inbox'][identifier]['attachments']:
-                data=read_scoped(self.job,attached['path'],20*1024*1024)
+                from attachments import MAX_FILE as _MAX_ATTACHMENT_FILE
+                data=read_scoped(self.job,attached['path'],_MAX_ATTACHMENT_FILE)
                 dest=root/attached['path'];dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_bytes(data)
         try:self.phase('chat-response','Answer pending task questions.',root=root,public=False,timeout=120,chat_ids=ids)
         except (RevisionPending,TaskPaused):raise
@@ -2367,8 +2370,27 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
             validated_planning(run,cfg,job,task,payload,base,required=decisions_required,require_variation=require_variation)
             research_reusable=True
         except ValueError:pass
+    override_applied = False
+    state_dir_raw, task_id_raw = cfg.get('state_directory'), task.get('id')
+    if (isinstance(state_dir_raw, (str, Path)) and str(state_dir_raw)
+            and isinstance(task_id_raw, str) and task_id_raw and Path(task_id_raw).name == task_id_raw
+            and task_id_raw not in ('.', '..')):
+        state_root = Path(state_dir_raw).resolve()
+        override_path = state_root / task_id_raw / 'director-brief-override.json'
+        if override_path.is_file() and not override_path.is_symlink() and not override_path.parent.is_symlink():
+            try:
+                override_raw = read_scoped(state_root, f'{task_id_raw}/director-brief-override.json', 2 * 1024 * 1024)
+                override_data = json.loads(override_raw.decode('utf-8'))
+                if isinstance(override_data, dict):
+                    from design_inputs import write_plan_file
+                    write_plan_file(job, design_director.FILE, override_raw)
+                    override_applied = True
+                    record(run.trajectory, 'emit', 'design_director.override_applied',
+                           {'task_id': task_id_raw, 'bytes': len(override_raw)})
+            except (OSError, ValueError):
+                pass
     if recovery.repair_round is None and not author_reusable and not research_reusable:
-        if design_director.enabled(cfg, payload):
+        if design_director.enabled(cfg, payload) and not override_applied:
             revision = run.journal.state['input_revision'] if run.journal else task.get('input_revision', 0)
             design_director.run_director(cfg, job, payload, input_revision=revision,
                                          trajectory=run.trajectory, trace=run.trace, reporter=reporter, art_session=art_session)

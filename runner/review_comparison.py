@@ -119,7 +119,8 @@ def prepare(run, artifact, packet, payload):
     from recovery_workspace import resolve_delivery
     recoveries = list(run.journal.state.get('recoveries', {}).values()) if run.journal else []
     location = resolve_delivery({'path': source['path']}, run.job, recoveries)['path']
-    original = read_scoped(run.job, location, 20 * 1024 * 1024)
+    from attachments import MAX_FILE as _MAX_ATTACHMENT_FILE
+    original = read_scoped(run.job, location, _MAX_ATTACHMENT_FILE)
     digest = hashlib.sha256(original).hexdigest()
     if digest != source['sha256'] or source.get('size', len(original)) != len(original):
         raise ValueError('Original review attachment checksum changed')
