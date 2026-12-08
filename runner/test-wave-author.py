@@ -1391,6 +1391,29 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(res2['completed_pages'], [1, 2])
         self.assertTrue(self.state()['gate_result'].get('skipped'))
 
+    def test_merge_handles_list_shaped_synthesis_references(self):
+        folders = {1: self.job/'waves/p01', 2: self.job/'waves/p02'}
+        save_json(self.job/'outline.json', {'slides': [{'id': 's1'}, {'id': 's2'}]})
+        for p, folder in folders.items():
+            src = folder/'references/design-web/a.jpg'
+            src.parent.mkdir(parents=True)
+            src.write_bytes(png((p, 1, 2)))
+        save_json(folders[1]/'design-study/synthesis.json', {
+            'references': {'references/design-web/a.jpg': {'id': 'R1', 'status': 'reviewed'}},
+            'sources': {'R1': 'references/design-web/a.jpg'},
+        })
+        save_json(folders[2]/'design-study/synthesis.json', {
+            'review_status': 'author_fallback',
+            'references': [{'id': 'P2R1', 'evidence': 'references/design-web/a.jpg'}],
+            'sources': [{'id': 'P2R1', 'file': 'references/design-web/a.jpg'}],
+        })
+        res = wa.merge_slide_study_artifacts(self.job, folders)
+        self.assertEqual(res['merged_receipts'], 2)
+        syn = json.loads((self.job/'design-study/synthesis.json').read_bytes())
+        self.assertIsInstance(syn['references'], dict)
+        self.assertIn('references/design-web/wave-p02/a.jpg', syn['references'])
+        self.assertEqual(syn['references']['references/design-web/wave-p02/a.jpg']['id'], 'P02_P2R1')
+
 
 if __name__ == '__main__':
     unittest.main()

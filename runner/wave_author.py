@@ -390,25 +390,36 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
                 actual, count = _copy_reference(job, file, dest)
                 copied += count
                 names[str(rel)] = str(actual.relative_to(job))
-        local_plan, local_syn, local_mig = (_json(job, folder/path, {}) for path in
-                                            (plan_path, syn_path, mig_path))
-        refs = local_plan.get('references', [])
-        page_id = outline[page-1].get('id') if len(outline) >= page else None
-        if not page_id and len(plan.get('pages', [])) >= page:
+        local_plan, local_syn, local_mig = (
+            val if isinstance(val, dict) else {}
+            for val in (_json(job, folder/path, {}) for path in (plan_path, syn_path, mig_path))
+        )
+        raw_refs = local_plan.get('references', [])
+        refs = [r for r in raw_refs if isinstance(r, dict) and isinstance(r.get('id'), str)] if isinstance(raw_refs, list) else []
+        page_id = outline[page-1].get('id') if len(outline) >= page and isinstance(outline[page-1], dict) else None
+        if not page_id and len(plan.get('pages', [])) >= page and isinstance(plan['pages'][page-1], dict):
             page_id = plan['pages'][page-1].get('id')
-        for ident in [r['id'] for r in refs] + list(local_syn.get('sources', {})) + list(local_syn.get('files', {})):
+        def _entry_ids(raw):
+            if isinstance(raw, dict):
+                return [k for k in raw if isinstance(k, str)]
+            if isinstance(raw, list):
+                return [item['id'] for item in raw if isinstance(item, dict) and isinstance(item.get('id'), str)]
+            return []
+        extra_ref_ids = _entry_ids(local_syn.get('references')) if isinstance(local_syn.get('references'), list) else []
+        for ident in [r['id'] for r in refs] + extra_ref_ids + _entry_ids(local_syn.get('sources')) + _entry_ids(local_syn.get('files')):
             names[ident] = f'P{page:02d}_{ident}'
         for entry in _rewrite(refs, names, job):
-            for app in entry.get('applications', []):
-                if app.get('pages'):
+            for app in (entry.get('applications') or []):
+                if isinstance(app, dict) and app.get('pages') and isinstance(app['pages'], list):
                     if page_id and isinstance(app['pages'][0], str):
                         app['pages'] = [page_id]
                     elif type(app['pages'][0]) is int:
                         app['pages'] = [page]
             prior = plan.setdefault('references', [])
-            prior[:] = [r for r in prior if r.get('id') != entry['id']]
+            prior[:] = [r for r in prior if not (isinstance(r, dict) and r.get('id') == entry['id'])]
             prior.append(entry)
-        local_recipes = _rewrite(local_plan.get('page_recipes', []), names, job)
+        raw_recipes = local_plan.get('page_recipes', [])
+        local_recipes = _rewrite(raw_recipes if isinstance(raw_recipes, list) else [], names, job)
         _merge_recipes(plan, local_recipes, page, page_id or page)
         recipes += len(local_recipes)
         _merge_page_assets(job, folder, plan, local_plan, page, page_id)
@@ -420,6 +431,20 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
                     bucket.update(value)
                 else:
                     syn[key] = dict(value)
+            elif key in ('sources', 'references', 'files') and isinstance(value, list):
+                bucket = syn.get(key)
+                if isinstance(bucket, dict):
+                    for item in value:
+                        if isinstance(item, dict):
+                            item_key = item.get('evidence') if isinstance(item.get('evidence'), str) and item.get('evidence') else item.get('id')
+                            if isinstance(item_key, str) and item_key:
+                                bucket[item_key] = item
+                else:
+                    merged = syn.setdefault(key, [])
+                    if isinstance(merged, list):
+                        for item in value:
+                            if item not in merged:
+                                merged.append(item)
             elif key in ('parts', 'recipes') and isinstance(value, list):
                 merged = syn.setdefault(key, [])
                 if isinstance(merged, list):
@@ -432,16 +457,36 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
             else:
                 syn.setdefault(key, value)
         rows = _rewrite(local_mig, names, job)
-        mig.update(rows)
-        receipts += len(set(rows) | set(local_syn.get('references', {})))
+        if isinstance(rows, dict):
+            mig.update(rows)
+            row_keys = {k for k in rows if isinstance(k, str)}
+        else:
+            row_keys = set()
+        syn_refs = local_syn.get('references', {})
+        if isinstance(syn_refs, dict):
+            syn_ref_keys = {k for k in syn_refs if isinstance(k, str)}
+        elif isinstance(syn_refs, list):
+            syn_ref_keys = {
+                (item.get('evidence') or item.get('id')) if isinstance(item, dict) else item
+                for item in syn_refs
+                if (isinstance(item, dict) and isinstance(item.get('evidence') or item.get('id'), str))
+                or isinstance(item, str)
+            }
+        else:
+            syn_ref_keys = set()
+        receipts += len(row_keys | syn_ref_keys)
         art_pack = _art_pack_digest(job, folder, page, names)
         if art_pack is not None:
             art_packs.append(art_pack)
     if plan:
-        for row in plan.get('pages', []):
-            if 'reference_ids' in row:
-                row['reference_ids'] = [r['id'] for r in plan.get('references', [])
-                                        if any(row['id'] in a['pages'] for a in r.get('applications', []))]
+        for row in (plan.get('pages') or []):
+            if isinstance(row, dict) and 'reference_ids' in row:
+                row['reference_ids'] = [
+                    r['id'] for r in (plan.get('references') or [])
+                    if isinstance(r, dict) and isinstance(r.get('id'), str)
+                    and any(isinstance(a, dict) and isinstance(a.get('pages'), list) and row.get('id') in a['pages']
+                            for a in (r.get('applications') or []))
+                ]
         _save(job, plan_path, plan)
     if syn:
         _save(job, syn_path, syn)
