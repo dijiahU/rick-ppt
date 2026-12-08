@@ -1414,6 +1414,17 @@ class WaveTest(unittest.TestCase):
         self.assertIn('references/design-web/wave-p02/a.jpg', syn['references'])
         self.assertEqual(syn['references']['references/design-web/wave-p02/a.jpg']['id'], 'P02_P2R1')
 
+        # Hash-prefixed contact-sheet IDs (e.g. '#01' vs '01') must sanitize cleanly without collisions
+        save_json(folders[1]/'decision-plan.json', {
+            'references': [
+                {'id': '#01', 'evidence': 'references/design-web/a.jpg', 'applications': [{'pages': ['local']}]},
+                {'id': '01', 'evidence': 'references/design-web/a.jpg', 'applications': [{'pages': ['local']}]},
+            ]
+        })
+        wa.merge_slide_study_artifacts(self.job, folders)
+        merged_ids = [r['id'] for r in json.loads((self.job/'decision-plan.json').read_bytes())['references']]
+        self.assertEqual(merged_ids, ['P01_01', 'P01_01_2'])
+
 
 if __name__ == '__main__':
     unittest.main()

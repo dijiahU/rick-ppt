@@ -406,8 +406,19 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
                 return [item['id'] for item in raw if isinstance(item, dict) and isinstance(item.get('id'), str)]
             return []
         extra_ref_ids = _entry_ids(local_syn.get('references')) if isinstance(local_syn.get('references'), list) else []
+        used_safe: set[str] = set()
         for ident in [r['id'] for r in refs] + extra_ref_ids + _entry_ids(local_syn.get('sources')) + _entry_ids(local_syn.get('files')):
-            names[ident] = f'P{page:02d}_{ident}'
+            if ident in names:
+                continue
+            cleaned = re.sub(r'[^A-Za-z0-9_-]+', '_', ident).strip('_') or 'ref'
+            candidate = f'P{page:02d}_{cleaned[:56]}'
+            suffix = 2
+            while candidate in used_safe:
+                tag = f'_{suffix}'
+                candidate = f'P{page:02d}_{cleaned[:56 - len(tag)]}{tag}'
+                suffix += 1
+            used_safe.add(candidate)
+            names[ident] = candidate
         for entry in _rewrite(refs, names, job):
             for app in (entry.get('applications') or []):
                 if isinstance(app, dict) and app.get('pages') and isinstance(app['pages'], list):
