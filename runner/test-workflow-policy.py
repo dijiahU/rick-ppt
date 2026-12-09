@@ -90,13 +90,19 @@ class PolicyTests(unittest.TestCase):
             receipt = {'round':2, 'content':{'findings':[]}, 'visual':{'findings':[],
                        'design_assessment':{'readiness':'ready','visual_craft':{'composition':{'score':9}}}}}
             with patch('workflow.Execution', return_value=run), patch('workflow._run_workflow', return_value=({}, receipt)):
-                result = run_workflow(None, {}, {'id':'offline'}, root, {}, None, None)
+                self.assertNotIn('usage_totals', json.loads(Path(run_workflow(
+                    None, {}, {'id':'legacy'}, root, {}, None, None)['workflow_audit']).read_text()))
+                ledger = Mock()
+                ledger.summary.return_value = {'gpt': {'calls': 1}, 'gemini': {'calls': 2}}
+                result = run_workflow(None, {'_usage_ledger': ledger}, {'id':'offline'}, root, {}, None, None)
+                ledger.summary.assert_called_once_with()
             audit = Path(result['workflow_audit'])
             self.assertEqual(audit.parent, root)
             self.assertTrue(audit.name.startswith('offline-workflow-'))
             value = json.loads(audit.read_text())
             self.assertEqual(value['training_grade']['grade'], 'gold')
             self.assertEqual(value['final_review'], receipt)
+            self.assertEqual(value['usage_totals'], ledger.summary.return_value)
 
     def test_author_tool_checkpoint_gate_and_study_feedback(self):
         from design_critique import DesignCritique, TOOL as CRITIQUE

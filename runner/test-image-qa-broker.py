@@ -447,6 +447,84 @@ class ImageQATests(unittest.TestCase):
         self.assertEqual(self.broker({'image_qa_max_images': 99}).max_images, 16)
         self.assertEqual(self.broker({}).max_images, 6)
 
+    def test_spot_art_2x2_cuts_out_and_publishes_four_transparent_assets_as_one_quota_slot(self):
+        from PIL import ImageDraw
+
+        def gen_sheet(request, refs):
+            if 'Visual medium: spot_art' in request:
+                self.assertIn('2x2 grid', request)
+                self.assertIn('#FFFFFF', request)
+            else:
+                self.assertIn('custom editorial background', request)
+            im = Image.new('RGB', (200, 200), (255, 255, 255))
+            dr = ImageDraw.Draw(im)
+            for idx, col in enumerate(((40, 60, 90), (170, 50, 40), (45, 115, 70), (140, 105, 45))):
+                r, c = divmod(idx, 2)
+                x0, y0 = c * 100 + 20, r * 100 + 20
+                dr.rectangle([x0, y0, x0 + 60, y0 + 60], fill=col)
+            out = self.temp / 'spot-sheet.png'
+            im.save(out, 'PNG')
+            return out
+
+        importer = AssetImporter(self.job)
+        broker = self.broker({'image_qa_max_images': 2}, generator=gen_sheet,
+                             reviewer=lambda *_: report(realism_verdict='style_fit'), importer=importer)
+        ident = self.submit(broker, style_mode='spot_art', spot_grid='2x2', max_retries=0)
+        self.assertEqual(self.wait(broker, ident)['state'], 'ready')
+        reply, row = self.get(broker, ident)
+        self.assertEqual(len(row['cutout_files']), 4)
+        self.assertEqual(row['selected_file'], row['cutout_files'][0])
+        for rel in row['cutout_files']:
+            with Image.open(self.job / rel) as cut:
+                self.assertEqual(cut.mode, 'RGBA')
+                self.assertEqual(cut.getpixel((0, 0))[3], 0)
+        # Second job still fits in max_images=2 because the 2x2 sheet counted as 1 job!
+        second = self.submit(broker, style_mode='custom_backdrop', max_retries=0)
+        self.assertEqual(self.wait(broker, second)['state'], 'ready')
+        self.assertEqual(len(reply['contentItems']), 2)
+        # spot_grid rejected on non-spot style_mode
+        bad = self.invoke(broker, 'submit', request='Backdrop', subject_requirement='Paper',
+                          style_mode='custom_backdrop', spot_grid='2x2')
+        self.assertFalse(bad['success'])
+
+    def test_spot_art_cutout_runs_outside_broker_lock(self):
+        entered = threading.Event()
+        release = threading.Event()
+        import spot_art as _sa
+        real_process = _sa.process_spot_sheet
+
+        def slow_process(*args, **kwargs):
+            entered.set()
+            release.wait(3.0)
+            return real_process(*args, **kwargs)
+
+        def gen_single(request, refs):
+            from PIL import ImageDraw
+            im = Image.new('RGB', (120, 120), (255, 255, 255))
+            ImageDraw.Draw(im).ellipse([20, 20, 100, 100], fill=(160, 40, 30))
+            out = self.temp / 'single-spot.png'
+            im.save(out, 'PNG')
+            return out
+
+        with patch('image_qa_broker.spot_art.process_spot_sheet', side_effect=slow_process):
+            broker = self.broker(generator=gen_single, reviewer=lambda *_: report(realism_verdict='style_fit'))
+            ident = self.submit(broker, style_mode='spot_art', spot_grid='1x1', max_retries=0)
+            self.assertTrue(entered.wait(3.0))
+            # While spot cutout is in progress, status() must acquire broker.lock immediately without deadlocking!
+            st = response(self.invoke(broker, 'status', id=ident))['jobs'][0]
+            self.assertEqual(st['state'], 'reviewing')
+            release.set()
+            self.assertEqual(self.wait(broker, ident)['state'], 'ready')
+
+    def test_checked_png_rejects_oversized_pixel_dimensions_before_load(self):
+        import image_qa_broker as iqb
+        buf = io.BytesIO()
+        Image.new('1', (5000, 4000), 1).save(buf, 'PNG')
+        raw = buf.getvalue()
+        with patch.object(Image.Image, 'load', side_effect=AssertionError('must not decode oversized PNG')):
+            with self.assertRaisesRegex(ValueError, 'pixel limit'):
+                iqb._checked_png(raw)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -879,12 +879,12 @@ class WaveTest(unittest.TestCase):
 
         with patch.object(wa, 'ThreadPoolExecutor', wraps=wa.ThreadPoolExecutor) as executor:
             out = self.run_job(6, cfg={'wave_pool_concurrency': 100}, director_brief=brief, load_locks=locks)
-        executor.assert_called_once_with(max_workers=10)
+        executor.assert_called_once_with(max_workers=24)
         self.assertEqual(out['reused_pages'], [1, 2, 4])
         self.assertEqual(out['locked_pages_preserved'], [4])
         self.assertEqual(user_pages.fingerprint((self.job/out['delivery_path']).read_bytes(), 4), locked_fp)
 
-    def test_merge_art_packs_digest_and_critique_summary(self):
+    def test_merge_art_packs_digest_retains_only_consistency_fields(self):
         folders = {p: self.job/f'waves/p{p:02d}' for p in (3, 2, 1)}
         digest = self.job/'waves/art-packs-digest.json'
         pack_path = 'waves/art-pack.json'
@@ -906,7 +906,8 @@ class WaveTest(unittest.TestCase):
             source = folder/reference
             source.parent.mkdir(parents=True)
             source.write_bytes(self.green if page == 1 else png('red'))
-            save_json(folder/pack_path, dict(page=99, surface_plan={'tone': f'tone {page}'},
+            save_json(folder/pack_path, dict(page=99, primary_layout_ref=reference, build_spec_md='full specification',
+                      surface_plan={'surface_type': 'warm_paper', 'bg_hex': 'EEEEEE', 'tone': f'tone {page}'},
                       mandatory_devices=['frame'], selected_references=[dict(file=reference, role='layout',
                       verbose_evidence='omit from digest')], hero_assets=[dict(file='assets/hero.png',
                       status='ready', verbose_evidence='omit from digest')], rejected_summary=f'rejected {page}'))
@@ -923,13 +924,10 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(result, dict(merged_receipts=0, copied_references=2, merged_recipes=0))
         renamed = f'references/pinterest/wave-p02/same-{hashlib.sha256(png("red")).hexdigest()[:12]}.png'
         self.assertEqual(json.loads(digest.read_bytes()), {'pages': [
-            dict(page=1, surface_plan={'tone': 'tone 1'}, mandatory_devices=['frame'],
-                 selected_references=[dict(file='references/pinterest/wave-p01/same.png', role='layout')],
-                 hero_assets=[dict(file='assets/hero.png', status='ready')], rejected_summary='rejected 1',
-                 critique_notes=critique[:600]),
-            dict(page=2, surface_plan={'tone': 'tone 2'}, mandatory_devices=['frame'],
-                 selected_references=[dict(file=renamed, role='layout')],
-                 hero_assets=[dict(file='assets/hero.png', status='ready')], rejected_summary='rejected 2'),
+            dict(page=page, mode='scout', surface_type='warm_paper', bg_hex='EEEEEE',
+                 primary_layout_ref=primary, mandatory_devices=['frame'],
+                 hero_assets=['assets/hero.png'], spec_chars=len('full specification'))
+            for page, primary in ((1, 'references/pinterest/wave-p01/same.png'), (2, renamed))
         ]})
         self.assertEqual((self.job/renamed).read_bytes(), png('red'))
         self.assertEqual(collision.read_bytes(), b'previous')
@@ -937,6 +935,135 @@ class WaveTest(unittest.TestCase):
         invalid.symlink_to(folders[1]/pack_path)
         with self.assertRaisesRegex(ValueError, 'symlink'):
             wa.merge_slide_study_artifacts(self.job, folders)
+
+    def test_scout_and_pool_dispatch_showcase_then_crafted(self):
+        brief = {'page_blueprint': [
+            {'page': 2, 'craft_intensity': 'breathing'},
+            {'page': 3, 'craft_intensity': 'crafted'},
+            {'page': 4, 'weight': 'peak'},
+            {'page': 5, 'craft_intensity': 'showcase'},
+        ], 'production_waves': [{'pages': [1]}, {'pages': [2, 3, 4, 5]}]}
+        order = []
+
+        def scout(**kwargs):
+            order.append(kwargs['page'])
+            return {'mode': 'scout'}
+
+        self.run_job(5, director_brief=brief, scout_runner=scout,
+                     cfg={'wave_pool_concurrency': 1, 'wave_scout_concurrency': 1})
+        expected = [4, 5, 3, 1, 2]
+        self.assertEqual(order, expected)
+        self.assertEqual(self.calls, expected)
+        (self.job/'waves/state.json').unlink()
+        self.calls.clear()
+        self.run_job(5, director_brief=brief, cfg={'wave_pool_concurrency': 1})
+        self.assertEqual(self.calls, [1, 4, 5, 3, 2])
+
+    def test_digests_fit_twelve_dense_packs(self):
+        folders = {p: self.job/f'waves/p{p:02d}' for p in range(1, 13)}
+        for folder in folders.values():
+            save_json(folder/'waves/art-pack.json', {
+                'surface_plan': {'surface_type': 'dark_bleed', 'bg_hex': '000011', 'detail': '深' * 1000},
+                'primary_layout_ref': '参考' * 300,
+                'mandatory_devices': [{'device': '设备' * 500, 'how_native': '布局' * 500}] * 4,
+                'hero_assets': [{'file': 'assets/' + '文件' * 500, 'role': 'unknown'}] * 6,
+                'build_spec_md': '规格' * 4000,
+            })
+        wa.merge_slide_study_artifacts(self.job, folders)
+        data = (self.job/'waves/art-packs-digest.json').read_bytes()
+        self.assertLessEqual(len(data), 15_000)
+        self.assertEqual(len(json.loads(data)['pages']), 12)
+
+    def test_stage_callbacks_join_enrichment_and_pass_local_context(self):
+        import wave_workflow as ww
+        source = {'title': 'Campaign', 'purpose': '仅根据原稿核验', 'slides': [
+            {'id': 'p1', 'title': 'Cover', 'role': 'cover'}, {'id': 'p2', 'title': 'Finding'}]}
+        brief = {'subject': 'Campaign', 'visual_direction': {'register': 'documentary'},
+                 'page_blueprint': [
+                        {'page': 1, 'role': 'cover', 'intent': 'omit neighboring intent'},
+                        {'page': 2, 'role': 'evidence', 'craft_intensity': 'showcase', 'intent': 'keep full row'},
+                        {'page': 3, 'role': 'divider', 'surface_mood': 'warm', 'intent': 'omit third page intent'},
+                        {'page': 4, 'role': 'closing'}]}
+        save_json(self.job/'outline.json', source)
+        save_json(self.job/'design-brief.json', brief)
+        save_json(self.job/'content-media.json', {'items': [
+            {'id': 'cover', 'page_hints': [1]}, {'id': 'case', 'page_hints': [2], 'file': 'assets/photo.jpg'}]})
+        (self.job/'source-notes.md').write_text('Evidence' * 1500)
+        seed = self.job/'seed.pptx'
+        seed.write_bytes(fixtures.BLANK)
+        worker_started, advisor_started = threading.Event(), threading.Event()
+        stage_calls = []
+
+        def phase(name, prompt, **opts):
+            stage_calls.append((name, prompt, opts))
+            if name == 'enrich-p02':
+                worker_started.set()
+                self.assertTrue(advisor_started.wait(3))
+                save_json(opts['root']/ww._ENRICHMENT, {'page': 2, 'verified_facts': [{'locator': 'Material p. 9'}]})
+            if name == 'slide-p02':
+                (opts['root']/'exports/slide-p02.pptx').write_bytes(fixtures.BLANK)
+            return '', 'fake-thread'
+
+        def scout(cfg, folder, *, page, enrichment_future, content_media, spec_slot_override, **kwargs):
+            if page == 1:
+                self.assertTrue(enrichment_future.result(3)['skipped'])
+                self.assertIsNone(spec_slot_override)
+            else:
+                self.assertTrue(worker_started.wait(3))
+                advisor_started.set()
+                self.assertEqual(enrichment_future.result(3)['verified_facts'][0]['locator'], 'Material p. 9')
+                self.assertEqual([row['id'] for row in content_media], ['case'])
+                self.assertEqual(spec_slot_override, 'scout_spec_fast')
+            pack = {'primary_layout_ref': 'R1', 'build_spec_md': 'Published spec'}
+            save_json(folder/'waves/art-pack.json', pack)
+            return pack
+
+        def callbacks(*args, scout_runner, slide_runner, unify_runner, **kwargs):
+            wave = {'stage': 1, 'name': 'Act', 'pages': [1, 2]}
+            folders = {p: self.job/'waves'/f'p{p:02d}' for p in (1, 2)}
+            context = dict(wave=wave)
+            for page, folder in folders.items():
+                self.assertEqual(scout_runner(page=page, wave=wave, slide_dir=folder, seed_pptx=seed,
+                                              wave_context=context, cancel_event=None)['mode'], 'scout')
+            sliced = json.loads((folders[2]/'design-brief.json').read_bytes())
+            self.assertEqual(sliced['page_blueprint'], [
+                {'page': 1, 'role': 'cover'}, brief['page_blueprint'][1],
+                {'page': 3, 'role': 'divider', 'surface_mood': 'warm'}])
+            self.assertEqual(sliced['visual_direction'], brief['visual_direction'])
+            self.assertEqual(json.loads((self.job/'design-brief.json').read_bytes()), brief)
+            self.assertGreater((folders[2]/'source-notes.md').stat().st_size, 10_000)
+            slide_runner(page=2, wave=wave, slide_dir=folders[2], seed_pptx=seed, wave_context=context,
+                         cancel_event=None)
+            master = self.job/'master.pptx'
+            master.write_bytes(wa.init_master_skeleton(fixtures.BLANK, 2))
+            unify_runner(master_path=master, overview_image=self.job/'over.png', locked_pages=set(), waves=[wave])
+            return {'ok': True}
+
+        # Coordinator normally stages the full source notes before the callbacks.
+        for page in (1, 2):
+            folder = self.job/'waves'/f'p{page:02d}'
+            folder.mkdir(parents=True)
+            (folder/'source-notes.md').write_bytes((self.job/'source-notes.md').read_bytes())
+        cfg = {'plugin': str(fixtures.SKILL.parent.parent), '_single_codex': True,
+               'wave_page_enrich_timeout_seconds': True,
+               'wave_slide_effort_by_intensity': {'showcase': 'xhigh'},
+               'scout_spec_slot_by_intensity': {'showcase': 'scout_spec_fast'}}
+        with patch('tool_preparation.prepare_tool_manifest'), patch('claude_vision.available', return_value=True), \
+                patch('gemini_art_scout.run_slide_art_scout', side_effect=scout), \
+                patch.object(wa, 'run_wave_authoring', side_effect=callbacks), \
+                patch.object(ww, '_check_worker_slide_guards'), patch.object(ww, '_slim_pptx_bytes', side_effect=lambda c, b, p: b), \
+                patch.object(ww, '_render_single_slide_png', return_value=(None, self.green)):
+            self.assertEqual(ww.run_staged_waves(SimpleNamespace(phase=phase), cfg, {}, self.job, {}, outline=source,
+                                                base_prompt='', author_builder=None, reporter=None,
+                                                skill=fixtures.SKILL/'SKILL.md'), {'ok': True})
+        self.assertEqual([name for name, _, _ in stage_calls], ['enrich-p02', 'slide-p02', 'author-unify'])
+        self.assertIn('Use only the supplied PDFs', stage_calls[0][1])
+        self.assertEqual(stage_calls[0][2]['timeout'], 180)
+        self.assertEqual(stage_calls[0][2]['reasoning_effort'], 'medium')
+        self.assertIn(ww._ENRICHMENT, stage_calls[1][1])
+        self.assertIn('20–30 turns', stage_calls[1][1])
+        self.assertEqual(stage_calls[1][2]['reasoning_effort'], 'xhigh')
+        self.assertEqual(stage_calls[2][2]['reasoning_effort'], 'high')
 
     def test_v18_sol_r1_blockers_regression(self):
         from unittest.mock import patch
@@ -1450,6 +1577,22 @@ class WaveTest(unittest.TestCase):
                            slide_runner=build)
         self.assertEqual(res['completed_pages'], [1, 2, 3, 4])
         self.assertEqual(peak_builds, 1)
+
+    def test_source_only_detects_chinese_uploaded_pdf_and_no_web_phrases(self):
+        import wave_workflow as ww
+        for text in (
+            '请仅用我上传的 PDF，勿联网',
+            '仅用我上传的 PDF',
+            '只依据上传的材料制作，不联网',
+            '严格按照原稿，请勿上网查资料',
+            'Do not search online; use only the uploaded PDF.',
+        ):
+            self.assertTrue(ww._source_only({'brief': text}), text)
+        for open_text in (
+            '制作一份 BMW 1 Series 发布演讲，可联网补充竞品数据与真实案例图',
+            'Build an architectural keynote on modular timber housing.',
+        ):
+            self.assertFalse(ww._source_only({'brief': open_text}), open_text)
 
 
 if __name__ == '__main__':

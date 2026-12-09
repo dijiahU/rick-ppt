@@ -97,6 +97,50 @@ class Tests(unittest.TestCase):
         self.assertTrue(reply2['success'])
         self.assertIn('VERIFICATION-ONLY PASS', twice.call_args.args[1])
 
+    def test_single_page_first_pass_and_background_verification_use_distinct_slots(self):
+        import claude_vision
+        self.tool.cfg.update(design_critique_hard_cap=2, model_slots={'critique_verify': {'adapter': 'agy_cli'}})
+        self.tool.trajectory = Mock()
+        answer = {'model': 'fixture', 'text': 'FIX_NOW: None'}
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', return_value=answer) as ask:
+            self.submit([1], wait=False)
+            second = self.submit([1], wait=True)
+        self.assertEqual([call.kwargs['slot'] for call in ask.call_args_list], ['critique', 'critique_verify'])
+        self.assertIn('[HOST] Round-1 visual critique passed', second['contentItems'][0]['text'])
+        self.assertEqual(second['contentItems'][0]['text'].count('[HOST] Round-1'), 1)
+        for call in ask.call_args_list:
+            self.assertEqual(call.kwargs['stage'], 'critique')
+            self.assertIs(call.kwargs['trajectory'], self.tool.trajectory)
+
+    def test_verify_unavailable_or_failed_uses_critique_slot(self):
+        import claude_vision
+        self.tool.cfg.update(design_critique_hard_cap=2, model_slots={'critique_verify': {'adapter': 'agy_cli'}})
+        self.tool.previous = 1
+        regular = {'model': 'fixture', 'text': 'READY'}
+        for available in (False, True):
+            self.tool.started = 0
+            replies = [claude_vision.ClaudeUnavailable('offline'), regular] if available else [regular]
+            with patch.object(claude_vision, 'available', side_effect=lambda cfg, slot: slot == 'critique' or available), \
+                    patch.object(claude_vision, 'ask', side_effect=replies) as ask:
+                result = self.submit([1], wait=True)
+            self.assertTrue(result['success'])
+            self.assertNotIn('[HOST]', result['contentItems'][0]['text'])
+            self.assertEqual([call.kwargs['slot'] for call in ask.call_args_list],
+                             ['critique_verify', 'critique'] if available else ['critique'])
+
+    def test_round_one_pass_hint_obeys_blockers_and_opt_out(self):
+        import claude_vision
+        self.tool.cfg['design_critique_hard_cap'] = 2
+        for result, opt_in, want in [('READY', True, True), ('通过', True, True), ('READY. 必改', True, False),
+                                     ('PASS\nBLOCKER: clipping', True, False), ('FIX_NOW: none', False, False)]:
+            self.tool.started = 0
+            self.tool.cfg['wave_slide_critique_stop_on_pass'] = opt_in
+            with patch.object(claude_vision, 'available', return_value=True), \
+                    patch.object(claude_vision, 'ask', return_value={'model': 'fixture', 'text': result}):
+                reply = self.submit([1], wait=True)
+            self.assertEqual('[HOST]' in reply['contentItems'][0]['text'], want)
+
     def test_repair_grant_admits_exactly_one_additional_call(self):
         self.tool.cfg['design_critique_max_calls'] = 1
         args = {'images': ['r/page-1.png']}
@@ -357,7 +401,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.tool.due_checkpoint(3), first)
         entered, release, final_entered = threading.Event(), threading.Event(), threading.Event()
         order = []
-        def run(images, refs, pages, tick, report=True, *, checkpoint_focus):
+        def run(images, refs, pages, tick, report=True, *, checkpoint_focus, call_number):
             order.append(('start', tuple(pages)))
             if pages == [1, 2]:
                 entered.set()
@@ -397,7 +441,7 @@ class Tests(unittest.TestCase):
     def test_close_prevents_queued_background_critique_from_starting(self):
         entered, release = threading.Event(), threading.Event()
         ran = []
-        def run(images, refs, pages, tick, report=True, *, checkpoint_focus):
+        def run(images, refs, pages, tick, report=True, *, checkpoint_focus, call_number):
             ran.append(tuple(pages))
             if pages == [1]:
                 entered.set()

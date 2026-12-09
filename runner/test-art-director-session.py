@@ -7,7 +7,9 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from PIL import Image
 
 import art_director_session as art
 from claude_vision import ClaudeUnavailable
@@ -86,7 +88,7 @@ class SessionTests(unittest.TestCase):
         value = first['structured']
         self.assertEqual(value['env'], [])
         self.assertEqual(value['images'], ['first'])
-        self.assertEqual(first['usage'], {'input_tokens': 6, 'cached_input_tokens': 2, 'output_tokens': 3,
+        self.assertEqual(first['usage'], {'input_tokens': 8, 'cached_input_tokens': 2, 'output_tokens': 3,
                                          'reasoning_output_tokens': 1})
         self.assertTrue(first['persistent'])
         self.assertEqual(first['conversation_id'], 'fixture-id')
@@ -106,16 +108,21 @@ class SessionTests(unittest.TestCase):
             self.assertIn(str(path), self.wire()[n-1]['prompt'])
 
     def test_per_turn_schema_retries_only_once(self):
+        meter = self.cfg['_usage_ledger'] = Mock()
         fixed = self.session.ask('bad first answer', schema={'type': 'object'})
         self.assertEqual(fixed['structured']['turn'], 2)
-        self.assertEqual(fixed['usage']['input_tokens'], 12)
+        self.assertEqual(fixed['usage']['input_tokens'], 16)
         with self.assertRaises(ClaudeUnavailable):
             self.session.ask('invalid', schema={'title': 'never-json'})
         self.assertEqual(len(self.wire()), 4)
         self.assertEqual(len({entry['pid'] for entry in self.wire()}), 1)
+        receipts = meter.record_agy.call_args_list
+        self.assertEqual([call.kwargs['outcome'] for call in receipts], ['failed', 'completed', 'failed', 'failed'])
+        self.assertEqual([call.kwargs['raw_usage']['input_tokens'] for call in receipts], [6, 6, 6, 6])
 
-    def test_reconnect_uses_captured_id_once(self):
-        with patch.object(art, 'record') as events:
+    def test_reconnect_uses_captured_id_with_two_retry_limit(self):
+        meter = self.cfg['_usage_ledger'] = Mock()
+        with patch.object(art, 'record') as events, patch.object(self.session._cancel, 'wait', return_value=False):
             value = self.session.ask('disconnect', schema={})
             self.assertEqual(value['structured']['resumed'], 'fixture-id')
             first, second = self.wire()
@@ -123,9 +130,14 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(second['argv'][-2:], ['--conversation', 'fixture-id'])
             self.assertIn('art_director.reconnected', [c.args[2] for c in events.call_args_list])
             self.assertIn('art_director.turn', [c.args[2] for c in events.call_args_list])
-        with self.assertRaises(ClaudeUnavailable):
-            self.session.ask('always crash')
-        self.assertEqual(len(self.wire()), 4)
+            with self.assertRaises(ClaudeUnavailable):
+                self.session.ask('always crash')
+        self.assertEqual(len(self.wire()), 5)
+        receipts = meter.record_agy.call_args_list
+        self.assertEqual([call.kwargs['outcome'] for call in receipts], ['failed', 'completed', 'failed', 'failed', 'failed'])
+        self.assertEqual(len({call.kwargs['identity'] for call in receipts}), 5)
+        self.assertIsNone(receipts[0].args[2])
+        self.assertEqual(receipts[1].kwargs['raw_usage']['input_tokens'], 6)
         self.assertIsNone(self.session.process)
         self.assertIsNone(self.session.conversation_id)
 
@@ -149,23 +161,60 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn('--conversation', fresh['argv'])
 
     def test_deadline_enforces_single_budget_and_reaps_unresponsive_process(self):
+        self.session.ask('warm the fixture process')
+        meter = self.cfg['_usage_ledger'] = Mock()
         started = time.monotonic()
         with self.assertRaises(ClaudeUnavailable):
             self.session.ask('hang', timeout=0.3)
         self.assertLess(time.monotonic() - started, 2.5)
-        self.assertEqual(len(self.wire()), 1)
+        first, timed_out = self.wire()
+        self.assertEqual(first['pid'], timed_out['pid'])
         self.assertIsNone(self.session.conversation_id)
         self.assertIsNone(self.session.process)
-        for entry in self.wire():
-            with self.assertRaises(ProcessLookupError):
-                os.kill(entry['pid'], 0)
+        meter.record_agy.assert_called_once()
+        self.assertEqual(meter.record_agy.call_args.kwargs['outcome'], 'failed')
+        self.assertIsNone(meter.record_agy.call_args.args[2])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(timed_out['pid'], 0)
 
     def test_no_resume_without_init_id(self):
-        with self.assertRaises(ClaudeUnavailable):
-            self.session.ask('exit before init')
-        self.assertEqual(len(self.wire()), 1)
+        with patch.object(self.session._cancel, 'wait', return_value=False) as backoff:
+            with self.assertRaises(ClaudeUnavailable):
+                self.session.ask('exit before init')
+        self.assertEqual([call.args[0] for call in backoff.call_args_list], [2, 4])
+        self.assertEqual(len(self.wire()), 3)
+        self.assertTrue(all('--conversation' not in call['argv'] for call in self.wire()))
         self.assertIsNone(self.session.conversation_id)
         self.assertIsNone(self.session.process)
+
+    def test_network_retry_requires_twenty_seconds_remaining(self):
+        with patch.object(self.session._cancel, 'wait') as backoff:
+            with self.assertRaises(ClaudeUnavailable):
+                self.session.ask('disconnect', timeout=19)
+        self.assertEqual(len(self.wire()), 1)
+        backoff.assert_not_called()
+
+    def test_jpeg_staging_and_raw_receipt(self):
+        image = self.job / 'large.png'
+        Image.new('RGBA', (300, 150), (0, 0, 0, 0)).save(image)
+        original = image.read_bytes()
+        self.cfg['vision_stage_max_edge'] = '100'
+        meter = self.cfg['_usage_ledger'] = Mock()
+        raw = {'input_tokens': 5, 'cache_read_tokens': 20, 'cache_creation_tokens': 3,
+               'output_tokens': 4, 'thinking_tokens': 1}
+
+        def exchange(prompt, deadline):
+            filename = prompt.split('large.png -> ', 1)[1].splitlines()[0]
+            with Image.open(filename) as staged:
+                self.assertEqual((staged.format, staged.size, staged.getpixel((1, 1))), ('JPEG', (100, 50), (255, 255, 255)))
+            return {'response': 'ok', 'usage': raw}
+
+        with patch.object(self.session, '_start'), patch.object(self.session, '_exchange', side_effect=exchange):
+            answer = self.session.ask('inspect', [image], stage=None)
+        self.assertEqual(answer['usage']['input_tokens'], 28)
+        self.assertEqual(image.read_bytes(), original)
+        self.assertEqual(meter.record_agy.call_args.args, ('director', 'offline', raw))
+        self.assertEqual(meter.record_agy.call_args.kwargs['raw_usage'], raw)
 
     def test_close_reaps_group_even_when_leader_exits_on_eof(self):
         helper = self.session.ask('stubborn helper', schema={})['structured']['helper']

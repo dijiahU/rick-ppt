@@ -1129,6 +1129,101 @@ class ScoutTest(unittest.TestCase):
             self.scout(done(), gate_feedback='调字号')
         self.assertEqual(self.read('waves/art-pack.json'), prior)
 
+    def test_v21_advisor_slices_director_brief_injects_curated_sites_and_merges_enrichment(self):
+        from concurrent.futures import Future
+        enr_future = Future()
+        enr_payload = {'page': 2, 'skipped': False, 'verified_facts': ['135i uses piezo fuel injection (p.16)'],
+                       'citations': ['material.pdf p.16']}
+        enr_future.set_result(enr_payload)
+        brief = {
+            'visual_direction': {'core_concept': 'Munich Press Monograph'},
+            'page_blueprint': [
+                {'page': 1, 'role': 'cover', 'visual_idea': 'P1_SECRET_SHOULD_NOT_BE_IN_P2_PROMPT'},
+                {'page': 2, 'role': 'opener', 'visual_idea': 'P2_TARGET_IDEA'},
+                {'page': 3, 'role': 'evidence', 'visual_idea': 'P3_SECRET_SHOULD_NOT_BE_IN_P2_PROMPT'},
+                {'page': 8, 'role': 'detail', 'visual_idea': 'P8_FAR_SHOULD_NOT_APPEAR'},
+            ],
+            'production_waves': [{'stage': 1, 'pages': [1, 2]}],
+        }
+        cfg = {
+            'browser_research': {
+                'sites': ['https://www.cosmos.so', 'https://www.savee.com', 'https://shot.cafe', 'https://www.google.com'],
+            },
+        }
+        media = [{'id': 'm1', 'file': 'assets/bmw.jpg', 'caption': 'Official coupe photo'}]
+        captured_spec = {}
+
+        def fake_spec_asker(prompt, images, schema, timeout):
+            captured_spec['prompt'] = prompt
+            return {'build_spec_md': BLUEPRINT}
+
+        pack = self.scout(
+            self.first, done(),
+            cfg=cfg, director_brief=brief,
+            enrichment_future=enr_future, content_media=media,
+            spec_asker=fake_spec_asker,
+        )
+        turn1_prompt = self.session.calls[0][0]
+        self.assertIn('P2_TARGET_IDEA', turn1_prompt)
+        self.assertNotIn('P1_SECRET_SHOULD_NOT_BE_IN_P2_PROMPT', turn1_prompt)
+        self.assertNotIn('P3_SECRET_SHOULD_NOT_BE_IN_P2_PROMPT', turn1_prompt)
+        self.assertNotIn('P8_FAR_SHOULD_NOT_APPEAR', turn1_prompt)
+        self.assertIn('cosmos.so', turn1_prompt)
+        self.assertIn('savee.com', turn1_prompt)
+        self.assertIn('shot.cafe', turn1_prompt)
+        self.assertIn('Official coupe photo', turn1_prompt)
+        self.assertIn('piezo fuel injection (p.16)', captured_spec['prompt'])
+        self.assertEqual(pack['build_spec_md'], BLUEPRINT)
+
+    def test_v21_spot_art_and_custom_backdrop_allowed_on_round_one(self):
+        captured = []
+
+        class FakeImageQA:
+            def handle(self, params):
+                captured.append(params['arguments'])
+                return {'success': True, 'contentItems': [{'type': 'inputText', 'text': json.dumps({
+                    'id': 'a' * 32, 'state': 'queued', 'status': 'queued', 'attempt_count': 0,
+                    'selected_file': None, 'best_candidate': None, 'error': None,
+                })}]}
+
+            def snapshot_summary(self):
+                return []
+
+            def close(self):
+                pass
+
+        first_spot = search(
+            ('inspiration', dict(source='bpando', query='editorial grid', limit=2, save_refs=2)),
+            ('generate_image', dict(
+                action='submit', style_mode='spot_art', spot_grid='2x2',
+                request='Four ink spot icons', subject_requirement='Four isolated editorial icons',
+                deck_mood='Warm paper',
+            )),
+            ('generate_image', dict(
+                action='submit', style_mode='custom_backdrop',
+                request='Soft linen paper grain', subject_requirement='Quiet warm paper texture',
+                deck_mood='Warm paper',
+            )),
+            ('generate_image', dict(
+                action='submit', style_mode='photorealistic',
+                request='A portrait', subject_requirement='Real person', deck_mood='Warm paper',
+            )),
+        )
+        self.scout(first_spot, done(), image_qa=FakeImageQA())
+        # spot_art and custom_backdrop bypass real_photo_first on round 1; photorealistic is still blocked!
+        self.assertEqual([c['style_mode'] for c in captured], ['spot_art', 'custom_backdrop'])
+
+    def test_v21_source_only_blocks_open_images_in_scout(self):
+        open_calls = []
+        first_mix = search(
+            ('inspiration', dict(source='bpando', query='editorial grid', limit=2, save_refs=2)),
+            ('open_images', dict(source='wikimedia', query='bmw coupe', limit=4)),
+        )
+        self.handlers['open_images'] = lambda p: open_calls.append(p) or reply({'candidates': []})
+        self.scout(first_mix, done(), source_only=True)
+        self.assertEqual(open_calls, [])
+        self.assertIn('严格原稿限定', self.session.calls[0][0])
+
 
 if __name__ == '__main__':
     unittest.main()

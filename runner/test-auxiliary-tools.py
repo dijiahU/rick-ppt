@@ -31,6 +31,7 @@ class Tests(unittest.TestCase):
         with patch.object(a,'AppServer',FakeServer):result=self.aux.handle({'tool':'pptx_search_sources','arguments':{'request':'Inspect the actual teaching page'}})
         self.assertTrue(result['success']);server=FakeServer.instances[-1]
         self.assertEqual(server.kwargs['config']['model'],'gpt-6.1-sol');self.assertEqual(server.kwargs['config']['web_search'],'live')
+        self.assertEqual(server.kwargs['config']['model_reasoning_effort'], 'low')
         self.assertFalse(server.kwargs['config']['features']['image_generation'])
         self.assertNotIn('never-copy-private-key',json.dumps(server.kwargs['config']))
         self.assertEqual(server.kwargs['config']['shell_environment_policy']['inherit'],'none')
@@ -42,6 +43,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(FakeServer.instances[-1].kwargs['config']['web_search'],'disabled')
         self.assertEqual(len(self.aux.calls),1)
         self.assertEqual(self.aux.calls[0]['turn_status'],'completed')
+
+    def test_auxiliary_reasoning_effort_validates_for_search_and_generation(self):
+        for tool in ('pptx_search_sources', 'pptx_generate_image'):
+            for effort, expected in [('medium', 'medium'), ('xhigh', 'xhigh'), (True, 'low'), ('max', 'low')]:
+                with self.subTest(tool=tool, effort=effort), patch.object(a, 'AppServer', FakeServer):
+                    self.cfg['auxiliary_reasoning_effort'] = effort
+                    self.aux.handle({'tool': tool, 'arguments': {'request': 'Exercise configured effort'}})
+                    self.assertEqual(FakeServer.instances[-1].kwargs['config']['model_reasoning_effort'], expected)
 
     def test_public_pin_lookup_stays_evidence_only_and_does_not_enable_browser(self):
         class PinSource(FakeServer):

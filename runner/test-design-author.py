@@ -225,7 +225,7 @@ class FeedbackTests(unittest.TestCase):
   def current():return (self.job/delivery()['path']).read_bytes()
   def phase(name,prompt,**options):
    self.calls.append((name,options))
-   self.assertEqual(options['thread'],'continuing-designer')
+   self.assertIsNone(options['thread'])
    if self.action=='fail':raise TimeoutError('Synthetic optional deadline')
    if self.action=='pause':raise TaskPaused('Owner stop')
    if self.action=='change':

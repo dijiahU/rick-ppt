@@ -324,47 +324,55 @@ def _read_optional_object(job, path):
     return obj if isinstance(obj, dict) else None
 
 
-def _compact_art_items(items, fields):
-    if not isinstance(items, list):
-        return []
-    compact = []
-    for item in items:
-        if isinstance(item, str):
-            compact.append(item)
-        elif isinstance(item, dict):
-            entry = {key: item[key] for key in fields if key in item}
-            if entry:
-                compact.append(entry)
-    return compact
+def _art_text(value, limit):
+    if not isinstance(value, str):
+        return None
+    # Bound the stored string, including JSON escaping.
+    quoted = json.dumps(value, ensure_ascii=False)[1:-1]
+    text = value.encode('utf-8')[:limit].decode('utf-8', errors='ignore')
+    if len(quoted.encode('utf-8')) <= limit:
+        return value
+    while len(json.dumps(text, ensure_ascii=False)[1:-1].encode('utf-8')) > limit:
+        text = text[:-1]
+    return text
+
+
+def _art_pack_fields(pack):
+    raw_devices = pack.get('mandatory_devices')
+    raw_heroes = pack.get('hero_assets')
+    devices = []
+    for item in (raw_devices if isinstance(raw_devices, list) else [])[:4]:
+        name = _art_text(item.get('device') if isinstance(item, dict) else item, 72)
+        if name:
+            devices.append(name)
+    heroes = []
+    for item in (raw_heroes if isinstance(raw_heroes, list) else [])[:6]:
+        if isinstance(item, dict):
+            source = next((_art_text(item[key], 90) for key in (
+                'file', 'source_page', 'import_url', 'origin', 'generated_job_id'
+            ) if isinstance(item.get(key), str) and item[key]), None)
+        else:
+            source = _art_text(item, 90)
+        if source:
+            heroes.append(source)
+    return dict(primary_layout_ref=_art_text(pack.get('primary_layout_ref'), 120),
+                mandatory_devices=devices, hero_assets=heroes)
 
 
 def _art_pack_digest(job, folder, page, names):
     pack = _read_optional_object(job, folder/'waves/art-pack.json')
     if pack is None:
         return None
-    references = _compact_art_items(pack.get('selected_references'),
-        ('id', 'title', 'file', 'hash', 'sha256', 'source', 'url', 'role', 'take', 'adaptation'))
-    for ref in references:
-        if isinstance(ref, dict) and isinstance(ref.get('file'), str):
-            ref['file'] = names.get(Path(ref['file']).as_posix(), ref['file'])
-    heroes = _compact_art_items(pack.get('hero_assets'),
-        ('id', 'file', 'kind', 'role', 'route', 'status', 'origin', 'grade_mode', 'generated_job_id', 'import_url', 'title'))
-    entry = dict(page=page, surface_plan=pack.get('surface_plan'),
-                 mandatory_devices=pack.get('mandatory_devices', []), selected_references=references,
-                 hero_assets=heroes, rejected_summary=pack.get('rejected_summary', ''))
-    receipts = []
-    for path in _path(job, folder/'design-critique').glob('*.json'):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISREG(info.st_mode):
-            receipts.append((info.st_mtime_ns, path))
-    if receipts:
-        critique = (_read_optional_object(job, max(receipts)[1]) or {}).get('critique')
-        if isinstance(critique, str):
-            entry['critique_notes'] = critique[:600]
-    return entry
+    surface = pack.get('surface_plan')
+    surface = surface if isinstance(surface, dict) else {}
+    fields = _art_pack_fields(pack)
+    primary = fields['primary_layout_ref']
+    if primary in names:
+        fields['primary_layout_ref'] = _art_text(names[primary], 120)
+    return dict(page=page, mode=_art_text(pack.get('mode'), 24) or 'scout',
+                surface_type=_art_text(surface.get('surface_type'), 40), bg_hex=_art_text(surface.get('bg_hex'), 8),
+                spec_chars=len(pack.get('build_spec_md') or '') if isinstance(pack.get('build_spec_md'), str) else 0,
+                **fields)
 
 
 def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
@@ -504,7 +512,8 @@ def merge_slide_study_artifacts(job: Path, slide_dirs: dict[int, Path]) -> dict:
     if mig:
         _save(job, mig_path, mig)
     if art_packs:
-        _save(job, 'waves/art-packs-digest.json', {'pages': art_packs})
+        data = json.dumps({'pages': art_packs}, ensure_ascii=False, separators=(',', ':')).encode()
+        _put(job, 'waves/art-packs-digest.json', data)
     return dict(merged_receipts=receipts, copied_references=copied, merged_recipes=recipes)
 
 
@@ -702,13 +711,22 @@ def _short_scout_summary(value):
 
 class _Author:
     def __init__(self, run, cfg, task, job, waves, count, reporter, slide_runner, load_locks,
-                 publish_page, on_checkpoint, fonts, *, outline_sha=None, with_scout=False):
+                 publish_page, on_checkpoint, fonts, *, outline_sha=None, with_scout=False, director_brief=None):
         self.run, self.cfg, self.task, self.job = run, cfg, task, Path(job).absolute()
         self.reporter, self.worker = reporter, slide_runner
         self.lock_loader, self.publisher, self.checkpoint = load_locks, publish_page, on_checkpoint
         self.conversation = getattr(run, 'conversation', None)
         self.count = count
         self.with_scout = with_scout
+        blueprint = (director_brief or {}).get('page_blueprint')
+        self.page_priorities = {}
+        for row in blueprint if isinstance(blueprint, list) else []:
+            if isinstance(row, dict) and type(row.get('page')) is int:
+                intensity = row.get('craft_intensity')
+                self.page_priorities[row['page']] = (
+                    0 if intensity == 'showcase' or row.get('weight') == 'peak'
+                    else 1 if intensity == 'crafted' else 2
+                )
         self.outline_sha = outline_sha
         self.cancel_grace = float((cfg or {}).get('wave_cancel_grace_seconds', 15.0))
         self.cancel = threading.Event()
@@ -842,7 +860,8 @@ class _Author:
         folder = _path(self.job, self.dirs[page])
         folder.mkdir(parents=True, exist_ok=True)
         refresh = [self.job/name for name in ('request.json', 'outline.json', 'source-notes.md',
-                                              'deck-style.json', 'design-brief.json', 'capabilities.json')]
+                                              'deck-style.json', 'design-brief.json', 'capabilities.json',
+                                              'content-media.json')]
         stem = context_stem if context_stem is not None else f"wave-{wave['stage']:02d}"
         refresh.extend([self.seed, self.root/f'{stem}-context.json'])
         if context['contact_sheet']:
@@ -1009,6 +1028,7 @@ class _Author:
                 sw / 'art-pack.json',
                 sw / f'slide-p{p:02d}-spec.md',
                 sw / 'scout-fallback-handoff.json',
+                sw / 'page-enrichment.json',
                 sw / 'director-gate.json',
             ):
                 try:
@@ -1055,6 +1075,10 @@ class _Author:
             jobs = [(p, self._worker_args(p, wave, context, notes=notes)) for p in pages]
         self._run_jobs(jobs, len(jobs), revision_id=revision_id)
 
+    def _schedule_key(self, pair):
+        page = pair[1]
+        return self.page_priorities.get(page, 2), page
+
     def execute_pool(self, wave_page_pairs, max_workers):
         if not wave_page_pairs:
             return
@@ -1062,7 +1086,7 @@ class _Author:
 
         def jobs():
             # The coordinator takes each snapshot only when a slot is available.
-            for wave, page in wave_page_pairs:
+            for wave, page in sorted(wave_page_pairs, key=self._schedule_key):
                 self.poll()
                 stem = f'pool-p{page:02d}'
                 context = build_wave_context(self.job, self.master, self.images(), wave, self.root,
@@ -1145,7 +1169,8 @@ class _Author:
 
     def _run_spec_pools(self, scout_runner, max_workers, *, scouts, builds=(), revising=False, scout_max_workers=None):
         limits = {'build': max_workers, 'scout': max(1, scout_max_workers) if scout_max_workers else max_workers}
-        queues = {'build': deque(builds), 'scout': deque(scouts)}
+        queues = {'build': deque(sorted(builds, key=self._schedule_key)),
+                  'scout': deque(sorted(scouts, key=self._schedule_key))}
         active = {'build': {}, 'scout': {}}
         feedback = self._gate_notes() if revising else {}
         pools = {}
@@ -1208,6 +1233,7 @@ class _Author:
                                 self._accept_scout(page, future, revising=revising, original_spec=original_spec)
                                 if revising:
                                     queues['build'].append((wave, page))
+                                    queues['build'] = deque(sorted(queues['build'], key=self._schedule_key))
                         else:
                             try:
                                 self.accept(page, future.result(), None)
@@ -1438,12 +1464,12 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
         raw_pool = 0
     if type(raw_pool) is not int or raw_pool < 0:
         raise ValueError('Pool concurrency must be a non-negative integer')
-    max_workers = min(raw_pool, 10)
+    max_workers = min(raw_pool, 24)
     raw_scout = (cfg or {}).get('wave_scout_concurrency')
     if raw_scout is not None:
         if type(raw_scout) is not int or raw_scout < 1:
             raise ValueError('Scout concurrency must be a positive integer')
-        scout_workers = min(raw_scout, 12)
+        scout_workers = min(raw_scout, 24)
     else:
         scout_workers = None
     slides = (outline or {}).get('slides')
@@ -1459,11 +1485,12 @@ def run_wave_authoring(run, cfg, task, job, payload, *, outline, base_prompt, au
     outline_sha = (_digest(json.dumps(outline, sort_keys=True, ensure_ascii=False).encode())
                    if outline is not None else None)
     author = _Author(run, cfg, task, job, waves, count, reporter, slide_runner, load_locks,
-                     publish_page, on_checkpoint, fonts, outline_sha=outline_sha, with_scout=scout_runner is not None)
+                     publish_page, on_checkpoint, fonts, outline_sha=outline_sha, with_scout=scout_runner is not None,
+                     director_brief=director_brief)
     try:
         author.replay_publications()
         if scout_runner is not None:
-            author.execute_with_scout(scout_runner, gate_runner, max(1, max_workers or max_pages),
+            author.execute_with_scout(scout_runner, gate_runner, max(1, min(24, max_workers or max_pages)),
                                       scout_max_workers=scout_workers)
             author.revisions()
             return author.finish(unify_runner)

@@ -1,4 +1,4 @@
-"""Optional art direction before research, cached for the current input revision."""
+"""Optional art direction from research, cached for the current input revision."""
 import colorsys
 import json
 import re
@@ -13,6 +13,76 @@ from progress import read_scoped
 from trajectory import record
 
 FILE = 'design-brief.json'
+_RESEARCH_LIMIT = 512 * 1024
+
+
+def _research_json(job, name):
+    try:
+        value = json.loads(read_scoped(job, name, _RESEARCH_LIMIT))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _bounded_text(value, limit):
+    return value.encode('utf-8')[:limit].decode('utf-8', errors='ignore')
+
+
+def _research_outline(job):
+    outline = _research_json(job, 'outline.json')
+    if not outline:
+        return ''
+    header = {key: _bounded_text(outline[key], limit) for key, limit in (('title', 240), ('language', 50))
+              if isinstance(outline.get(key), str)}
+    rows = outline.get('slides')
+    lines = [json.dumps(header, ensure_ascii=False)]
+    for page, row in enumerate(rows if isinstance(rows, list) else [], 1):
+        if not isinstance(row, dict):
+            continue
+        card = {'page': page, **{key: _bounded_text(row[key], 240) for key in ('role', 'title', 'summary')
+                                if isinstance(row.get(key), str)}}
+        if isinstance(row.get('points'), list):
+            card['points'] = [_bounded_text(point, 96) for point in row['points'][:3] if isinstance(point, str)]
+        lines.append(json.dumps(card, ensure_ascii=False))
+    return '<research_outline>\n' + _bounded_text('\n'.join(lines), 5960) + '\n</research_outline>'
+
+
+def _job_file(job, value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        path = job / value
+        relative = path.relative_to(job)
+        if not relative.parts or '..' in relative.parts:
+            return None
+        for part in relative.parts:
+            job /= part
+            if job.is_symlink():
+                return None
+        return path if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _research_media(job, notes, images):
+    items = _research_json(job, 'content-media.json').get('items')
+    if not isinstance(items, list):
+        return
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        row = {key: _bounded_text(item[key], 240) for key in ('id', 'caption', 'kind', 'origin', 'source_url')
+               if isinstance(item.get(key), str)}
+        path = _job_file(job, item.get('file'))
+        if path is not None:
+            row['file'] = path.relative_to(job).as_posix()
+            if len(images) < 4 and path.suffix.lower() in claude_vision.MEDIA and path not in images:
+                images.append(path)
+        if row:
+            rows.append(json.dumps(row, ensure_ascii=False))
+    if rows:
+        notes.append('<content_media>\n' + _bounded_text('\n'.join(rows), 2460) + '\n</content_media>')
 
 
 def load_case_vault_summary(cfg, *, max_chars=6400):
@@ -220,21 +290,20 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
         return cached
 
     notes, images = [], []
+    outline = _research_outline(job)
+    if outline:
+        notes.append(outline)
     text_budget = 12000
     text_exts = {'.md', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml', '.rst'}
     for item in payload.get('attachments') or []:
         if not isinstance(item, dict) or not isinstance(item.get('path'), str):
             continue
-        try:
-            raw_path = job / item['path']
-            if raw_path.is_symlink():
-                continue
-            path = raw_path.resolve()
-            relative = path.relative_to(job)
-            if len(images) < 4 and path.suffix.lower() in claude_vision.MEDIA and path.is_file():
-                images.append(path)
-        except (OSError, ValueError, RuntimeError):
+        path = _job_file(job, item['path'])
+        if path is None:
             continue
+        relative = path.relative_to(job)
+        if len(images) < 4 and path.suffix.lower() in claude_vision.MEDIA and path not in images:
+            images.append(path)
         label = f"{item.get('name') or path.name} ({item.get('ext') or item.get('type') or path.suffix}): {relative}"
         notes.append(label)
         if text_budget > 0 and path.suffix.lower() in text_exts and path.is_file():
@@ -251,6 +320,7 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
                     f'{snippet}\n</untrusted_source_excerpt>'
                 )
                 text_budget = max(0, text_budget - len(body))
+    _research_media(job, notes, images)
 
     language = LANGUAGES.get(payload.get('language'), 'the deck language')
     prompt = design_prompts.build_director_prompt(payload, '\n'.join(notes), language,

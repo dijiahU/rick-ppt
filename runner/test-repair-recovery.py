@@ -190,8 +190,10 @@ class RepairRecoveryTests(unittest.TestCase):
         self.journal.checkpoint(self.job,reason='partial_outline')
         run,bridge,reporter=self.restore()
         with self.assertRaises(ReviewReached):self.execute(run,bridge,reporter)
-        self.assertEqual([(x[0],x[1]) for x in self.calls],
-                         [('content-revision-1','content-thread'),('repair-1','original-author')])
+        self.assertEqual([(x[0],x[1]) for x in self.calls[:1]],[('content-revision-1','content-thread')])
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.calls[1][0],'repair-1')
+        self.assertTrue(self.calls[1][1].startswith('new-thread-'))
         self.assert_review_round(run,2)
         self.assertIn(self.findings_name,self.journal.state['completed_stages']['content-revision-1']['artifacts'])
 
@@ -199,7 +201,8 @@ class RepairRecoveryTests(unittest.TestCase):
         self.seed(phase='content',completed=True)
         run,bridge,reporter=self.restore()
         with self.assertRaises(ReviewReached):self.execute(run,bridge,reporter)
-        self.assertEqual([(x[0],x[1]) for x in self.calls],[('repair-1','original-author')])
+        self.assertEqual([x[0] for x in self.calls],['repair-1'])
+        self.assertTrue(self.calls[0][1].startswith('new-thread-'))
         self.assert_review_round(run,2)
 
     def test_new_combined_repair_restores_partial_plan_before_reaching_review(self):

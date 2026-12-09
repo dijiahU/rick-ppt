@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -14,6 +16,7 @@ import tempfile
 import threading
 import uuid
 import zipfile
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from canvas_snapshot import native_pages
 from conversation import TaskPaused
@@ -21,6 +24,7 @@ import design_director
 import font_assets
 from office_policy import validate_delivery
 from progress import read_scoped
+from resilience import HeartbeatLost, WorkerHTTPError
 import wave_author
 
 _JOB_FONT_LOCK = threading.Lock()
@@ -31,6 +35,7 @@ _HELPER_FILES = (
     'web-media-proxy.py', 'deck-plan.json',
 )
 _REF_CATEGORIES = ('design-web', 'pinterest', 'browse')
+_ENRICHMENT = 'waves/page-enrichment.json'
 
 
 def _assert_active(cancel_event) -> None:
@@ -159,7 +164,13 @@ def _safe_copy_file(src: Path, dst: Path, *, src_root: Path | None = None,
         os.close(d_dfd)
 
 
-def _bootstrap_slide_workspace(cfg: dict, job: Path, slide_dir: Path, seed_pptx: Path) -> None:
+def _blueprint_pages(brief):
+    pages = (brief or {}).get('page_blueprint')
+    return {row['page']: row for row in (pages if isinstance(pages, list) else [])
+            if isinstance(row, dict) and type(row.get('page')) is int}
+
+
+def _bootstrap_slide_workspace(cfg: dict, job: Path, slide_dir: Path, seed_pptx: Path, *, page: int | None = None) -> None:
     """Populate proxy scripts, queues, blank seed, and read-only refs inside slide_dir."""
     _ensure_no_symlink_under(job, slide_dir, create_parents=True)
     for sub in ('exports', 'font-requests', 'media-requests', 'render-requests', 'prefetch-requests', 'tmp'):
@@ -200,6 +211,21 @@ def _bootstrap_slide_workspace(cfg: dict, job: Path, slide_dir: Path, seed_pptx:
     seed_plan = job / 'decision-plan.json'
     if seed_plan.is_file() and not (slide_dir / 'waves' / 'seed-decision-plan.json').exists():
         _safe_copy_file(seed_plan, slide_dir / 'waves' / 'seed-decision-plan.json', src_root=job, dst_root=slide_dir)
+    brief = design_director.read_director_brief(job)
+    if page is None:
+        match = re.fullmatch(r'p([0-9]{1,2})', slide_dir.name)
+        if match is not None:
+            page = int(match[1])
+    if brief is not None and page is not None:
+        sliced = {key: brief[key] for key in ('visual_direction', 'expectations', 'wrong_looks', 'subject', 'audience',
+                                            'feeling', 'narrative_arc') if key in brief}
+        pages = _blueprint_pages(brief)
+        fields = ('page', 'role', 'surface_mood', 'craft_intensity', 'accent_break', 'unique_subject')
+        sliced['page_blueprint'] = [
+            pages[number] if number == page else {key: pages[number][key] for key in fields if key in pages[number]}
+            for number in (page-1, page, page+1) if number in pages
+        ]
+        wave_author._save(slide_dir, 'design-brief.json', sliced)
     # Ensure slide_dir/fonts.conf points to slide_dir/fonts, not parent job/fonts.
     if (slide_dir / 'fonts' / 'index.json').is_file():
         font_assets.configure(slide_dir)
@@ -457,7 +483,8 @@ def _slim_pptx_bytes(cfg: dict, pptx_bytes: bytes, task_root: Path) -> bytes:
 def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_brief: dict | None,
                   wave_context: dict, skill: Path, revision_notes: str | None = None,
                   out_rel: str | None = None, art_pack: dict | None = None,
-                  spec_md: str | None = None, fallback_handoff: dict | None = None) -> str:
+                  spec_md: str | None = None, fallback_handoff: dict | None = None,
+                  enrichment: dict | None = None) -> str:
     export_target = out_rel or f'exports/slide-p{page:02d}.pptx'
     slides = (outline or {}).get('slides') or []
     slide_meta = slides[page - 1] if 1 <= page <= len(slides) else {'id': f'page-{page}', 'title': f'Slide {page}'}
@@ -573,10 +600,16 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
         f'## Target Slide Spec (from outline.json)\n{json.dumps(slide_meta, ensure_ascii=False, indent=2)}\n'
         + (f'\n## Art Director Blueprint Row for Slide {page}\n{json.dumps(bp_row, ensure_ascii=False, indent=2)}\n' if bp_row else '')
         + gate_block
+        + (f'\nRead `{_ENRICHMENT}` first for verified facts, exact source wording, PDF page locators and authentic case images. '
+           'Use verified corrections there when the draft spec or outline differs.\n'
+           if enrichment and not enrichment.get('skipped') else '')
         + f'\n## Shared Deck World & Prior-Slide Continuity\n'
         f'- Start strictly from `./blank.pptx` (1-slide seed inheriting the locked deck slide size, master, and theme fonts). '
         f'**Do NOT add a 2nd slide and do NOT change slide width/height or master theme!**\n'
-        f'- Read `deck-style.json`, `design-brief.json`, `source-notes.md`, and `fonts/index.json` first. '
+        f'- Read `deck-style.json`, the local `design-brief.json` and `fonts/index.json`. '
+        'When `source-notes.md` exceeds 10 KB, extract only the entries for this page and its sources.\n'
+        '- Read `tool-quickstart.md`; never cat the full `tool-manifest.json`. Use `jq` for individual keys when needed. '
+        'Batch related shell reads, script writes, renders and checks into as few calls as practical. Aim for 20–30 turns.\n'
         f'Reuse the deck\'s curated font pairing & canonical palette tokens (`deck-style.json`) so Slide {page} belongs seamlessly to the same publication.\n'
         + (f'- **Inspect finished peer slides FIRST**: call `read_file` on `{prior_sheet}` to match real rendered pixel lighting, '
            f'type weight/scale, margin rhythm, and avoid repeating a neighbor\'s layout skeleton!\n'
@@ -603,12 +636,13 @@ def _unify_prompt(*, master_rel: str, overview_rel: str, locked_pages: set[int],
                   digest_rel: str | None = None) -> str:
     locked_text = ', '.join(f'P{p:02d}' for p in sorted(locked_pages)) if locked_pages else 'none'
     digest_line = (
-        f'   - Also read **`{digest_rel}`** (merged summary of every slide\'s Gemini `art-pack` devices, surfaces, and parallel side-talk critique notes) so your main Art Director critique has full cross-slide memory!\n'
+        f'   - Read **`{digest_rel}`** for surfaces, layout references, devices and hero assets across pages.\n'
     ) if digest_rel else ''
     return (
         f'# Pre-Review Whole-Deck Unification Pass ({page_count} slides — Main Art Director)\n'
         f'All slides have finished across {len(waves)} narrative acts and been grafted into **`{master_rel}`**.\n'
         f'1. Call `read_file` on **`{overview_rel}`** FIRST to inspect ALL {page_count} slides side-by-side.\n'
+        '   - Read the full `design-brief.json` when present for deck-wide direction and page roles.\n'
         + digest_line
         + '2. Run **ONE focused cohesion critique pass**: submit the full overview (and key act-transition pairs) to **`pptx_design_critique` with `wait=true`** (connected to the **continuous main Art Director session**) focusing specifically on the **6 whole-deck dimensions single-slide workers cannot see alone** (apply targeted fixes and export once — do not loop endlessly on minor cosmetic tweaks):\n'
         '   - **(a) 起承转合与叙事衔接 (Narrative Arc & Flow)**: verify opening hook → rising escalation → emotional turn → breathing pause → climax → resolution genuinely read in sequence; tighten cross-page kickers/transition subtitles and remove repeated claims across neighbors;\n'
@@ -711,9 +745,9 @@ def _merge_worker_exec(run, child, *, succeeded: bool, cancel_event=None) -> Non
         run.trace.flush(force=True)
 
 
-def _read_optional_json(root: Path, rel: str) -> dict | None:
+def _read_optional_json(root: Path, rel: str, limit: int = 2 * 1024 * 1024) -> dict | None:
     try:
-        data = json.loads(read_scoped(root, rel, 2 * 1024 * 1024).decode('utf-8'))
+        data = json.loads(read_scoped(root, rel, limit))
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
@@ -823,6 +857,91 @@ def _summarize_art_pack(art_pack: dict | None) -> dict | None:
     }
 
 
+def _config_int(cfg, key, default, *, minimum=1):
+    value = cfg.get(key, default)
+    try:
+        return max(minimum, int(value)) if type(value) is not bool else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _intensity_option(cfg, key, blueprint):
+    options = cfg.get(key)
+    intensity = blueprint.get('craft_intensity')
+    if isinstance(options, dict) and isinstance(intensity, str):
+        value = options.get(intensity)
+        return value if isinstance(value, str) and value else None
+    return None
+
+
+def _content_media_for_page(media, page):
+    items = media.get('items')
+    return [item for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and isinstance(item.get('page_hints'), list)
+            and any(type(hint) is int and hint == page for hint in item['page_hints'])]
+
+
+def _source_only(*records):
+    for record in records:
+        if (record.get('source_only') is True or record.get('web_search') is False
+                or record.get('source_policy') in ('source_only', 'supplied_only') or record.get('research') == 'supplied_only'):
+            return True
+        for key in ('title', 'brief', 'purpose', 'summary', 'source_policy', 'research_needs'):
+            value = record.get(key)
+            if isinstance(value, str) and re.search(
+                    r'(?:仅|只)(?:限|用|能|许|允许|依|按|根据|基于|使用|参考|依据|核对){0,2}(?:我|用户|本次|这里)?(?:所给|提供|上传|附带|附上|给定|提交)?(?:的)?\s*(?:原稿|原文|原始材料|原始文档|附件|材料|资料|文档|文件|PDF|PPTX?|DOCX?)'
+                    r'|(?:禁止|严禁|不得|不要|不可|请勿|切勿|勿|别|不允许|无需|不准|不要去|不要再?)(?:上网|联网|连网|检索外部|搜外部|外部(?:资料|来源|搜索|检索|信息|数据)|网上(?:搜索|查找|查资料))'
+                    r'|(?:不|未)(?:联网|上网|使用外部(?:资料|来源)|搜索网络)'
+                    r'|(?:严格|完全)(?:按照|遵循|基于|依据)(?:我|所给|提供|上传)?(?:的)?\s*(?:原稿|原文|附件|PDF|材料|文档)'
+                    r'|\bsource[_ -]only\b|\b(?:no|without|do not|don\'t|never|avoid)\s+(?:search(?:ing)?\s+(?:online|the web|externally)|(?:use\s+)?(?:external|web|online|internet)\s+(?:sources?|search(?:ing)?|research|browsing|lookup))\b'
+                    r'|\b(?:use\s+only|(?:only|strictly|exclusively)\s+(?:use|rely on|based on|from))\s+(?:the\s+)?(?:supplied|provided|uploaded|original|attached)\s+(?:sources?|materials?|pdfs?|documents?|files?)\b',
+                    value, re.IGNORECASE):
+                return True
+    return False
+
+
+def _run_page_enrich(worker, cfg, slide_dir, page, slide_meta, blueprint, *, source_only, cancel_event):
+    _assert_active(cancel_event)
+    roles = ('cover', 'divider', 'section_break', 'thanks', 'thank_you', 'acknowledgments', 'acknowledgements')
+    title = str(slide_meta.get('title') or '').strip().lower().rstrip('!！。.')
+    thanks = title in ('谢谢', '致谢', '感谢观看', '感谢聆听', 'thank you', 'acknowledgments', 'acknowledgements')
+    structural = thanks or any(row.get('role') in roles for row in (slide_meta, blueprint))
+    needs = {'', 'none', 'n/a', 'no research needed', '无', '无需补查', '无需研究', '无需额外研究'}
+    if structural and all(
+            str(row.get('research_needs') or '').strip().lower().rstrip('。.') in needs
+            and not any(row.get(key) for key in ('data', 'facts', 'claims', 'evidence', 'source_requirements'))
+            for row in (slide_meta, blueprint)):
+        result = {'page': page, 'skipped': True, 'reason': 'structural_cover_or_divider'}
+        wave_author._save(slide_dir, _ENRICHMENT, result)
+        return result
+
+    scope = (
+        'Use only the supplied PDFs. Verify the exact wording and record PDF file names and physical page numbers. '
+        'No web search, downloads, external sources or invented evidence.'
+        if source_only else
+        'Verify the page’s facts and data against original material or first-party web sources. '
+        'Use web search and pptx_open_images where useful for authentic evidence and real case/product photos.'
+    )
+    prompt = (
+        f'Content verification for slide {page}. {scope}\n'
+        'Do not design the layout, select fonts, generate images or search for design references. '
+        'Read only relevant passages in source-notes.md and the original evidence. '
+        f'Save `{_ENRICHMENT}` with page={page}, verified_facts (exact claims/quotes, sources, locators), '
+        'case_images (local file or licensed source and locator), and unresolved questions. '
+        'Use compact entries and distinguish unresolved claims from verified ones.\n'
+        + json.dumps(slide_meta, ensure_ascii=False)
+    )
+    worker.phase(f'enrich-p{page:02d}', prompt, root=slide_dir, content=True, public=False, slide_worker=True,
+                 timeout=_config_int(cfg, 'wave_page_enrich_timeout_seconds', 180, minimum=30),
+                 reasoning_effort=cfg.get('wave_page_enrich_reasoning_effort', 'medium'),
+                 disable_reference_browsing=True, cancel_event=cancel_event)
+    result = _read_optional_json(slide_dir, _ENRICHMENT, 512 * 1024)
+    if result is None or type(result.get('page')) is not int or result['page'] != page:
+        result = {'page': page, 'skipped': True, 'reason': 'invalid_enrichment_output'}
+        wave_author._save(slide_dir, _ENRICHMENT, result)
+    return result
+
+
 def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                      outline: dict, base_prompt: str, author_builder, reporter,
                      art_session=None, skill: Path) -> dict:
@@ -831,18 +950,50 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
     from trajectory import record as traj_record
 
     brief = design_director.read_director_brief(job)
-    total_pages = len((outline or {}).get('slides') or []) or int(task.get('pages') or 0)
-    per_slide_timeout = int(cfg.get('wave_slide_timeout_seconds', 2400))
-    scout_timeout = int(cfg.get('wave_scout_timeout_seconds', 900))
+    blueprint = _blueprint_pages(brief)
+    raw_outline = _read_optional_json(job, 'outline.json', 512 * 1024) or {}
+    research_slides = raw_outline.get('slides')
+    planning = _read_optional_json(job, 'decision-plan.json') or {}
+    task_policy = planning.get('task')
+    task_policy = task_policy if isinstance(task_policy, dict) else {}
+    media = _read_optional_json(job, 'content-media.json', 512 * 1024) or {}
+    total_pages = len((outline or {}).get('slides') or []) or _config_int(task, 'pages', 0, minimum=0)
+    per_slide_timeout = _config_int(cfg, 'wave_slide_timeout_seconds', 2400, minimum=30)
+    scout_timeout = _config_int(cfg, 'wave_scout_timeout_seconds', 900)
     raw_gate_t = cfg.get('wave_director_gate_timeout_seconds', 420)
     try:
         gate_timeout = max(30, min(1800, int(raw_gate_t) if raw_gate_t is not None and type(raw_gate_t) is not bool else 420))
     except (TypeError, ValueError, OverflowError):
         gate_timeout = 420
-    unify_timeout = int(cfg.get('wave_unify_timeout_seconds', 1800))
+    unify_timeout = _config_int(cfg, 'wave_unify_timeout_seconds', 1800, minimum=30)
     scout_enabled = bool(cfg.get('wave_gemini_scout', True))
     prebuild_gate_enabled = bool(cfg.get('wave_prebuild_gate', True)) and scout_enabled
     slides_list = (outline or {}).get('slides') or []
+
+    def enrichment_worker(page, slide_dir, slide_meta, cancel_event):
+        worker, isolated = _make_worker_exec(run, f'enrich-p{page:02d}', slide_dir)
+        plan = blueprint.get(page, {})
+        source_only = _source_only(payload, raw_outline, slide_meta, plan, task_policy)
+        if isolated:
+            worker.cfg['_page_enrich_source_only'] = source_only
+        succeeded = False
+        try:
+            result = _run_page_enrich(worker, cfg, slide_dir, page, slide_meta, plan,
+                                      source_only=source_only, cancel_event=cancel_event)
+            succeeded = not result.get('skipped')
+            return result
+        except (TaskPaused, HeartbeatLost, WorkerHTTPError):
+            raise
+        except Exception as error:
+            _assert_active(cancel_event)
+            result = {'page': page, 'skipped': True, 'reason': 'enrichment_failed'}
+            wave_author._save(slide_dir, _ENRICHMENT, result)
+            traj_record(getattr(worker, 'trajectory', None), 'emit', 'wave.page_enrich_failed',
+                        {'page': page, 'reason': type(error).__name__})
+            return result
+        finally:
+            if isolated:
+                _merge_worker_exec(run, worker, succeeded=succeeded, cancel_event=cancel_event)
 
     qa_lock = threading.Lock()
     qa_brokers: dict[int, object] = {}
@@ -888,27 +1039,60 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
     def _run_scout_for_slide(*, page: int, slide_dir: Path, wave_context: dict, cancel_event,
                              worker_exec, revision_notes=None, gate_feedback=None):
         from gemini_art_scout import ScoutUnavailable, run_slide_art_scout
+        from claude_vision import available
         if gate_feedback is None:
             _clear_stale_scout_files(slide_dir, page)
+            saved = _ensure_no_symlink_under(slide_dir, slide_dir / _ENRICHMENT)
+            saved.unlink(missing_ok=True)
         scout_qa = _get_or_create_qa(page, slide_dir, getattr(worker_exec, 'trajectory', None))
         slide_meta = slides_list[page - 1] if 1 <= page <= len(slides_list) else {'id': f'page-{page}', 'title': f'Slide {page}'}
+        if isinstance(research_slides, list) and 1 <= page <= len(research_slides):
+            raw_slide = research_slides[page - 1]
+            if isinstance(raw_slide, dict):
+                slide_meta = {**raw_slide, **slide_meta}
         deck_style = _read_optional_json(slide_dir, 'deck-style.json')
-        rounds = 2 if gate_feedback is not None else int(cfg.get('wave_scout_max_rounds', 4))
+        rounds = 2 if gate_feedback is not None else _config_int(cfg, 'wave_scout_max_rounds', 4)
+        slot = _intensity_option(cfg, 'scout_spec_slot_by_intensity', blueprint.get(page, {}))
+        page_source_only = _source_only(payload, raw_outline, slide_meta, blueprint.get(page, {}), task_policy)
+        optional = {
+            'content_media': _content_media_for_page(media, page),
+            'spec_slot_override': slot if slot and available(cfg, slot) else None,
+            'source_only': page_source_only,
+        }
         try:
-            pack = run_slide_art_scout(
-                cfg, slide_dir, page=page, total_pages=total_pages,
-                slide_meta=slide_meta, director_brief=brief,
-                wave_context=wave_context, deck_style=deck_style,
-                revision_notes=revision_notes,
-                gate_feedback=gate_feedback,
-                max_rounds=rounds,
-                timeout_seconds=scout_timeout,
-                cancel_event=cancel_event,
-                browse_lock=None,  # Multi-tab concurrency is governed inside cdp_browser.
-                image_qa=scout_qa,
-                trajectory=getattr(worker_exec, 'trajectory', None),
-            )
-            return pack, scout_qa, None
+            params = inspect.signature(run_slide_art_scout).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = None
+                if cfg.get('wave_page_enrich', True):
+                    if gate_feedback is None:
+                        future = pool.submit(enrichment_worker, page, slide_dir, slide_meta, cancel_event)
+                    else:
+                        future = Future()
+                        future.set_result(_read_optional_json(slide_dir, _ENRICHMENT, 512 * 1024))
+                optional['enrichment_future'] = future
+                try:
+                    pack = run_slide_art_scout(
+                        cfg, slide_dir, page=page, total_pages=total_pages,
+                        slide_meta=slide_meta, director_brief=brief,
+                        wave_context=wave_context, deck_style=deck_style,
+                        revision_notes=revision_notes,
+                        gate_feedback=gate_feedback,
+                        max_rounds=rounds,
+                        timeout_seconds=scout_timeout,
+                        cancel_event=cancel_event,
+                        browse_lock=None,  # Multi-tab concurrency is governed inside cdp_browser.
+                        image_qa=scout_qa,
+                        trajectory=getattr(worker_exec, 'trajectory', None),
+                        **{key: value for key, value in optional.items() if accepts_kwargs or key in params},
+                    )
+                finally:
+                    if future is not None:
+                        future.result()
+                return pack, scout_qa, None
         except ScoutUnavailable as exc:
             reason = str(exc)[:300]
             traj_record(getattr(worker_exec, 'trajectory', None), 'emit', 'wave.scout_fallback',
@@ -919,7 +1103,7 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
 
     def scout_runner(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event, gate_feedback=None):
         _assert_active(cancel_event)
-        _bootstrap_slide_workspace(cfg, job, slide_dir, seed_pptx)
+        _bootstrap_slide_workspace(cfg, job, slide_dir, seed_pptx, page=page)
         _assert_active(cancel_event)
         phase_name = f'scout-p{page:02d}-rev' if gate_feedback is not None else f'scout-p{page:02d}'
         worker_exec, isolated = _make_worker_exec(run, phase_name, slide_dir)
@@ -979,6 +1163,7 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                     'mode': 'scout' if isinstance(pack, dict) else 'fallback',
                     'surface_type': sp.get('surface_type'),
                     'bg_hex': sp.get('bg_hex'),
+                    **(wave_author._art_pack_fields(pack) if isinstance(pack, dict) else {}),
                 })
             return director_spec_gate.run_director_spec_gate(
                 cfg, job, specs=specs, director_brief=brief,
@@ -1006,7 +1191,7 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
     def slide_runner(*, page, wave, slide_dir, seed_pptx, wave_context, cancel_event,
                      prior_thread_id=None, revision_notes=None):
         _assert_active(cancel_event)
-        _bootstrap_slide_workspace(cfg, job, slide_dir, seed_pptx)
+        _bootstrap_slide_workspace(cfg, job, slide_dir, seed_pptx, page=page)
         _assert_active(cancel_event)
         out_rel = f'exports/slide-p{page:02d}-{uuid.uuid4().hex[:8]}.pptx'
         before_snap = _snapshot_exports(slide_dir)
@@ -1041,6 +1226,8 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                 director_brief=brief, wave_context=wave_context, skill=skill,
                 revision_notes=revision_notes, out_rel=out_rel, art_pack=art_pack,
                 spec_md=spec_md, fallback_handoff=existing_handoff if art_pack is None else None,
+                enrichment=(_read_optional_json(slide_dir, _ENRICHMENT, 512 * 1024)
+                            if scout_enabled and cfg.get('wave_page_enrich', True) else None),
             )
             succeeded = False
             salvaged = None
@@ -1054,6 +1241,9 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
                     phase_kwargs['disable_reference_browsing'] = True
                 if scout_qa is not None:
                     phase_kwargs['external_image_qa'] = scout_qa
+                effort = _intensity_option(cfg, 'wave_slide_effort_by_intensity', blueprint.get(page, {}))
+                if effort is not None:
+                    phase_kwargs['reasoning_effort'] = effort
                 _, active_thread = worker_exec.phase(phase_name, prompt, **phase_kwargs)
                 succeeded = True
             except StageDeadline as deadline_exc:
@@ -1120,7 +1310,8 @@ def run_staged_waves(run, cfg: dict, task: dict, job: Path, payload: dict, *,
             skill=skill, out_rel=out_rel, digest_rel=digest_rel,
         )
         try:
-            _, unify_thread = run.phase('author-unify', prompt, root=job, public=False, timeout=unify_timeout, slide_worker=True)
+            _, unify_thread = run.phase('author-unify', prompt, root=job, public=False, timeout=unify_timeout,
+                                        slide_worker=True, reasoning_effort=cfg.get('wave_unify_reasoning_effort', 'high'))
             if unify_thread:
                 run.author_thread = unify_thread
         except StageDeadline:

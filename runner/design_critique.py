@@ -325,7 +325,8 @@ class DesignCritique:
             text = None
             _ACTIVE_CRITIQUE.last_id = None
             try:
-                reply = self._run(images, references, pages, None, report=False, checkpoint_focus=focus)
+                reply = self._run(images, references, pages, None, report=False, checkpoint_focus=focus,
+                                  call_number=call_number)
                 text = reply['contentItems'][0]['text']
             except Exception as error:  # a failed critique must never break authoring
                 text = f'Critique of pages {pages} failed ({type(error).__name__}); continue with your own render check.'
@@ -361,6 +362,7 @@ class DesignCritique:
                         self.pending.append(thread)
                         earlier = self._take_ready()
                     self.started += 1
+                    call_number = self.previous + self.started
                     self.submitted_pages.update(pages)
                     break
                 oldest = self.pending[0]
@@ -379,7 +381,7 @@ class DesignCritique:
         with self.lock:
             if self.closed:
                 return self.reply(False, 'Design critique closed for this task.')
-        return self._run(images, references, pages, self.tick, checkpoint_focus=focus)
+        return self._run(images, references, pages, self.tick, checkpoint_focus=focus, call_number=call_number)
 
     def _collect_background(self, reply):
         with self.lock:
@@ -422,7 +424,9 @@ class DesignCritique:
                 rows.append({key: value for key, value in row.items() if value})
         return json.dumps(rows, ensure_ascii=False) if rows else ''
 
-    def _run(self, images, references, pages, tick, report=True, *, checkpoint_focus=''):
+    def _run(self, images, references, pages, tick, report=True, *, checkpoint_focus='', call_number=1):
+        hard_cap = self.cfg.get('design_critique_hard_cap')
+        single_page = len(pages) == 1 and type(hard_cap) is int and hard_cap >= 0
         request = json.loads(read_scoped(self.job, 'request.json', 200000))
         brief = json.dumps({k: request.get(k) for k in ('title', 'brief', 'style', 'pages', 'language') if request.get(k)},
                            ensure_ascii=False)[:6000]
@@ -537,9 +541,11 @@ class DesignCritique:
             import claude_vision
             answer = None
             session_answer = False
+            verify = (single_page and call_number >= 2 and 'critique_verify' in (self.cfg.get('model_slots') or {})
+                      and claude_vision.available(self.cfg, 'critique_verify'))
             director = design_director.format_director_brief_for_prompt(self.job)
             director_brief = ('Art director brief (design-brief.json):\n' + director + '\n\n') if director else ''
-            if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
+            if not verify and self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
                 session_images = copies
                 session_common = common
                 if len(images) >= 2:
@@ -576,15 +582,20 @@ class DesignCritique:
             if answer is None:
                 prompt = design_prompts.build_critique_prompt(**common, brief=brief, deck_plan=deck_plan, audience_check=audience_check,
                     director_brief=director_brief)
-                if claude_vision.available(self.cfg, 'critique'):
+                for slot in (('critique_verify', 'critique') if verify else ('critique',)):
+                    if slot == 'critique' and not claude_vision.available(self.cfg, slot):
+                        continue
                     try:
-                        answer = claude_vision.ask(self.cfg, prompt, copies, slot='critique', timeout=_critique_timeout(self.cfg))
+                        answer = claude_vision.ask(self.cfg, prompt, copies, slot=slot, timeout=_critique_timeout(self.cfg),
+                                                   trajectory=self.trajectory, stage='critique')
                         if answer is not None and not str(answer.get('text') or '').strip():
                             record(self.trajectory, 'emit', 'design_critique.empty',
                                    {'id': ident, 'source': 'slot', 'seconds': answer.get('seconds')})
                             answer = None
                     except claude_vision.ClaudeUnavailable as error:
                         record(self.trajectory, 'emit', 'design_critique.fallback', {'id': ident, 'reason': str(error)})
+                    if answer is not None:
+                        break
             if answer is not None:
                 candidate_text = str(answer.get('text') or '')[:20000]
                 if candidate_text.strip():
@@ -634,5 +645,13 @@ class DesignCritique:
         if self.reporter and report:
             self.reporter.event('edited', 'Design critique returned', state='completed', category='review')
         prefix = 'ART DIRECTOR CRITIQUE\n\n' if session_answer and report else ''
-        return self.reply(True, prefix + text + '\n\nApply these instructions (edit_objects, then render and check again); carry '
-                          'deck-direction changes into all later pages.')
+        feedback = (prefix + text + '\n\nApply these instructions (edit_objects, then render and check again); carry '
+                    'deck-direction changes into all later pages.')
+        if single_page and call_number == 1 and self.cfg.get('wave_slide_critique_stop_on_pass', True):
+            passed = (re.search(r'\bFIX_NOW\*{0,2}\s*[:：]\s*\*{0,2}`?None`?\b', text, re.I)
+                      or (not re.search(r'MUST FIX|BLOCKER|必改|挡上线', text, re.I)
+                          and re.search(r'\b(?:PASS|READY)\b|通过', text, re.I)))
+            if passed:
+                feedback += ('\n\n[HOST] Round-1 visual critique passed with no blocking defects; apply any tiny polish '
+                             'if desired and finish without calling design_critique a second time.')
+        return self.reply(True, feedback)

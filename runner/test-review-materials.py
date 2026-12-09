@@ -39,7 +39,8 @@ class ReviewMaterialsTests(unittest.TestCase):
         prompt, images = prepare_review_materials(self.root, 'visual')
         self.assertIn('design-reference-images/R1.jpg', images)
         self.assertIn('reference_verdicts', prompt)
-        self.assertIn('the band is the same colour as the sky', prompt)
+        self.assertNotIn('the band is the same colour as the sky', prompt)
+        self.assertIn('the band is the same colour as the sky', (self.root/'design-references.json').read_text())
         self.assertLess(prompt.index('with the reference images hidden'), prompt.index('give reference_verdicts'))
         for word in ('sky blue', 'poster margins', 'wider crop', 'over_copied', 'clashed'):
             self.assertIn(word, prompt)
@@ -47,6 +48,39 @@ class ReviewMaterialsTests(unittest.TestCase):
         self.assertNotIn('AUTHOR SUMMARY', prompt, 'the author summary must not reach the reviewer')
         _, blind = prepare_review_materials(self.root, 'content-first')
         self.assertNotIn('design-reference-images/R1.jpg', blind)
+
+    def test_visual_prompt_keeps_counts_and_bounds_dense_evidence(self):
+        text = 'Exact visible fact. ' * 350 + 'LAST VISIBLE CLAIM'
+        clue = {'kind': 'text_near_collision', 'object': 'Heading / body', 'detail': 'Actual collision',
+                'coordinates': list(range(250))}
+        slides, reading = [], []
+        for page in range(1, 13):
+            name = f'reading-page-{page}.png'
+            body = name.encode()
+            (self.root/name).write_bytes(body)
+            reading.append({'page': page, 'path': name, 'sha256': hashlib.sha256(body).hexdigest(), 'bytes': len(body)})
+            slides.append({'page': page, 'text': text, 'object_counts': {'sp': 4},
+                           'layout_clues': [{'kind': 'zero-risk', 'risk': 0}] + [clue] * 12,
+                           'native_reveal': {'click_count': 2, 'click_objects': [{'text': 'TIMING RAW' * 100}]},
+                           'formula_inventory': {'nativeOfficeMathCount': 2, 'candidateText': ['FORMULA RAW' * 100]}})
+        self.index.update(slides=slides, reading_pages=reading)
+        self.save()
+        refs = [{'id': f'R{i}', 'take': 'Take ' + 'x' * 2000, 'leave': 'Leave ' + 'y' * 2000,
+                 'why_it_works': 'REFERENCE RAW' * 100, 'adaptation': 'Adapt ' + 'z' * 2000}
+                for i in range(12)]
+        (self.root/'design-references.json').write_text(json.dumps({'references': refs}))
+        prompt, _ = prepare_review_materials(self.root, 'visual')
+        self.assertLessEqual(len(prompt.encode()), 40_000)
+        self.assertEqual(prompt.count('Actual collision'), 96)
+        self.assertIn('"object_counts": {"sp": 4}', prompt)
+        self.assertIn('"click_count": 2', prompt)
+        self.assertIn('"nativeOfficeMathCount": 2', prompt)
+        for omitted in ('LAST VISIBLE CLAIM', 'coordinates', 'zero-risk', 'REFERENCE RAW', 'TIMING RAW', 'FORMULA RAW'):
+            self.assertNotIn(omitted, prompt)
+        for role in ('content-first', 'content-evidence'):
+            uncut, _ = prepare_review_materials(self.root, role)
+            self.assertEqual(uncut.count('LAST VISIBLE CLAIM'), 12)
+            self.assertIn('coordinates', uncut)
 
     def save(self):
         (self.root / 'review-index.json').write_text(json.dumps(self.index))

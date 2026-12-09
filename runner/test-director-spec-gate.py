@@ -38,7 +38,7 @@ class DirectorGateTest(unittest.TestCase):
             dict(page=92, severity='must_revise', issues=['不存在']),
         ])
         ask = Mock(return_value={'structured': answer, 'text': json.dumps(answer)})
-        result = self.run_gate(ask, director_brief={'tone': '纸质书'}, timeout_seconds=97)
+        result = self.run_gate(ask, director_brief={'subject': '纸质书'}, timeout_seconds=97)
         self.assertEqual(result, {
             'schema': 'rickppt-director-gate/v1', 'approved_pages': [1, 2, 3],
             'revisions': [dict(page=2, severity='note', issues=['字号'], instructions='按字阶'),
@@ -51,22 +51,27 @@ class DirectorGateTest(unittest.TestCase):
         prompt, sheets, schema, timeout = ask.call_args.args
         self.assertEqual((sheets, timeout, schema['type']), ([], 97, 'object'))
         self.assertNotIn('oneOf', schema)
-        for word in ('P08', 'Markdown 1', 'Markdown 3', '纸质书', '构图和色温', '双轨设计力度', '强视觉锚点', '克制也不等于没设计', '低质退化版式'):
+        for word in ('P08', 'Markdown 1', 'Markdown 3', '纸质书', '构图和色温', '双轨设计力度', '强视觉锚点', '低质退化版式'):
             self.assertIn(word, prompt)
         self.assertNotIn('const', json.dumps(schema))
 
-    def test_real_adapter_arguments_are_forwarded_without_network(self):
-        config = {'config-marker': True}
-        with patch.object(gate.claude_vision, 'available', return_value=True) as available, \
-             patch.object(gate.claude_vision, 'ask', return_value=verdict()) as ask:
-            result = gate.run_director_spec_gate(config, self.job, specs=[dict(page=5)],
-                                                 trajectory=self.trajectory, timeout_seconds=41)
-        available.assert_called_once_with(config, 'director')
-        self.assertEqual(result['approved_pages'], [5])
-        self.assertEqual(ask.call_args.args[0], config)
-        self.assertEqual(ask.call_args.args[2:], ([], gate.GATE_SCHEMA))
-        self.assertEqual(ask.call_args.kwargs, dict(timeout=41, slot='director', stage='director_gate',
-                                                    trajectory=self.trajectory))
+    def test_real_adapter_arguments_and_slot_fallback(self):
+        config = {'model_slots': {'director_gate': {'adapter': 'agy_cli'}}}
+        for slots, expected in [
+            (('director_gate', 'advisor', 'director'), 'director_gate'),
+            (('advisor', 'director'), 'advisor'),
+            (('director',), 'director'),
+        ]:
+            with self.subTest(slot=expected), \
+                    patch.object(gate.claude_vision, 'available', side_effect=lambda cfg, slot: slot in slots), \
+                    patch.object(gate.claude_vision, 'ask', return_value=verdict()) as ask:
+                result = gate.run_director_spec_gate(config, self.job, specs=[dict(page=5)],
+                                                     trajectory=self.trajectory, timeout_seconds=41)
+                self.assertEqual(result['approved_pages'], [5])
+                self.assertEqual(ask.call_args.args[0], config)
+                self.assertEqual(ask.call_args.args[2:], ([], gate.GATE_SCHEMA))
+                self.assertEqual(ask.call_args.kwargs, dict(timeout=41, slot=expected, stage='director_gate',
+                                                            trajectory=self.trajectory))
 
     def test_unavailable_slot_skips_model_and_writes_receipt(self):
         with patch.object(gate.claude_vision, 'available', return_value=False), \
@@ -155,21 +160,32 @@ class DirectorGateTest(unittest.TestCase):
         self.assertEqual(target.read_text(), 'untouched')
         self.trajectory.emit.assert_called_once_with('wave.director_gate_skipped', result)
 
-    def test_spec_budget_preserves_typical_deck_and_shares_space_on_overflow(self):
-        specs = [dict(page=i, title=f'Slide {i}', spec_md=chr(0x4e00+i) * 1500) for i in range(1, 13)]
+    def test_default_budget_keeps_structural_cards_and_shares_space(self):
+        specs = [dict(page=i, title=f'Slide {i}', spec_md=chr(0x4e00+i) * 3500,
+                      primary_layout_ref=f'R{i}', mandatory_devices=['grid'], hero_assets=['asset.jpg'])
+                 for i in range(1, 13)]
+        brief = {'visual_direction': {'palette_hex': {'primary': 'EEEEEE'}, 'rejected_palettes': ['OMIT']},
+                 'page_blueprint': [{'page': i, 'craft_intensity': 'crafted', 'research_needs': 'OMIT' * 1000}
+                                    for i in range(1, 13)]}
         ask = Mock(return_value=json.dumps(verdict()))
-        self.assertFalse(self.run_gate(ask, specs)['skipped'])
+        self.assertFalse(self.run_gate(ask, specs, director_brief=brief)['skipped'])
         prompt = ask.call_args.args[0]
+        self.assertLessEqual(len(prompt.encode()), 16_000)
+        self.assertNotIn('OMIT', prompt)
+        self.assertIn('EEEEEE', prompt)
+        self.assertEqual(prompt.count('crafted'), 12)
+        self.assertEqual(prompt.count('余文'), 12)
         for spec in specs:
-            self.assertIn(spec['spec_md'], prompt)
-        self.assertNotIn('余文', prompt)
+            self.assertIn(f'P{spec["page"]:02d} {spec["title"]}', prompt)
+            self.assertIn(spec['spec_md'][:30], prompt)
+            self.assertNotIn(spec['spec_md'], prompt)
+        self.assertIn('"primary_layout_ref": "R12"', prompt)
+        self.assertIn('"mandatory_devices": ["grid"]', prompt)
+        self.assertIn('"hero_assets": ["asset.jpg"]', prompt)
 
-        specs = [dict(page=1, spec_md='甲' * 1000), dict(page=2, spec_md='乙' * 80_000),
-                 dict(page=3, spec_md='丙' * 100_000)]
-        self.assertFalse(self.run_gate(ask, specs)['skipped'])
-        prompt = ask.call_args.args[0]
-        self.assertEqual([prompt.count(c) for c in '甲乙丙'], [1000, 29_500, 29_500])
-        self.assertEqual(prompt.count('余文'), 2)
+        prompt = gate._prompt({1: {'spec_md': '甲' * 100}, 2: {'spec_md': '乙' * 8000},
+                               3: {'spec_md': '丙' * 10000}}, {}, spec_budget=1000)
+        self.assertEqual([prompt.count(c) for c in '甲乙丙'], [100, 450, 450])
 
     def test_custom_spec_budget_and_over_budget_flag_with_anti_ai_checks(self):
         specs = [

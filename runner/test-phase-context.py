@@ -232,18 +232,18 @@ class Tests(unittest.TestCase):
         (self.job/'tool-quickstart.md').write_text('EXACT CURRENT QUICKSTART')
         self.assertIn('EXACT CURRENT QUICKSTART',prepared_phase_context(self.cfg,self.job,'research'))
 
-    def repair(self, *, content_required=True, content_findings=True, failed=False):
-        finding = {'severity':'required','route':'content_revision'}
+    def repair(self, *, content_required=True, content_findings=True, failed=False, repair_thread=None, fresh=True):
+        finding = {'severity':'required','route':'content_revision','pages':[2, 2, True]}
         receipt = {'content':{'findings':[finding] if content_findings else []},
-                   'visual':{'findings':[]}}
+                   'visual':{'findings':[], 'reference_verdicts':['large' * 6200], 'design_assessment':{'omit':True}}}
         path = self.job/'review-findings-1.json'
         path.write_text(json.dumps(receipt))
         (self.job/'candidate.pptx').write_bytes(b'UNTOUCHED FROZEN CANDIDATE')
-        run = SimpleNamespace(cfg=self.cfg,job=self.job,author_thread='author-context',
+        run = SimpleNamespace(cfg={**self.cfg,'repair_fresh_thread':fresh},job=self.job,author_thread='author-context',
                               recovery_plan={},seed_repair_workspace=Mock(),
                               phase=Mock(side_effect=RuntimeError('disconnect') if failed else None),
                               delivery=Mock(return_value={'path':'candidate.pptx'}),complete_phase=Mock())
-        _repair_candidate(run,'Host scope','Native author instructions',path,1,content_required=content_required)
+        _repair_candidate(run,'Host scope','Native author instructions',path,1,content_required=content_required,repair_thread=repair_thread)
         return run
 
     def test_content_and_native_correction_share_one_context_and_archive_both(self):
@@ -251,10 +251,22 @@ class Tests(unittest.TestCase):
         run.seed_repair_workspace.assert_called_once()
         self.assertEqual([call.args[0] for call in run.phase.call_args_list],['repair-1'])
         self.assertIn('Then apply those resolved corrections',run.phase.call_args.args[1])
-        self.assertEqual(run.phase.call_args.kwargs['thread'],'author-context')
+        self.assertIsNone(run.phase.call_args.kwargs['thread'])
         artifacts = run.complete_phase.call_args.args[1]
         self.assertIn('outline.json',artifacts)
         self.assertIn('source-notes.md',artifacts)
+        self.assertIn('repair-brief-1.json',artifacts)
+        self.assertIn('Read repair-brief-1.json',run.phase.call_args.args[1])
+        brief=json.loads((self.job/'repair-brief-1.json').read_bytes())
+        self.assertEqual(brief['required_pages'],[2])
+        self.assertEqual(brief['full_findings_file'],'review-findings-1.json')
+        self.assertNotIn('reference_verdicts',brief)
+        self.assertNotIn('design_assessment',brief)
+        self.assertLess((self.job/'repair-brief-1.json').stat().st_size,1024)
+
+    def test_fresh_repair_keeps_explicit_recovery_thread_and_can_opt_out(self):
+        self.assertEqual(self.repair(repair_thread='retained-repair').phase.call_args.kwargs['thread'],'retained-repair')
+        self.assertEqual(self.repair(fresh=False).phase.call_args.kwargs['thread'],'author-context')
 
     def test_resume_of_combined_repair_retains_required_content_work(self):
         run = self.repair(content_required=False)

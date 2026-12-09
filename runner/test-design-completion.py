@@ -821,7 +821,7 @@ class PolishTests(unittest.TestCase):
         self.assertEqual([n for n, _ in self.calls], ['repair-1', 'repair-2'])
         self.assertNotIn('OPEN REQUIRED FINDINGS', self.prompts[0])
         prompt = self.prompts[1]
-        self.assertIn('Read review-findings-2-', prompt)
+        self.assertIn('Read repair-brief-2.json', prompt)
         inline = json.loads(prompt.split('OPEN REQUIRED FINDINGS:\n', 1)[1].splitlines()[0])
         self.assertEqual([(f['id'], f['role']) for f in inline], [('C1', 'content'), ('F9', 'visual')])
         self.assertEqual(inline[0]['pages'], [1])
@@ -854,6 +854,14 @@ class PolishTests(unittest.TestCase):
         self.assertEqual([n for n, _ in self.calls], ['repair-1', 'repair-2'])
         self.assertIn('FINISHING POLISH', self.prompts[1])
         self.assertLessEqual(self.run.review.call_count, 3)
+
+    def test_open_report_uses_the_actual_round_count(self):
+        self.cfg['max_review_rounds'] = 2
+        self.run.review.side_effect = lambda body, rendered, packet, payload, number: self.passed(
+            body, number, required=True)
+        result, _ = self.execute()
+        self.assertEqual(self.run.review.call_count, 2)
+        self.assertIn('remained after two review rounds', Path(result['review_summary']).read_text())
 
     def test_noop_polish_delivers_reviewed_bytes_without_rereview(self):
         self.run.review.side_effect = lambda body, rendered, packet, payload, number: self.passed(body, number)

@@ -14,6 +14,7 @@ import uuid
 from PIL import Image
 
 import claude_vision
+import spot_art
 from assets import AssetImporter
 from auxiliary_tools import AuxiliaryTools
 from font_assets import publish, scoped
@@ -27,9 +28,11 @@ DEFAULT_MAX_IMAGES = 6
 MAX_IMAGES_CAP = 16
 MAX_CONCURRENT = 2
 MAX_PNG = 20 * 1024 * 1024
+MAX_PNG_PIXELS = 4096 * 4096
 ACTIVE = {'queued', 'generating', 'reviewing'}
 NOTIFIABLE = {'ready', 'needs_fallback', 'failed'}
-STYLES = ('photorealistic', 'editorial_illustration')
+STYLES = ('photorealistic', 'editorial_illustration', 'spot_art', 'custom_backdrop')
+SPOT_GRIDS = ('1x1', '2x2')
 ID = r'[0-9a-f]{32}'
 REFERENCE = r'^assets/[^/]+\.png$'
 QA_SCHEMA = {
@@ -46,7 +49,7 @@ QA_SCHEMA = {
     },
 }
 GEN_TEXT = {'request': (1, 4000), 'subject_requirement': (1, 400), 'deck_mood': (0, 400), 'page_id': (1, 64)}
-GEN_OPTIONS = {*GEN_TEXT, 'style_mode', 'reference_files', 'max_retries'}
+GEN_OPTIONS = {*GEN_TEXT, 'style_mode', 'spot_grid', 'reference_files', 'max_retries'}
 
 
 class _Cancelled(RuntimeError):
@@ -63,8 +66,12 @@ def _checked_png(data):
     if not AssetImporter.valid_png(data):
         raise ValueError('Generation requires a valid PNG of at most 20 MB')
     with io.BytesIO(data) as stream, Image.open(stream, formats=('PNG',)) as image:
+        if image.width * image.height > MAX_PNG_PIXELS:
+            raise ValueError(f'PNG exceeds pixel limit ({image.width}x{image.height})')
         image.verify()
     with io.BytesIO(data) as stream, Image.open(stream, formats=('PNG',)) as image:
+        if image.width * image.height > MAX_PNG_PIXELS:
+            raise ValueError(f'PNG exceeds pixel limit ({image.width}x{image.height})')
         image.load()
     return data
 
@@ -96,7 +103,7 @@ def _passed(review, style):
 def _candidate_rank(attempt, style):
     review = attempt['qa']
     realism = {'obviously_generated': 0, 'style_fit': 0, 'some_tells': 1, 'convincing': 2}
-    if style == 'editorial_illustration':
+    if style != 'photorealistic':
         realism['style_fit'] = 2
     return ({'mismatch': 0, 'partial': 1, 'exact': 2}[review['subject_match']],
             realism[review['realism_verdict']],
@@ -157,6 +164,7 @@ class ImageQABroker:
                          **{key: {'type': 'string', 'minLength': low, 'maxLength': high}
                             for key, (low, high) in GEN_TEXT.items()},
                          'style_mode': {'type': 'string', 'enum': list(STYLES), 'default': STYLES[0]},
+                         'spot_grid': {'type': 'string', 'enum': list(SPOT_GRIDS), 'default': SPOT_GRIDS[0]},
                          'reference_files': {'type': 'array', 'maxItems': 3,
                                              'items': {'type': 'string', 'pattern': REFERENCE}},
                          'max_retries': {'type': 'integer', 'minimum': 0, 'maximum': DEFAULT_MAX_RETRIES},
@@ -182,6 +190,8 @@ class ImageQABroker:
             result['selected_file'] = None
             result['best_candidate'] = None
             result['unreviewed_blocked'] = True
+        elif row.get('cutout_files'):
+            result['cutout_files'] = list(row['cutout_files'])
         return {**result, 'status': row['state'], 'attempt_count': len(row['attempts'])}
 
     def snapshot_summary(self) -> list[dict]:
@@ -249,11 +259,17 @@ class ImageQABroker:
         references = args.get('reference_files', [])
         if style not in STYLES or type(retries) is not int or not 0 <= retries <= DEFAULT_MAX_RETRIES:
             raise ValueError('Invalid style mode or retry count')
+        spot_grid = args.get('spot_grid', SPOT_GRIDS[0])
+        if 'spot_grid' in args and style != 'spot_art':
+            raise ValueError('spot_grid is only supported when style_mode is spot_art')
+        if spot_grid not in SPOT_GRIDS:
+            raise ValueError('Invalid spot_grid (use 1x1 or 2x2)')
         if (not isinstance(references, list) or len(references) > 3
                 or any(not isinstance(path, str) or not re.fullmatch(REFERENCE, path) for path in references)
                 or len(set(references)) != len(references)):
             raise ValueError('Use up to three distinct task-local assets/*.png references')
-        return {**values, 'style_mode': style, 'max_retries': retries, 'reference_files': references[:]}
+        extra = {'spot_grid': spot_grid} if style == 'spot_art' else {}
+        return {**values, 'style_mode': style, **extra, 'max_retries': retries, 'reference_files': references[:]}
 
     def _submit(self, args):
         values = self._submit_args(args)
@@ -313,8 +329,32 @@ class ImageQABroker:
             raise _Cancelled('Image QA cancelled')
 
     def _make_request(self, values, previous):
-        text = (f"{values['request']}\nRequired subject: {values['subject_requirement']}\n"
-                f"Visual medium: {values['style_mode']}. Generate exactly ONE single PNG image. No text or watermarks in the image.")
+        style = values['style_mode']
+        prefix = ''
+        if style == 'spot_art':
+            if values.get('spot_grid') == '2x2':
+                prefix = (
+                    'Create ONE square 1:1 isolated spot-graphic sprite sheet arranged in a clean 2x2 grid '
+                    'on a completely flat, uniform pure solid white #FFFFFF background. Zero grid lines, '
+                    'zero dividing borders, zero boxes, zero cast shadows, zero text or letters anywhere. '
+                    'Keep wide >=18% pure-white empty margins between all 4 items and around outer edges '
+                    'so each item sits cleanly inside its own quadrant. All 4 items must share one unified style.\n'
+                )
+            else:
+                prefix = (
+                    'Create ONE single isolated spot graphic, badge, or physical specimen centered on a '
+                    'completely flat, uniform pure solid white #FFFFFF background with generous >=15% '
+                    'pure-white margin on all sides. Zero background scenery, zero border/box, zero floor '
+                    'cast shadow, zero text or letters anywhere.\n'
+                )
+        elif style == 'custom_backdrop':
+            prefix = (
+                'Create ONE full-bleed 16:9 custom editorial background texture or atmospheric light field '
+                'with calm, low-clutter negative space suitable for crisp foreground slide typography. '
+                'Zero text, zero letters, zero logos, zero people, zero watermarks.\n'
+            )
+        text = (f"{prefix}{values['request']}\nRequired subject: {values['subject_requirement']}\n"
+                f"Visual medium: {style}. Generate exactly ONE single PNG image. No text or watermarks in the image.")
         if values['deck_mood']:
             text += f"\nDeck mood: {values['deck_mood']}"
         if previous:
@@ -401,6 +441,22 @@ class ImageQABroker:
                 'book spines or packaging as visible artificial tells. If any is visible, cite it in tells, '
                 'rate realism some_tells or obviously_generated by severity, and set passed=false.\n'
             )
+        elif values['style_mode'] == 'spot_art':
+            grid_note = ('Check that all 4 items occupy cleanly separated quadrants with wide pure-white gaps, '
+                         'zero dividing lines/boxes, and one cohesive art style. '
+                         if values.get('spot_grid') == '2x2' else 'Check that the single object is cleanly centered with pure-white surround. ')
+            photo_rules = (
+                'This is an isolated spot graphic/icon/specimen intended for automatic white-background cutout. '
+                + grid_note +
+                'Verify a flat uniform pure-white #FFFFFF surround, zero drop shadows/grey gradients/stray text, '
+                'and zero clipped edges. Use style_fit for crisp editorial illustrations or convincing for macro specimens.\n'
+            )
+        elif values['style_mode'] == 'custom_backdrop':
+            photo_rules = (
+                'This is a custom full-bleed slide background texture or atmosphere. Verify calm visual hierarchy '
+                'with generous copy-safe contrast space, rich natural material/light quality, and zero stray text, '
+                'logos, watermarks, or distracting central clutter. Use style_fit or convincing when appropriate.\n'
+            )
         prompt = (
             'Inspect the supplied generated image. Judge only visible evidence. Compare the exact required '
             'subject (including shape, objects and relationships), the requested medium, and the deck tone. '
@@ -429,14 +485,21 @@ class ImageQABroker:
             review['passed'] = False
         return review
 
-    def _publish_final(self, ident, attempt):
-        assets = scoped(self.job, 'assets')
-        assets.mkdir(mode=0o700, exist_ok=True)
-        name = f"generated-qa-{ident[:8]}-v{attempt['attempt']}.png"
-        relative = 'assets/' + name
+    def _prepare_publish(self, ident, attempt, *, style_mode='photorealistic', spot_grid='1x1'):
         data = read_scoped(self.job, attempt['file'], MAX_PNG)
         if hashlib.sha256(data).hexdigest() != attempt['sha256']:
             raise ValueError('Reviewed PNG changed before publication')
+        if style_mode == 'spot_art':
+            cutouts = spot_art.process_spot_sheet(data, grid=spot_grid)
+            if len(cutouts) == 1 and spot_grid == '1x1':
+                return [(f"generated-qa-{ident[:8]}-v{attempt['attempt']}.png", cutouts[0])]
+            return [(f"generated-qa-{ident[:8]}-v{attempt['attempt']}-{idx}.png", body)
+                    for idx, body in enumerate(cutouts, 1)]
+        return [(f"generated-qa-{ident[:8]}-v{attempt['attempt']}.png", data)]
+
+    def _commit_publish(self, items, *, style_mode='photorealistic'):
+        assets = scoped(self.job, 'assets')
+        assets.mkdir(mode=0o700, exist_ok=True)
         with directory_lock(assets):
             try:
                 index = json.loads(read_scoped(self.job, 'assets/index.json', 2 * 1024 * 1024))
@@ -445,18 +508,36 @@ class ImageQABroker:
             if not isinstance(index, dict) or not isinstance(index.get('images'), list):
                 raise ValueError('Invalid task asset index')
             images = index['images']
-            qa_files = [item['file'] for item in images if isinstance(item, dict) and isinstance(item.get('file'), str)
-                        and re.fullmatch(r'generated-qa-[0-9a-f]{8}-v[1-3]\.png', item['file'])]
-            if name in qa_files or scoped(self.job, relative).exists():
-                raise ValueError('Image QA asset already exists')
-            if len(qa_files) >= self.max_images:
+            qa_jobs = set()
+            existing_names = set()
+            for item in images:
+                if isinstance(item, dict) and isinstance(item.get('file'), str):
+                    existing_names.add(item['file'])
+                    m = re.fullmatch(r'(generated-qa-[0-9a-f]{8})-v[1-3](?:-[1-4])?\.png', item['file'])
+                    if m:
+                        qa_jobs.add(m.group(1))
+            if len(qa_jobs) >= self.max_images:
                 raise ValueError('Image QA publication limit reached')
-            entry = {'file': name, 'sha256': attempt['sha256'], 'source': 'built-in image generation'}
-            publish(self.job, relative, data)
-            self._write_json('assets/index.json', {**index, 'images': [*images, entry]})
+            new_entries = []
+            relatives = []
+            for name, body in items:
+                relative = 'assets/' + name
+                if name in existing_names or scoped(self.job, relative).exists():
+                    raise ValueError('Image QA asset already exists')
+                digest = hashlib.sha256(body).hexdigest()
+                entry = {'file': name, 'sha256': digest, 'source': 'built-in image generation'}
+                publish(self.job, relative, body)
+                new_entries.append(entry)
+                relatives.append(relative)
+            self._write_json('assets/index.json', {**index, 'images': [*images, *new_entries]})
             if self.importer is not None:
-                self.importer.imported[name] = entry
-        return relative
+                for entry in new_entries:
+                    self.importer.imported[entry['file']] = entry
+        return (relatives[0], relatives) if style_mode == 'spot_art' else (relatives[0], [])
+
+    def _publish_final(self, ident, attempt, *, style_mode='photorealistic', spot_grid='1x1'):
+        items = self._prepare_publish(ident, attempt, style_mode=style_mode, spot_grid=spot_grid)
+        return self._commit_publish(items, style_mode=style_mode)
 
     def _run(self, ident, values, stop):
         previous = None
@@ -513,19 +594,32 @@ class ImageQABroker:
                         row = self.jobs[ident]
                         attempts = [*row['attempts'][:-1], {**attempt, 'qa': review, 'passed': passed}]
                         self._save({**row, 'attempts': attempts})
-                        row = self.jobs[ident]
-                        if passed:
-                            selected = self._publish_final(ident, attempts[-1])
-                            self._save({**row, 'state': 'ready', 'selected_file': selected})
-                            return
-                        if draft_count >= draft_budget:
-                            best = max(attempts, key=lambda entry: _candidate_rank(entry, values['style_mode']))
-                            selected = self._publish_final(ident, best)
+                    if passed:
+                        prepared = self._prepare_publish(
+                            ident, attempts[-1], style_mode=values['style_mode'],
+                            spot_grid=values.get('spot_grid', '1x1'))
+                        with self.lock:
+                            self._check_stop(stop)
+                            row = self.jobs[ident]
+                            selected, cutouts = self._commit_publish(prepared, style_mode=values['style_mode'])
+                            extra = {'cutout_files': cutouts} if cutouts else {}
+                            self._save({**row, 'state': 'ready', 'selected_file': selected, **extra})
+                        return
+                    if draft_count >= draft_budget:
+                        best = max(attempts, key=lambda entry: _candidate_rank(entry, values['style_mode']))
+                        prepared = self._prepare_publish(
+                            ident, best, style_mode=values['style_mode'],
+                            spot_grid=values.get('spot_grid', '1x1'))
+                        with self.lock:
+                            self._check_stop(stop)
+                            row = self.jobs[ident]
+                            selected, cutouts = self._commit_publish(prepared, style_mode=values['style_mode'])
+                            extra = {'cutout_files': cutouts} if cutouts else {}
                             error = overflow_note or (None if review['fallback_plan'].strip() else 'Critique did not supply a fallback plan')
-                            self._save({**row, 'state': 'needs_fallback', 'best_candidate': selected,
+                            self._save({**row, 'state': 'needs_fallback', 'best_candidate': selected, **extra,
                                         'best_attempt': best['attempt'], 'tells': review['tells'],
                                         'fallback_plan': review['fallback_plan'], 'error': error})
-                            return
+                        return
         except _Cancelled:
             return
         except Exception as error:
@@ -534,6 +628,13 @@ class ImageQABroker:
                     self._save({**self.jobs[ident], 'state': 'failed', 'error': str(error)[:300] or type(error).__name__})
 
     def _thumbnail(self, row):
+        cutouts = row.get('cutout_files') or []
+        if cutouts and row['state'] != 'unreviewed':
+            try:
+                pngs = [read_scoped(self.job, p, MAX_PNG) for p in cutouts[:4]]
+                return spot_art.render_cutout_preview_jpeg(pngs, max_edge=900)
+            except (OSError, ValueError):
+                pass
         path = row.get('selected_file') or row.get('best_candidate')
         if path is None and row['state'] == 'unreviewed' and row['attempts']:
             path = row['attempts'][-1]['file']

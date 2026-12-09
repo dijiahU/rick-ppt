@@ -37,7 +37,8 @@ import os
 import shutil
 from pathlib import Path
 
-SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_qa', 'scout_spec', 'image_generation')
+SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_qa',
+         'scout_spec', 'image_generation', 'director_gate', 'critique_verify', 'scout_spec_fast')
 TEXT_SLOTS = tuple(s for s in SLOTS if s != 'image_generation')
 ADAPTERS = ('codex_cli', 'claude_cli', 'agy_cli', 'openai_api', 'cli')
 

@@ -113,7 +113,7 @@ class Admission(unittest.TestCase):
 
 
 class Phases(unittest.TestCase):
-    def test_real_phase_reuses_thread_and_image_channel_but_keeps_review_fresh(self):
+    def test_real_phase_continuity_keeps_review_and_repair_fresh(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory).resolve();job=root/'job';job.mkdir();review=root/'review';review.mkdir()
             for folder in (job,review):
@@ -164,7 +164,9 @@ class Phases(unittest.TestCase):
                     reviewer=run.phase('visual-1','Independent review',root=review,public=False)[1]
                     self.assertEqual(run.author_thread,author)
                     repaired=run.phase('repair-1','Apply the reviewer finding')[1]
-                    self.assertEqual((research,author,repaired),(research,)*3)
+                    self.assertEqual(research,author)
+                    self.assertNotIn(repaired,(research,reviewer))
+                    self.assertEqual(run.author_thread,repaired)
                     self.assertNotEqual(reviewer,research)
                     self.assertFalse(threads[reviewer])
                     names=[t['name'] for t in threads[research]]
@@ -179,13 +181,61 @@ class Phases(unittest.TestCase):
                     self.assertTrue(any(i['type']=='inputImage' for i in response['contentItems']))
                     projected=json.loads(response['contentItems'][0]['text'])
                     self.assertIn(hashlib.sha256((job/'subject.png').read_bytes()).hexdigest(),json.dumps(projected))
-                    missing.add(research)
+                    run.cfg['repair_fresh_thread']=False
+                    missing.add(repaired)
                     recovered=run.phase('repair-2','Recover verified saved work')[1]
                     self.assertNotEqual(recovered,research)
                     self.assertEqual(run.author_thread,recovered)
                     self.assertTrue(any(c.args[2]=='host.author_context_rebuilt' for c in receipts.call_args_list if len(c.args)>2))
                     self.assertEqual((job/'source-notes.md').read_text(),'Retained source evidence')
             finally:run.prefetch.close()
+
+
+    def test_content_only_research_and_enrichment_tools(self):
+        class Captured(Exception):
+            pass
+
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        job=Path(temp.name).resolve()
+        for name in ('media-requests','font-requests','render-requests','tmp'):
+            (job/name).mkdir()
+        cfg={'plugin':str(REPO/'pptx-agent'),'python':sys.executable,'token':'fixture',
+             '_author_context_mode':'continuous'}
+        bridge=SimpleNamespace(ROOT=job,environment=lambda _: {}, render_requests=Mock())
+        run=workflow.Execution(bridge,cfg,{'id':'fixture'},job,Mock(),Mock(),trace=Mock())
+        self.addCleanup(run.prefetch.close)
+        run.author_thread='old-author'
+        captured=[]
+
+        class Server:
+            def __init__(self,**kwargs):
+                self.config=kwargs['config']
+                self.tools=kwargs['on_tool_call']
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def start_thread(self,**kwargs):
+                captured.append((self.config,{tool['name'] for tool in kwargs.get('dynamic_tools',[])}))
+                raise Captured
+            def resume_thread(self,thread):
+                raise AssertionError(f'unexpected inherited thread {thread}')
+
+        cases=[
+            ('research',True,False,'live',{'pptx_open_images','pptx_search_sources'}),
+            ('enrich-p02',False,False,'live',{'pptx_open_images','pptx_search_sources'}),
+            ('enrich-p03',False,True,'disabled',set()),
+        ]
+        with patch.object(workflow,'AppServer',Server):
+            for name,public,source_only,web,expected in cases:
+                run.cfg['_page_enrich_source_only']=source_only
+                with self.subTest(phase=name), self.assertRaises(Captured):
+                    run.phase(name,'Verify content',public=public,slide_worker=not public,
+                              content=True,disable_reference_browsing=True,reasoning_effort='medium')
+                config,tools=captured[-1]
+                self.assertEqual(tools,expected)
+                self.assertEqual(config['web_search'],web)
+                self.assertFalse(config['features']['image_generation'])
+                self.assertEqual(config['model_reasoning_effort'],'medium')
 
 
 if __name__=='__main__':unittest.main()

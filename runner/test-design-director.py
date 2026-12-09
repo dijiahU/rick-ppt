@@ -294,28 +294,106 @@ class DirectorTests(unittest.TestCase):
             '  3. closing',
         ])
 
-    def test_workflow_runs_director_before_research_and_checkpoints_brief(self):
+    def test_workflow_runs_research_before_director_and_checkpoints_media(self):
         run = Mock(conversation=None, journal=SimpleNamespace(state={'input_revision': 4, 'inbox': {}}),
                    correction_recovery=workflow.RecoveryRoute())
         run.reusable_author.return_value = run.reusable.return_value = False
+        cfg = {**self.cfg, 'wave_authoring': True}
+        events = []
+
         def research(stage, prompt, **kwargs):
             self.assertEqual(stage, 'research')
-            self.assertIn('制图师', prompt)
-            self.assertEqual(director.read_director_brief(self.job)['director_meta']['input_revision'], 4)
-        run.phase.side_effect = research
+            self.assertTrue(kwargs['disable_reference_browsing'])
+            self.assertNotIn('制图师', prompt)
+            self.assertIn('content-media.json', prompt)
+            (self.job/'outline.json').write_text(json.dumps({'title': 'Validated outline', 'slides': [
+                {'role': 'cover', 'title': 'Survey map', 'summary': 'Compare revisions', 'points': ['A', 'B', 'C', 'D']}
+            ]}))
+            (self.job/'source-notes.md').write_text('Source evidence')
+            (self.job/'decision-plan.json').write_text('{}')
+            (self.job/'map.png').touch()
+            (self.job/'content-media.json').write_text(json.dumps({'items': [
+                {'file': 'map.png', 'caption': 'Original survey image'}
+            ]}))
+            events.append('research')
+
+        def ask(cfg, prompt, images, **kwargs):
+            events.append('director')
+            self.assertIn('<research_outline>', prompt)
+            self.assertIn('Validated outline', prompt)
+            self.assertIn('"points": ["A", "B", "C"]', prompt)
+            self.assertIn('Original survey image', prompt)
+            self.assertEqual(images, [self.job/'map.png'])
+            return self.answer
+
         class ResearchComplete(Exception):
             pass
+
+        run.phase.side_effect = research
         run.complete_phase.side_effect = ResearchComplete
         with patch.object(workflow, 'reviewed_delivery', return_value=None), \
                 patch('tool_preparation.prepare_tool_manifest', return_value=None), \
                 patch.object(workflow, 'choice_policy') as policy, patch.object(workflow, 'common_prompt', return_value=''), \
                 patch.object(workflow, 'recover_local_api_planning', return_value=False), \
-                patch.object(workflow, 'validated_planning'), patch.object(claude_vision, 'ask', return_value=self.answer), \
-                self.assertRaises(ResearchComplete):
+                patch.object(workflow, 'validated_planning', side_effect=lambda *a, **kw: events.append('validate')), \
+                patch.object(claude_vision, 'ask', side_effect=ask), self.assertRaises(ResearchComplete):
             policy.return_value.load_catalog.return_value = {'version': 4}
-            workflow._run_workflow(run, None, self.cfg, self.payload, self.job, self.payload, None, Mock())
+            workflow._run_workflow(run, None, cfg, self.payload, self.job, self.payload, None, Mock())
+        self.assertEqual(events, ['research', 'validate', 'director'])
+        self.assertEqual(director.read_director_brief(self.job)['director_meta']['input_revision'], 4)
         run.complete_phase.assert_called_once_with('research', ['outline.json', 'source-notes.md', 'decision-plan.json',
-                                                               'design-brief.json'], 'author')
+                                                               'design-brief.json', 'content-media.json'], 'author')
+
+    def test_reused_research_backfills_director_unless_override_exists(self):
+        class AuthorReached(Exception):
+            pass
+
+        task = {**self.payload, 'id': 'task', 'pages': 1}
+        run = Mock(conversation=None, journal=SimpleNamespace(state={'input_revision': 8, 'inbox': {}}),
+                   correction_recovery=workflow.RecoveryRoute())
+        run.reusable_author.return_value = False
+        run.reusable.return_value = True
+        cfg = {**self.cfg, 'state_directory': self.root/'state'}
+        (self.job/'outline.json').write_text(json.dumps({'title': 'Map', 'purpose': 'Read the map', 'slides': [
+            {'id': 'page-1', 'title': 'Map', 'summary': 'Read the map'}
+        ]}))
+        override_path = cfg['state_directory']/'task'/'director-brief-override.json'
+        for override in (False, True):
+            with self.subTest(override=override):
+                if override:
+                    override_path.parent.mkdir(parents=True)
+                    override_path.write_text('{"subject":"manual brief"}')
+                with patch.object(workflow, 'reviewed_delivery', return_value=None), \
+                        patch('tool_preparation.prepare_tool_manifest'), patch.object(workflow, 'choice_policy', return_value=None), \
+                        patch.object(workflow, 'common_prompt', return_value=''), patch.object(workflow, 'check_decisions'), \
+                        patch.object(director, 'run_director') as direct, \
+                        patch.object(workflow, 'author_prompt', side_effect=AuthorReached), self.assertRaises(AuthorReached):
+                    workflow._run_workflow_stages(run, None, cfg, task, self.job, task, None, Mock(), None)
+                if override:
+                    direct.assert_not_called()
+                    self.assertEqual(director.read_director_brief(self.job), {'subject': 'manual brief'})
+                else:
+                    direct.assert_called_once()
+                    self.assertEqual(direct.call_args.kwargs['input_revision'], 8)
+        run.phase.assert_not_called()
+
+    def test_research_inputs_are_bounded_and_symlink_safe(self):
+        (self.job/'outline.json').write_text(json.dumps({'title': '测量' * 6000, 'slides': [
+            {'title': 'Map', 'summary': 'Depth' * 4000}
+        ]}, ensure_ascii=False))
+        (self.job/'assets-real').mkdir()
+        (self.job/'assets-real'/'safe.webp').touch()
+        (self.job/'assets-link').symlink_to(self.job/'assets-real', target_is_directory=True)
+        (self.job/'content-media.json').write_text(json.dumps({'items': [
+            {'file': 'assets-link/safe.webp'}, {'file': '../escaped.png'}, {'file': 'assets-real/safe.webp'}
+        ]}))
+        self.assertLessEqual(len(director._research_outline(self.job).encode()), 6000)
+        with patch.object(claude_vision, 'ask', return_value=self.answer) as ask:
+            director.run_director(self.cfg, self.job, self.payload)
+        self.assertEqual(ask.call_args.args[2], [self.job/'assets-real/safe.webp'])
+        self.assertNotIn('assets-link/safe.webp', ask.call_args.args[1])
+        (self.job/'outline.json').write_bytes(b' ' * (512 * 1024 + 1))
+        self.assertEqual(director._research_outline(self.job), '')
 
     def test_director_schema_caps_production_waves_below_five_and_warns_on_slot_mismatch(self):
         wave_pages = design_prompts.DIRECTOR_SCHEMA['properties']['production_waves']['items']['properties']['pages']

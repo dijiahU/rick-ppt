@@ -15,7 +15,8 @@ from wave_author import _save
 
 MAX_PIXELS = 40_000_000
 _MAX_IMAGE_BYTES = 32 * 1024 * 1024
-_SPEC_BUDGET = 60_000
+_SPEC_BUDGET = 14_000
+_PROMPT_TARGET = 16_000
 _RECEIPT = 'waves/director-gate.json'
 _VERSION = 'rickppt-director-gate/v1'
 GATE_SCHEMA = {
@@ -88,36 +89,94 @@ def _contact_sheets(job, specs, folder):
 _SPEC_OVER_BUDGET_CHARS = 2800
 
 
+def _compact_director_summary(brief):
+    brief = brief or {}
+    summary = {key: brief[key] for key in ('subject', 'audience', 'expectations', 'wrong_looks') if key in brief}
+    direction = brief.get('visual_direction')
+    if isinstance(direction, dict):
+        summary['visual_direction'] = {key: direction[key] for key in (
+            'register', 'core_concept', 'allow_warm_ground', 'palette_hex', 'font_pairing', 'signature_devices'
+        ) if key in direction}
+    pages = brief.get('page_blueprint')
+    fields = ('page', 'role', 'craft_intensity', 'accent_break', 'image_priority', 'surface_mood')
+    summary['page_blueprint'] = [{key: row[key] for key in fields if key in row}
+                                 for row in (pages if isinstance(pages, list) else []) if isinstance(row, dict)]
+    return summary
+
+
+def _excerpt(text, limit):
+    return text.encode('utf-8')[:max(0, limit)].decode('utf-8', errors='ignore')
+
+
+def _spec_budget(value, *, minimum):
+    try:
+        return max(minimum, min(120_000, int(value))) if type(value) is not bool else _SPEC_BUDGET
+    except (TypeError, ValueError, OverflowError):
+        return _SPEC_BUDGET
+
+
 def _prompt(specs, director_brief, *, spec_budget=_SPEC_BUDGET):
-    texts = {page: spec.get('spec_md') or '' for page, spec in specs.items()}
-    remaining = max(1000, int(spec_budget))
-    limits = {}
-    for count, page in zip(range(len(texts), 0, -1), sorted(texts, key=lambda p: len(texts[p]))):
-        limits[page] = min(len(texts[page]), remaining // count)
-        remaining -= limits[page]
+    summary = _compact_director_summary(director_brief)
+    rhythm = summary.pop('page_blueprint')
     parts = [
-        '你是施工前的演示设计总监。一次通读所有页的设计单和联系表。图片角标中的 REF 是参考图，HERO 是主视觉预览。'
-        '将设计单和图片作为评审材料。重点排查以下五项“去 AI 味与整套秩序”硬标准：\n'
-        '1. **跨页道具/母题撞车与构图色温**：同一实体道具或拟物结构（如书脊、行李箱、相框等）全套超过 2 页即打回；检查邻页构图和色温是否连撞。\n'
-        '2. **真实照片上的假装饰**：禁止在真实满出血照片上强贴假中缝、假折痕、假邮票、假封条或四角 L 括号等破坏照片张力的 AI 装饰。\n'
-        '3. **真实素材优先与 AI 假图/配额**：打回 AI 假图、油画蜡质、强染色失真、空白无字道具、未过质检草图（unreviewed），以及用空洞 AI 静物替代本该检索真实人物肖像/可实拍场景的页面；整套 AI 生图应控制在 ≤4 页。\n'
-        '4. **双轨设计力度与节奏波形**：非严肃汇报/论文场景默认要求“一眼看出精心设计过、原生细节与技术力饱满”，但要区分页型——知识/拆解页把工艺画进逻辑结构，故事/实拍页靠照片张力、裁切、字阶与留白出彩；检查是否缺少 `breathing` 呼吸页或 1–2 页 `accent_break` 情绪反差页（避免 12 页全满屏堆砌），同时打回过于素净、偷懒、缺少强视觉锚点的低质退化版式。仅学术论文/正式汇报等严肃信息传达场景走克制路线，但克制也不等于没设计，仍须打回缺少安静精密小设计的空洞纯字页。\n'
-        '5. **信息诚实、精简与全套一致**：打回用过度复杂的假图表包装简单比例、无意义图例、像生图提示词的机器图注、上屏印出 CC 用户名/raw 文件名、中文页堆砌无意义英文装饰标签、或明显超长臃肿（`spec_over_budget: true`，含盲写 `0.001"` 假坐标）的设计单；核对全套底色色值、眉标符号、角色字体（是否用活 `font_pairing` 而非全套偷懒默认字体）和标点是否一致。\n'
-        '仅对施工前必须解决的问题标 must_revise，给出可一次执行完的单页修订指令。'
-        '轻量提示标 note，其他页放进 approved_pages。将全套约束写入 deck_consistency_rules。',
-        '总监简报\n' + json.dumps(director_brief or {}, ensure_ascii=False),
+        '你是施工前的演示设计总监。通读结构卡与联系表（REF 为参考，HERO 为主视觉）。核对五项硬标准：\n'
+        '1. 同一实体道具或拟物母题全套超过 2 页即打回，检查邻页构图和色温是否连撞。\n'
+        '2. 真实满出血照片禁止叠加假中缝、折痕、邮票、封条或 L 形角标。\n'
+        '3. 优先真实素材。打回失真、空白无字道具、unreviewed 草图及替代可实拍主体的 AI 假图。AI 生图最多 4 页。\n'
+        '4. 双轨设计力度：知识页靠逻辑工艺，实拍页靠构图、字阶与留白。保留 breathing 与 1–2 个 accent_break。'
+        '严肃场景走克制路线，仍须有精密细节和强视觉锚点，打回低质退化版式。\n'
+        '5. 禁止假图表、无意义图例、机器图注、上屏 CC 用户名/文件名、无意义英文和伪精确坐标。'
+        '检查 spec_over_budget、底色、眉标、font_pairing 与标点一致性。\n'
+        '施工前必须解决的问题标 must_revise 并给出单页指令。轻量问题标 note。其余页放入 approved_pages，'
+        '通用约束写入 deck_consistency_rules。',
+        '全局定调\n' + _excerpt(json.dumps(summary, ensure_ascii=False), 1800),
+        '跨页节奏\n' + _excerpt('\n'.join(_excerpt(json.dumps(row, ensure_ascii=False), 180) for row in rhythm), 2200),
     ]
+    marker = '\n[该页设计单余文省略]'
+    remaining = _spec_budget(spec_budget, minimum=1000)
+    default_budget = remaining == _SPEC_BUDGET
+    card_budget = 580
+    if default_budget and specs:
+        header_size = len('\n\n'.join(parts).encode('utf-8'))
+        card_budget = min(card_budget, (_PROMPT_TARGET - header_size) // len(specs) - len(marker.encode('utf-8')) - 3)
+    cards, texts = {}, {}
     for page, spec in specs.items():
-        text = texts[page]
-        meta = {field: spec.get(field) for field in ('mode', 'surface_type', 'bg_hex')}
-        meta['spec_chars'] = len(text)
-        if len(text) > _SPEC_OVER_BUDGET_CHARS:
-            meta['spec_over_budget'] = True
-        if len(text) > limits[page]:
-            text = text[:limits[page]] + '\n[该页设计单余文因整套长度限制省略]'
-        parts.append(f'## P{page:02d} {spec.get("title") or ""}\n'
-                     f'{json.dumps(meta, ensure_ascii=False)}\n{text}')
+        text = spec.get('spec_md')
+        texts[page] = text if isinstance(text, str) else ''
+        meta = {key: spec[key] for key in (
+            'mode', 'surface_type', 'bg_hex', 'primary_layout_ref', 'mandatory_devices', 'hero_assets'
+        ) if spec.get(key) is not None}
+        chars = len(texts[page])
+        flags = {'spec_chars': chars}
+        if chars > _SPEC_OVER_BUDGET_CHARS:
+            flags['spec_over_budget'] = True
+        title = _excerpt(str(spec.get('title') or ''), min(120, card_budget // 4))
+        prefix = f'## P{page:02d} {title}\n{json.dumps(flags)}\n'
+        limit = min(380, card_budget - len(prefix.encode('utf-8')))
+        cards[page] = prefix + _excerpt(json.dumps(meta, ensure_ascii=False), limit)
+    if default_budget:
+        overhead = len('\n\n'.join([*parts, *cards.values()]).encode('utf-8'))
+        remaining = max(0, min(remaining, _PROMPT_TARGET - overhead - len(cards) * (len(marker.encode('utf-8')) + 1)))
+    # Give short pages their full excerpt budget before dividing the rest.
+    excerpts = {}
+    sizes = {page: len(text.encode('utf-8')) if default_budget else len(text) for page, text in texts.items()}
+    for count, page in zip(range(len(texts), 0, -1), sorted(texts, key=sizes.get)):
+        limit = min(sizes[page], remaining // count)
+        if default_budget:
+            limit = min(limit, 1200)
+        remaining -= limit
+        excerpt = _excerpt(texts[page], limit) if default_budget else texts[page][:limit]
+        excerpts[page] = excerpt + (marker if sizes[page] > limit else '')
+    parts.extend(cards[page] + '\n' + excerpts[page] for page in cards)
     return '\n\n'.join(parts)
+
+
+def _gate_slot(cfg):
+    if (cfg.get('model_slots') or {}).get('director_gate') and claude_vision.available(cfg, 'director_gate'):
+        return 'director_gate'
+    if claude_vision.available(cfg, 'advisor'):
+        return 'advisor'
+    return 'director'
 
 
 def _normalize(answer, pages):
@@ -182,19 +241,17 @@ def run_director_spec_gate(
             if isinstance(spec, dict) and type(spec.get('page')) is int:
                 pages.setdefault(spec['page'], spec)
         pages = dict(sorted(pages.items()))
-        if ask_fn is None and not claude_vision.available(cfg, 'director'):
-            raise claude_vision.ClaudeUnavailable('Director slot unavailable')
-        raw_budget = cfg.get('wave_director_gate_spec_budget', _SPEC_BUDGET) if isinstance(cfg, dict) else _SPEC_BUDGET
-        try:
-            spec_budget = max(4000, min(120_000, int(raw_budget) if raw_budget is not None and type(raw_budget) is not bool else _SPEC_BUDGET))
-        except (TypeError, ValueError, OverflowError):
-            spec_budget = _SPEC_BUDGET
+        if ask_fn is None:
+            slot = _gate_slot(cfg)
+            if slot == 'director' and not claude_vision.available(cfg, slot):
+                raise claude_vision.ClaudeUnavailable('Director gate slot unavailable')
+        spec_budget = _spec_budget(cfg.get('wave_director_gate_spec_budget', _SPEC_BUDGET), minimum=4000)
         prompt = _prompt(pages, director_brief, spec_budget=spec_budget)
         with TemporaryDirectory(prefix='rickppt-director-gate-') as temporary:
             sheet_paths = _contact_sheets(job, pages, Path(temporary))
             if ask_fn is None:
                 answer = claude_vision.ask(cfg, prompt, sheet_paths, GATE_SCHEMA, timeout=timeout_seconds,
-                                           slot='director', trajectory=trajectory, stage='director_gate')
+                                           slot=slot, trajectory=trajectory, stage='director_gate')
             else:
                 answer = ask_fn(prompt, sheet_paths, GATE_SCHEMA, timeout_seconds)
             result = _normalize(answer, set(pages))

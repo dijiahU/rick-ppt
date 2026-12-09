@@ -471,7 +471,7 @@ class Execution:
             kwargs = {key: value for key, value in kwargs.items() if key in parameters}
         render(root, **kwargs)
 
-    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None,slide_worker=False,cancel_event=None,disable_reference_browsing=False,external_image_qa=None):
+    def phase(self,name,prompt,*,root=None,content=False,schema=None,thread=None,public=True,timeout=1200,review_attempt=None,chat_ids=(),images=(),timeout_handoff=None,slide_worker=False,cancel_event=None,disable_reference_browsing=False,external_image_qa=None,reasoning_effort=None):
         """One isolated app-server phase with continuous host brokers and steering."""
         root=Path(root or self.job);phase_id=uuid.uuid4().hex
         output='phase-'+phase_id+'.json'
@@ -481,14 +481,23 @@ class Execution:
         guarded=bool(public and self.journal and root==self.job and not chat_ids
                      and not review_attempt and not getattr(self,'review_role',None)
                      and stage_role(name) and continuity_enabled(self.cfg))
+        fresh_repair=name.startswith('repair-') and self.cfg.get('repair_fresh_thread',True)
+        content_only_research=stage_role(name)=='research' and disable_reference_browsing
         continuing=bool(continuous_author(self.cfg) and public and root==self.job and author_phase(name)
+                        and not fresh_repair and not content_only_research
                         and not schema and not chat_ids and not review_attempt and not getattr(self,'review_role',None))
         recovering=False
-        if public and self.journal and not thread and self.recovery_plan.get('next_phase')==name:
-            thread=self.recovery_plan.get('preferred_thread_id')
+        if public and self.journal and self.recovery_plan.get('next_phase')==name and (not thread or fresh_repair):
+            if not thread and not fresh_repair:
+                thread=self.recovery_plan.get('preferred_thread_id')
             self.recovery_plan={};recovering=bool(thread)
         if continuing:
-            thread=thread or self.author_thread
+            prior=self.author_thread
+            if not thread and name=='author' and self.cfg.get('wave_authoring') and self.journal:
+                saved=self.journal.state.get('completed_stages',{}).get('research') or {}
+                if prior==saved.get('thread_id'):
+                    prior=None  # The research thread was opened with content tools only.
+            thread=thread or prior
             prompt=author_context_instruction()+'\n\n'+prompt
             original_prompt=prompt
         if public and self.journal:
@@ -502,7 +511,10 @@ class Execution:
             # authors re-inspect files before every repair round.
             if thread and (recovering or not continuing or thread!=self.author_thread or same_phase):prompt+='\nThis is a resumed phase. The current working directory is authoritative. Inspect restored files and repair partial work before continuing; old absolute workspace paths may no longer be accessible. Do not replay historical shell commands blindly.'
         full_prompt=prompt
-        if compact:prompt=compact_resume(root,name,context)
+        if compact:
+            prompt=compact_resume(root,name,context)
+            if name.startswith('repair-'):
+                prompt+=f'\nRead repair-brief-{name.removeprefix("repair-")}.json for the actionable review findings.'
         delivered_path=Path(self.records)/f"{self.task['id']}-delivered-documents.json" if continuing else None
         def delivered_load():
             try:return json.loads(delivered_path.read_text())
@@ -539,8 +551,8 @@ class Execution:
             config['model_reasoning_effort']=self.cfg.get('research_reasoning_effort','high')
         if stage_role(name)=='author' and not profile and not getattr(self,'review_role',None) and self.cfg.get('author_reasoning_effort'):
             config['model_reasoning_effort']=self.cfg['author_reasoning_effort']
-        if name.startswith('repair-') and not profile and not getattr(self,'review_role',None) and self.cfg.get('repair_reasoning_effort'):
-            config['model_reasoning_effort']=self.cfg['repair_reasoning_effort']
+        if name.startswith('repair-') and reasoning_effort is None:
+            reasoning_effort=self.cfg.get('repair_reasoning_effort','high')
         if getattr(self,'review_role',None) and not profile:
             # Reviewing rendered pages against a stated standard does not need the
             # author's deep reasoning; xhigh made each pass take six minutes.
@@ -605,10 +617,13 @@ class Execution:
                 raise pump_error[0]
             return outcome
 
-        worker_media = WebMediaBroker(root, None, trajectory=self.trajectory) if (slide_worker and root != self.job) else None
+        enriching=name.startswith('enrich-p')
+        source_only=enriching and self.cfg.get('_page_enrich_source_only',False)
+        content_only=enriching or content_only_research
+        worker_media = WebMediaBroker(root, None, trajectory=self.trajectory) if (slide_worker and root != self.job and not source_only) else None
         worker_fonts = (FontBroker(root, trajectory=self.trajectory,
                                    sync_host=bool(self.cfg.get('sync_downloaded_fonts_to_host', False)))
-                        if (slide_worker and root != self.job) else None)
+                        if (slide_worker and root != self.job and not enriching) else None)
         def tick():
             now=time.monotonic()
             if cancel_event is not None and cancel_event.is_set():
@@ -624,7 +639,7 @@ class Execution:
             if slide_worker:
                 if worker_media is not None:worker_media.poll()
                 if worker_fonts is not None:worker_fonts.poll()
-                elif root==self.job:self.media.poll();self.fonts.poll()
+                elif root==self.job and not enriching:self.media.poll();self.fonts.poll()
                 return
             if public:self.media.poll();self.fonts.poll();self.reporter.poll(activity)
             else:self.reporter.flush(force=now-self.reporter.last_sent>45)
@@ -640,20 +655,20 @@ class Execution:
         from model_backend import retained_tools
         from auxiliary_tools import AuxiliaryTools,specs as auxiliary_specs,search_specs
         retained = retained_tools(profile)
-        local_search = (stage_role(name) in ('research','author') and root==self.job
-                        and not chat_ids and not getattr(self,'review_role',None) and not continuous_author(self.cfg))
+        local_search = (content_only or (stage_role(name) in ('research','author') and root==self.job
+                        and not chat_ids and not getattr(self,'review_role',None) and not continuous_author(self.cfg)))
         auxiliary=AuxiliaryTools(self.cfg,root,importer=importer,tick=tick,trajectory=self.trajectory,
-                                 reporter=self.reporter if public else None) if (retained or local_search) and not getattr(self,'review_role',None) else None
+                                 reporter=self.reporter if public else None) if not source_only and (retained or local_search) and not getattr(self,'review_role',None) else None
         is_author_root = (root==self.job or slide_worker) and not chat_ids and not getattr(self,'review_role',None)
-        eff_role = 'author' if slide_worker else stage_role(name)
+        eff_role = 'research' if enriching else 'author' if slide_worker else stage_role(name)
         from design_inputs import PageDesignInputs, TOOL as PAGE_DESIGN_TOOL, outline_pages
         page_inputs=(PageDesignInputs(self.cfg,root,self.trajectory)
-                     if (eff_role=='author' or (continuous_author(self.cfg) and eff_role=='research')) and is_author_root else None)
+                     if not content_only and (eff_role=='author' or (continuous_author(self.cfg) and eff_role=='research')) and is_author_root else None)
         page_specs=page_inputs.specs() if page_inputs else []
         from browser_sources import BrowserSources, TOOL as BROWSER_SOURCE_TOOL
         from browser_sources import direct as browser_direct, mode as browser_mode
         main_browser=(eff_role in ('research','author') and root==self.job and not slide_worker and not chat_ids
-                      and not getattr(self,'review_role',None) and browser_direct(self.cfg))
+                      and not getattr(self,'review_role',None) and not content_only and browser_direct(self.cfg))
         if main_browser:
             from browser_runtime import installed_runtime, enable_browser
             try:enable_browser(config,installed_runtime())
@@ -668,12 +683,15 @@ class Execution:
         browse=(BrowseTool(self.cfg,root,trajectory=self.trajectory)
                 if browser_mode(self.cfg)=='cdp' and eff_role in ('research','author') and is_author_root and not disable_reference_browsing else None)
         browse_specs=browse.specs() if browse else []
-        from asset_libraries import AssetLibraries, TOOLS as LIBRARY_TOOLS
+        from asset_libraries import AssetLibraries, TOOLS as LIBRARY_TOOLS, IMAGE_TOOL
         from inspiration_sources import InspirationSources, TOOL as INSPIRATION_TOOL
         library_stage=(eff_role in ('research','author') and is_author_root)
         libraries=(AssetLibraries(self.cfg,root,trajectory=self.trajectory,reporter=self.reporter if public else None)
-                   if library_stage else None)
+                   if library_stage and not source_only else None)
         library_specs=libraries.specs() if libraries else []
+        if content_only:
+            library_specs=[spec for spec in library_specs if spec['name']==IMAGE_TOOL]
+        library_tools=(IMAGE_TOOL,) if content_only else LIBRARY_TOOLS
         inspiration=InspirationSources(self.cfg,root) if (library_stage and not disable_reference_browsing) else None
         inspiration_specs=inspiration.specs() if inspiration else []
         from font_preview import FontPreview, TOOL as FONT_PREVIEW_TOOL
@@ -686,9 +704,9 @@ class Execution:
         creative_stage=(library_stage or (name.startswith('repair-') and root==self.job
                         and not chat_ids and not getattr(self,'review_role',None)))
         font_preview=(FontPreview(self.cfg,root,broker=worker_fonts or self.fonts,trajectory=self.trajectory)
-                      if creative_stage else None)
+                      if creative_stage and not content_only else None)
         font_preview_specs=font_preview.specs() if font_preview else []
-        image_qa_enabled=(creative_stage and not self.cfg.get('_single_codex')
+        image_qa_enabled=(creative_stage and not content_only and not self.cfg.get('_single_codex')
                           and not self.cfg.get('_customer_funded')
                           and not (profile or {}).get('customer_funded'))
         deck_qa_limit = _qa_bounded(self.cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
@@ -722,7 +740,7 @@ class Execution:
         reflib_specs=reflib.specs() if reflib else []
         from design_study import DesignStudy, TOOL as STUDY_TOOL
         study=(DesignStudy(self.cfg,root,trajectory=self.trajectory,art_session=phase_art_session)
-               if library_stage else None)
+               if library_stage and not content_only else None)
         reflib_specs+=study.specs() if study else []
         from design_critique import DesignCritique, TOOL as CRITIQUE_TOOL, enabled as critique_enabled
         critique = None
@@ -747,7 +765,7 @@ class Execution:
             if name.startswith('repair-'):
                 critique.grant_repair_call()
         critique_specs=critique.specs() if critique else []
-        specs=((auxiliary_specs() if retained else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+inspiration_specs+font_preview_specs+image_qa_specs+critique_specs+reflib_specs
+        specs=((auxiliary_specs() if retained and not content_only else search_specs()) if auxiliary else [])+page_specs+browser_specs+browse_specs+library_specs+inspiration_specs+font_preview_specs+image_qa_specs+critique_specs+reflib_specs
         tool_options={'dynamic_tools':specs} if specs else {}
         def with_critique_feedback(response):
             parts = []
@@ -784,7 +802,7 @@ class Execution:
                 return with_critique_feedback(page_inputs.handle(params))
             if browser_specs and params.get('tool')==BROWSER_SOURCE_TOOL:
                 return _run_pumping_renders(lambda: browser_sources.handle(params))
-            if library_specs and params.get('tool') in LIBRARY_TOOLS:
+            if library_specs and params.get('tool') in library_tools:
                 return _run_pumping_renders(lambda: libraries.handle(params))
             if inspiration_specs and params.get('tool')==INSPIRATION_TOOL:
                 return _run_pumping_renders(lambda: inspiration.handle(params))
@@ -801,7 +819,9 @@ class Execution:
                 return reflib.handle(params)
             if study and params.get('tool')==STUDY_TOOL:
                 return with_critique_feedback(_run_pumping_renders(lambda: study.handle(params)))
-            return auxiliary.handle(params) if auxiliary else AuxiliaryTools.reply(False,'This host tool is unavailable')
+            if auxiliary and (not content_only or params.get('tool')=='pptx_search_sources'):
+                return auxiliary.handle(params)
+            return AuxiliaryTools.reply(False,'This host tool is unavailable')
         def visual_sent(params,response):
             if page_specs:page_inputs.sent(params,response)
             if browser_specs:browser_sources.sent(params,response)
@@ -818,6 +838,13 @@ class Execution:
                 config.update(selected)
                 from model_slots import pin_codex_session
                 pin_codex_session(self.cfg,config)
+                if reasoning_effort is not None and not self.cfg.get('_single_codex'):
+                    config['model_reasoning_effort']=reasoning_effort
+                if content_only:
+                    config['features']['image_generation']=False
+                    config['features.image_generation']=False
+                if source_only:
+                    config['web_search']='disabled'
                 server=resources.enter_context(AppServer(cwd=root,config=config,env=env,on_event=event,on_public=public_event,tick=tick,
                            secrets=tuple(x for x in (self.cfg.get('token'),self.task.get('lease')) if x),
                            provider_env=provider_env,on_tool_call=tool_call if specs else None,
@@ -1975,10 +2002,15 @@ def run_workflow(bridge,cfg,task,job,payload,lease,reporter,trace=None,trajector
         run.fonts.close()
         try:run.media.drain(timeout=min(280,max(0,run.deadline-time.monotonic())))
         except Exception as error:record(run.trajectory,'gap','media_drain_failed',type(error).__name__)
-        try:write_json(audit_path,{'task':task['id'],'status':status,'budget':budget_summary(run.stages),'threads':run.threads,'final_review':receipt,'admin_trace':str(run.trace.path),
-            'training_grade':_training_grade_summary(receipt,run.stages),
-            'material_prefetch':[{**{k:r[k] for k in ('id','state','seconds','started_at','completed_at','calls') if k in r},
-                **r.get('payload',{})} for r in run.prefetch.status()]})
+        try:
+            audit={'task':task['id'],'status':status,'budget':budget_summary(run.stages),'threads':run.threads,'final_review':receipt,'admin_trace':str(run.trace.path),
+                   'training_grade':_training_grade_summary(receipt,run.stages),
+                   'material_prefetch':[{**{k:r[k] for k in ('id','state','seconds','started_at','completed_at','calls') if k in r},
+                       **r.get('payload',{})} for r in run.prefetch.status()]}
+            summary=getattr(cfg.get('_usage_ledger'),'summary',None)
+            if callable(summary):
+                audit['usage_totals']=summary()
+            write_json(audit_path,audit)
         finally:
             if trace is None:run.trace.close()
 
@@ -2082,8 +2114,33 @@ def _repair_gap_sheets(run, review, number, images):
         return []
 
 
+def _write_repair_brief(job, findings_path, number):
+    from design_inputs import write_plan_file
+    review=read_json(job,findings_path)
+    content,visual=(review.get(role) or {} for role in ('content','visual'))
+    content_findings=content.get('findings',[])
+    visual_findings=visual.get('findings',[])
+    brief={
+        'schema':'rickppt-repair-brief/v1',
+        'round':number,
+        'full_findings_file':Path(findings_path).name,
+        'required_pages':sorted({page for finding in (*content_findings,*visual_findings)
+                                 if finding.get('severity')=='required'
+                                 for page in finding.get('pages',[]) if type(page) is int and page>0}),
+        'content_summary':content.get('summary',''),
+        'content_findings':content_findings,
+        'presentation_findings':content.get('presentation_findings',[]),
+        'visual_summary':visual.get('summary',''),
+        'visual_findings':visual_findings,
+    }
+    name=f'repair-brief-{number}.json'
+    write_plan_file(job,name,json.dumps(brief,ensure_ascii=False).encode('utf-8'))
+    return name
+
+
 def _repair_candidate(run,base,author,findings,number,*,content_required=True,repair_thread=None):
     """The ordinary correction sequence also serves a verified recovery route."""
+    brief_name=_write_repair_brief(run.job,findings.name,number)
     seed=getattr(run,'seed_repair_workspace',None)
     if callable(seed):
         seed(findings,number)
@@ -2098,16 +2155,17 @@ def _repair_candidate(run,base,author,findings,number,*,content_required=True,re
         combined_content=needs_content_revision(read_json(run.job,findings.name))
     if content_required and not combined_content:
         content_name='content-revision-'+str(number)
-        run.phase(content_name,base+f' Read {findings.name}. Resolve content findings with genuine source reading, explanation and example improvements in source-notes.md and outline.json. Do not modify the PPT yet. Give precise content corrections for the author; publish the updated outline. Do not research or pad merely to consume budget.',content=True,timeout=1200)
+        run.phase(content_name,base+f' Read {brief_name}. Resolve content findings with genuine source reading, explanation and example improvements in source-notes.md and outline.json. Do not modify the PPT yet. Give precise content corrections for the author; publish the updated outline. Do not research or pad merely to consume budget.',content=True,timeout=1200)
         run.complete_phase(content_name,['outline.json','source-notes.md',findings.name]+(['decision-plan.json'] if (run.job/'decision-plan.json').is_file() else []),'repair-'+str(number))
     repair_name='repair-'+str(number)
-    thread=repair_thread or run.author_thread
+    fresh=run.cfg.get('repair_fresh_thread',True)
+    thread=repair_thread or (None if fresh else run.author_thread)
     plan=getattr(run,'recovery_plan',{})
-    if plan.get('next_phase')==repair_name and run.cfg.get('_local_author_slot'):
+    if not repair_thread and plan.get('next_phase')==repair_name and run.cfg.get('_local_author_slot'):
         plan['preferred_thread_id']=None
         run.author_thread=thread=None
         author+=' Continue the verified partial edits in the host repair workspace from this fresh context. Read the current revision context and the actionable findings. Check existing changes once, finish the remaining affected objects in native batches, and save the full candidate before optional polish. Do not replay old commands or repeatedly patch removed shape IDs.'
-    elif plan.get('next_phase')==repair_name and plan.get('preferred_thread_id'):
+    elif not repair_thread and plan.get('next_phase')==repair_name and plan.get('preferred_thread_id'):
         # Let phase consume the recovery plan instead of resuming the older
         # author thread merely because its unchanged export is still reusable.
         thread=None
@@ -2165,11 +2223,11 @@ def _repair_candidate(run,base,author,findings,number,*,content_required=True,re
                     'those modified pages once with wait=true (1 quick check before candidate_save) to confirm every '
                     'required fix landed and no overlap, data-height inversion, or crossing leader line was introduced.')
     handoff={'timeout_handoff':{'sha256':review['artifact_sha256'],'input_revision':review['input_revision']}} if optional or polish else {}
-    run.phase(repair_name,author+f' Read {findings.name}.'+direction+context+direct,thread=thread,
+    run.phase(repair_name,author+f' Read {brief_name} for the actionable review findings.'+direction+context+direct,thread=thread,
               timeout=design_response_timeout(run) if optional else POLISH_SECONDS if polish else 2700 if combined_content else 1800,**({'images':images} if images else {}),**handoff)
     authored=run.delivery();source=Path(authored['path'])
     relative=source.relative_to(run.job).as_posix() if source.is_absolute() else source.as_posix()
-    run.complete_phase(repair_name,['delivery.json',relative,findings.name]+(['decision-plan.json'] if (run.job/'decision-plan.json').is_file() else [])+(['outline.json','source-notes.md'] if combined_content else []),'review')
+    run.complete_phase(repair_name,['delivery.json',relative,findings.name,brief_name]+(['decision-plan.json'] if (run.job/'decision-plan.json').is_file() else [])+(['outline.json','source-notes.md'] if combined_content else []),'review')
 
 
 def reviewed_delivery(run,job):
@@ -2215,7 +2273,8 @@ def validated_planning(run,cfg,job,task,payload,base,*,required,require_variatio
             if cfg.get('plugin') and (Path(cfg['plugin'])/'skills/pptx/scripts/planning_commit.py').is_file():
                 feedback_base='Continue the existing planning context. Current host task: '+json.dumps({k:payload[k] for k in ('title','brief','pages','language','mode') if k in payload},ensure_ascii=False)+'. '
             prompt=feedback_base+' The host planning validator rejected outline.json or decision-plan.json: '+str(error)[:1800]+'. Repair only the execution record and any corresponding inconsistency within the current brief. Reuse existing evidence/outline; do not repeat research, generate new imagery or restyle supplied content to fix field names. Use the prepared tool-manifest.json if available for exact paths, interpreter and field names. Use scripts/workflow_decisions.py --template --outline outline.json to obtain the exact unselected scaffold if needed, then fill its admitted delivery fields using the tool manifest; visual descriptions remain free in v4. With planning_commit.py available, correct and resubmit the existing combined planning JSON instead of regenerating separate files. Use the exact admitted task/page/reference fields from workflow-branches.md and the current tool manifest; preserve historical records where admitted. Run the planning CLI and correct its errors; finish only after it reports ok=true. Preserve supplied facts, order, language, assets and scope.'
-            run.phase('research',prompt,content=True,thread=thread,timeout=300)
+            run.phase('research',prompt,content=True,thread=thread,timeout=300,
+                      disable_reference_browsing=bool(cfg.get('wave_authoring')))
 
 
 def recover_local_api_planning(run,cfg,job,task,payload,*,required,require_variation):
@@ -2389,17 +2448,22 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
                            {'task_id': task_id_raw, 'bytes': len(override_raw)})
             except (OSError, ValueError):
                 pass
-    if recovery.repair_round is None and not author_reusable and not research_reusable:
-        if design_director.enabled(cfg, payload) and not override_applied:
+    if recovery.repair_round is None and not author_reusable:
+        if not research_reusable:
+            run.phase('research',research_prompt(cfg,job,base,free_design=free_design),content=True,timeout=2700,
+                      disable_reference_browsing=bool(cfg.get('wave_authoring')))
+            validated_planning(run,cfg,job,task,payload,base,required=decisions_required,require_variation=require_variation)
+            read_scoped(job,'source-notes.md',2*1024*1024)
+        if (not override_applied and (not research_reusable or not (job/design_director.FILE).is_file())
+                and design_director.enabled(cfg,payload)):
             revision = run.journal.state['input_revision'] if run.journal else task.get('input_revision', 0)
             design_director.run_director(cfg, job, payload, input_revision=revision,
                                          trajectory=run.trajectory, trace=run.trace, reporter=reporter, art_session=art_session)
-        run.phase('research',research_prompt(cfg,job,base,free_design=free_design),content=True,timeout=2700)
-        planned=validated_planning(run,cfg,job,task,payload,base,required=decisions_required,require_variation=require_variation)
-        artifacts = ['outline.json','source-notes.md']+(['decision-plan.json'] if policy else [])
-        if (job / design_director.FILE).is_file():
-            artifacts.append(design_director.FILE)
-        run.complete_phase('research',artifacts,'author')
+        if not research_reusable:
+            artifacts=['outline.json','source-notes.md']
+            artifacts.extend(name for name in ('decision-plan.json',design_director.FILE,'content-media.json')
+                             if (job/name).is_file() and not (job/name).is_symlink())
+            run.complete_phase('research',artifacts,'author')
     if recovery.repair_round is None:
         outline=validate_outline(read_json(job,'outline.json',MAX_OUTLINE_BYTES),task.get('pages'));reporter.set_outline(outline);reporter.flush(force=True)
         check_decisions(cfg,job,outline,stage='planning',required=decisions_required,mode=payload.get('mode','create'),require_variation=require_variation)
@@ -2607,10 +2671,12 @@ def _run_workflow_stages(run,bridge,cfg,task,job,payload,lease,reporter,art_sess
     write_json(job/('review-receipt-'+uuid.uuid4().hex+'.json'),receipt)
     review_folder=run.records/(task['id']+'-audience-'+uuid.uuid4().hex)
     review_folder.mkdir(mode=0o700)
+    round_label={1:'one review round',2:'two review rounds',3:'three review rounds'}.get(
+        round_number,f'{round_number} review rounds')
     lines=['# Independent audience review','',f"Artifact SHA-256: {receipt['artifact_sha256']}",'',
            ('Required findings were resolved before delivery. Suggestions are optional and are retained below; they are not claimed as applied.'
             if not open_issues else
-            f'{len(open_issues)} required finding(s) remained after three review rounds and are NOT resolved; they are listed first for your confirmation. '
+            f'{len(open_issues)} required finding(s) remained after {round_label} and are NOT resolved; they are listed first for your confirmation. '
             'Suggestions are optional.'),'']
     for finding in open_issues:
         lines.extend([f"- OPEN · Pages {finding['pages']}: {finding['observation']}",'  Recommendation: '+finding['recommendation']])

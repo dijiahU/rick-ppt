@@ -17,14 +17,23 @@ is the same either way.
 """
 import base64
 import json
+import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 
+from usage_ledger import count
+
 MEDIA = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
+_LOG = logging.getLogger(__name__)
+_AGY_DISCONNECT = re.compile(r'\b(?:EOF|connection reset|broken pipe|TLS handshake timeout|i/o timeout)\b', re.I)
+_AGY_FORMAT_ERROR = re.compile(r'\b(?:format[ _]error|schema[ _]error|schema validation|invalid (?:JSON )?schema)\b', re.I)
+_AGY_RETRY_DELAYS = (2, 4)
 
 
 class ClaudeUnavailable(RuntimeError):
@@ -100,12 +109,100 @@ def _ask_cli(value, prompt, images, schema, timeout, observation=None):
             'adapter': 'cli'}
 
 
-def _ask_agy(value, prompt, images, schema, timeout, observation=None):
+def _vision_max_edge(cfg):
+    value = cfg.get('vision_stage_max_edge', 1280)
+    if not isinstance(value, bool):
+        try:
+            edge = int(value)
+            if edge >= 0:
+                return edge
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 1280
+
+
+def _stage_image_for_vision(source: Path, target_dir: Path, index: int, max_edge: int) -> Path:
+    if max_edge > 0:
+        jpeg = target_dir / f'{index:02d}-{source.stem}.jpg'
+        try:
+            from PIL import Image
+
+            with Image.open(source) as image:
+                if max(image.size) > max_edge:
+                    image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                    if 'A' in image.getbands() or 'transparency' in image.info:
+                        rgba = image.convert('RGBA')
+                        rgb = Image.new('RGB', image.size, 'white')
+                        rgb.paste(rgba, mask=rgba.getchannel('A'))
+                    else:
+                        rgb = image.convert('RGB')
+                    rgb.save(jpeg, 'JPEG', quality=80, optimize=True)
+                    return jpeg
+        except Exception:
+            with suppress(OSError):
+                jpeg.unlink(missing_ok=True)
+    target = target_dir / f'{index:02d}-{source.name}'
+    shutil.copyfile(source, target)
+    return target
+
+
+def _agy_result(stdout):
+    result = None
+    for line in (stdout or b'').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('event') == 'result':
+            result = row.get('result')
+    return result if isinstance(result, dict) else {}
+
+
+def _agy_error_detail(result):
+    return str(result.get('error') or result.get('response') or result.get('status') or '')
+
+
+def _agy_is_disconnect(result, stderr):
+    status = result.get('status')
+    if status in ('TIMEOUT', 'TIMED_OUT', 'DEADLINE_EXCEEDED'):
+        return False
+    detail = str(status or '') + '\n' + stderr
+    if status != 'SUCCESS':
+        detail += '\n' + _agy_error_detail(result)
+    return bool(_AGY_DISCONNECT.search(detail) and not _AGY_FORMAT_ERROR.search(detail))
+
+
+def _agy_usage(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    cached = count(raw.get('cache_read_tokens')) or 0
+    written = count(raw.get('cache_creation_tokens')) or 0
+    return {'input_tokens': (count(raw.get('input_tokens')) or 0) + cached + written,
+            'cached_input_tokens': cached, 'output_tokens': count(raw.get('output_tokens')) or 0,
+            'reasoning_output_tokens': count(raw.get('thinking_tokens')) or 0}
+
+
+def _record_agy(cfg, stage, model, raw, outcome, identity=None):
+    ledger = cfg.get('_usage_ledger')
+    if ledger is not None:
+        try:
+            ledger.record_agy(stage, model, raw, outcome=outcome, identity=identity, raw_usage=raw)
+        except Exception as error:
+            _LOG.warning('Unable to save agy usage receipt (%s)', type(error).__name__)
+
+
+def _ask_agy(value, prompt, images, schema, timeout, observation=None, *, cfg=None, stage='agy'):
     """Run one agy stream-json turn against copies of the selected images."""
     import model_api
 
     started = time.monotonic()
+    deadline = started + timeout
     model = value['model']
+    cfg = cfg or {}
+    max_edge = _vision_max_edge(cfg)
+    observation_identity = getattr(observation, 'identity', None)
+    identity = observation_identity.get('request_id') if isinstance(observation_identity, dict) else None
+    raw_usage = None
+    outcome = 'failed'
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'PPTX_')) and k != 'GEMINI_API_KEY'}
     try:
         with tempfile.TemporaryDirectory(prefix='pptx-agy-') as temp:
@@ -115,8 +212,7 @@ def _ask_agy(value, prompt, images, schema, timeout, observation=None):
             staged = []
             for i, image in enumerate(images):
                 source = Path(image)
-                target = work / f'{i:02d}-{source.name}'
-                shutil.copyfile(source, target)
+                target = _stage_image_for_vision(source, work, i, max_edge)
                 staged.append((source, target))
                 listed.append(f'{source.name} -> {target}')
             if listed:
@@ -138,41 +234,50 @@ def _ask_agy(value, prompt, images, schema, timeout, observation=None):
             line = json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n'
             if observation:
                 observation.prepare('agy_cli', model, prompt, schema, staged, 'host_staged_for_read')
-            done = subprocess.run(command, input=line.encode('utf-8'), capture_output=True, cwd=work,
-                                  env=env, timeout=timeout + 30)
-    except (OSError, subprocess.TimeoutExpired) as error:
+            attempt_timeout = timeout + 30
+            print_timeout = command.index('--print-timeout') + 1
+            for attempt in range(len(_AGY_RETRY_DELAYS) + 1):
+                done = subprocess.run(command, input=line.encode('utf-8'), capture_output=True, cwd=work,
+                                      env=env, timeout=attempt_timeout)
+                result = _agy_result(done.stdout)
+                raw_usage = result.get('usage')
+                stderr = done.stderr.decode('utf-8', 'replace').strip()
+                result_detail = _agy_error_detail(result)
+                if ((not done.returncode and result.get('status') == 'SUCCESS')
+                        or attempt >= len(_AGY_RETRY_DELAYS)
+                        or not _agy_is_disconnect(result, stderr)
+                        or deadline - time.monotonic() < 20):
+                    break
+                time.sleep(_AGY_RETRY_DELAYS[attempt])
+                attempt_timeout = deadline - time.monotonic()
+                if attempt_timeout <= 0:
+                    break
+                _record_agy(cfg, stage, model, raw_usage, 'failed')
+                raw_usage = None
+                command = command[:print_timeout] + [f'{max(1, int(attempt_timeout))}s'] + command[print_timeout + 1:]
+        if done.returncode or result.get('status') != 'SUCCESS':
+            if observation and result:
+                observation.finish('failed', {'text': result.get('response'), 'usage': raw_usage})
+            detail = stderr or result_detail or 'missing result'
+            raise ClaudeUnavailable(f'agy call failed (exit {done.returncode}): {detail}'[:300])
+        text = result.get('response') or ''
+        structured = result.get('structured_output')
+        if structured is None and schema is not None:
+            structured = model_api._extract_json(text)
+            if structured is None:
+                if observation:
+                    observation.finish('format_error', {'text': text, 'usage': raw_usage})
+                raise ClaudeUnavailable('agy returned no structured report')
+        outcome = 'completed'
+        return {'text': text, 'structured': structured, 'usage': _agy_usage(raw_usage), 'cost_usd': None,
+                'seconds': round(time.monotonic() - started, 1), 'model': model, 'adapter': 'agy_cli'}
+    except subprocess.TimeoutExpired as error:
+        raw_usage = _agy_result(error.output).get('usage')
+        raise ClaudeUnavailable('agy call failed: TimeoutExpired') from error
+    except OSError as error:
         raise ClaudeUnavailable(f'agy call failed: {type(error).__name__}') from error
-
-    result = None
-    for line in done.stdout.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get('event') == 'result':
-            result = row.get('result')
-    if done.returncode or not isinstance(result, dict) or result.get('status') != 'SUCCESS':
-        if observation and isinstance(result, dict):
-            observation.finish('failed', {'text': result.get('response'), 'usage': result.get('usage')})
-        detail = done.stderr.decode('utf-8', 'replace').strip()
-        if not detail and isinstance(result, dict):
-            detail = str(result.get('error') or result.get('response') or result.get('status') or '')
-        raise ClaudeUnavailable(f'agy call failed (exit {done.returncode}): {detail or "missing result"}'[:300])
-    text = result.get('response') or ''
-    structured = result.get('structured_output')
-    if structured is None and schema is not None:
-        structured = model_api._extract_json(text)
-        if structured is None:
-            if observation:
-                observation.finish('format_error', {'text': text, 'usage': result.get('usage')})
-            raise ClaudeUnavailable('agy returned no structured report')
-    raw_usage = result.get('usage') or {}
-    usage = {'input_tokens': raw_usage.get('input_tokens') or 0,
-             'cached_input_tokens': raw_usage.get('cache_read_tokens') or 0,
-             'output_tokens': raw_usage.get('output_tokens') or 0,
-             'reasoning_output_tokens': raw_usage.get('thinking_tokens') or 0}
-    return {'text': text, 'structured': structured, 'usage': usage, 'cost_usd': None,
-            'seconds': round(time.monotonic() - started, 1), 'model': model, 'adapter': 'agy_cli'}
+    finally:
+        _record_agy(cfg, stage, model, raw_usage, outcome, identity)
 
 
 def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=None,
@@ -182,7 +287,7 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
     if owned and trajectory is not None:
         observation = ExternalTurn(trajectory, stage=stage, slot=slot)
     try:
-        answer = _ask(cfg, prompt, images, schema, timeout, model, slot, observation)
+        answer = _ask(cfg, prompt, images, schema, timeout, model, slot, observation, stage=stage)
     except Exception:
         if observation:
             observation.finish('failed')
@@ -194,7 +299,7 @@ def ask(cfg, prompt, images=(), schema=None, *, timeout=360, model=None, slot=No
     return answer
 
 
-def _ask(cfg, prompt, images, schema, timeout, model, slot, observation):
+def _ask(cfg, prompt, images, schema, timeout, model, slot, observation, *, stage=None):
     """One call, answered by the slot's model when a slot is named."""
     binary = cli(cfg)
     adapter = 'claude_cli'
@@ -234,7 +339,7 @@ def _ask(cfg, prompt, images, schema, timeout, model, slot, observation):
         if adapter == 'cli':
             return _ask_cli(value, prompt, images, schema, timeout, observation)
         if adapter == 'agy_cli':
-            return _ask_agy(value, prompt, images, schema, timeout, observation)
+            return _ask_agy(value, prompt, images, schema, timeout, observation, cfg=cfg, stage=stage or slot or 'agy')
         binary = value.get('executable') or binary
         model = value.get('model') or model
     if binary is None:

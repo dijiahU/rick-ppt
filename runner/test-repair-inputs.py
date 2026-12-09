@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -109,7 +110,7 @@ class Tests(unittest.TestCase):
         findings=self.job/'review.json';findings.write_text(json.dumps(self.review))
         _repair_candidate(self.run,'Host scope','Continue author',findings,1,content_required=False)
         call=self.run.phase.call_args
-        self.assertEqual(call.kwargs['thread'],'continuing-author')
+        self.assertIsNone(call.kwargs['thread'])
         self.assertEqual(call.kwargs['timeout'],DESIGN_RESPONSE_SECONDS)
         self.assertEqual([p.name for p in call.kwargs['images']],['page-1.png'])
         with Image.open(call.kwargs['images'][0]) as image:
@@ -205,7 +206,7 @@ class Tests(unittest.TestCase):
         findings=self.job/'review.json';findings.write_text(json.dumps(self.review))
         _repair_candidate(self.run,'Host scope','Continue the same author',findings,1,content_required=False)
         call=self.run.phase.call_args
-        self.assertEqual(call.kwargs['thread'],'continuing-author')
+        self.assertIsNone(call.kwargs['thread'])
         self.assertEqual(call.kwargs['timeout'],DESIGN_RESPONSE_SECONDS)
         self.assertEqual(call.kwargs['timeout_handoff'],self.binding)
         self.assertEqual(len(call.kwargs['images']),1)
@@ -223,9 +224,11 @@ class Tests(unittest.TestCase):
                                    render_requests=lambda *a,**k:None)
         run.reporter=Mock(last_sent=0,offset=0);run.trace=Mock();run.trajectory=None
         run.images={};run.stages=[];run.logs=[];run.threads=[]
+        run._state_lock=threading.RLock()
         run.media=Mock();run.fonts=Mock();run.prefetch=Mock();run.lease=Mock()
         run.last_checkpoint=__import__('time').monotonic()
         def server(**kwargs):
+            self.assertEqual(kwargs['config']['model_reasoning_effort'],'high')
             kwargs['command']=[sys.executable,'-u','-c',fixture.FAKE_SERVER]
             return AppServer(**kwargs)
         with patch('workflow.AppServer',side_effect=server),patch('workflow.phase_time_limit',return_value=.15),\

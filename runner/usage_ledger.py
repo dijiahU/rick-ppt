@@ -1,11 +1,12 @@
 """Private, durable usage receipts. Never inferred from text or exposed to a task.
 
-API receipts are counted once per upstream response. Codex turn receipts are a
-separate, non-API series. Prices are optional host-owned contract rates, frozen
+API receipts are counted once per upstream response. Codex and Gemini turn
+receipts are separate non-API series. Prices are optional host-owned contract rates, frozen
 with each receipt; absence of a price/receipt is never represented as zero cost.
 """
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,10 @@ import time
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import urlsplit
+
+_LOG = logging.getLogger(__name__)
+AGY_USAGE_FIELDS = ('input_tokens', 'output_tokens', 'cache_read_tokens',
+                    'cache_creation_tokens', 'thinking_tokens', 'total_tokens')
 
 
 def marker(value, limit=200):
@@ -24,8 +29,24 @@ def count(value):
     return value if type(value) is int and 0 <= value <= 10**12 else None
 
 
-def normalize_usage(usage):
-    usage = usage if isinstance(usage, dict) else {}
+def normalize_usage(usage, *, exclusive_input=False):
+    if not isinstance(usage, dict) or not usage:
+        return None
+    if exclusive_input or 'cache_read_tokens' in usage or 'thinking_tokens' in usage:
+        if not usage.keys() & {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens',
+                               'thinking_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_output_tokens'}:
+            return None
+        cached = count(usage.get('cache_read_tokens', usage.get('cached_input_tokens', 0)))
+        written = count(usage.get('cache_creation_tokens', usage.get('cache_write_tokens', 0)))
+        fresh = count(usage.get('input_tokens', 0))
+        out = count(usage.get('output_tokens', 0))
+        reasoning = count(usage.get('thinking_tokens', usage.get('reasoning_output_tokens', 0)))
+        if None in (fresh, cached, written, out, reasoning):
+            return None
+        inp = fresh + cached + written
+        out = max(out, reasoning)
+        return dict(inputTokens=inp, outputTokens=out, cachedInputTokens=cached,
+                    cacheWriteTokens=written, reasoningTokens=reasoning, totalTokens=inp+out)
     inp = count(usage.get('input_tokens', usage.get('prompt_tokens')))
     out = count(usage.get('output_tokens', usage.get('completion_tokens')))
     details = usage.get('input_tokens_details', usage.get('prompt_tokens_details')) or {}
@@ -80,7 +101,7 @@ class UsageLedger:
         self.root = Path(cfg.get('state_directory', Path(__file__).parent/'state'))/task['id']/'usage'
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
-        self.send_lock = threading.Lock()
+        self.send_locks = {source: threading.Lock() for source in ('api', 'codex', 'agy')}
         self.records, self.pending = {}, {}
         self.prices = {}
         path = cfg.get('usage_pricing_file')
@@ -104,9 +125,15 @@ class UsageLedger:
                 if previous['source'] == 'api':
                     return  # Immutable upstream receipt, including its rate snapshot.
                 row['attempt'], row['stage'] = previous['attempt'], previous['stage']
+                if row['source'] == 'agy':
+                    row['model'] = previous['model']
+                    if row['rawUsage'] is None:
+                        row['rawUsage'] = previous.get('rawUsage')
                 if previous['usageStatus'] == 'reported':
                     for key in ('inputTokens','outputTokens','cachedInputTokens','cacheWriteTokens','reasoningTokens'):
                         row[key] = max(previous[key], row[key] or 0)
+                    if row['source'] == 'agy':
+                        row['inputTokens'] = max(row['inputTokens'], row['cachedInputTokens'] + row['cacheWriteTokens'])
                     row['totalTokens'] = row['inputTokens']+row['outputTokens']
                     row['usageStatus'] = 'reported'
                 if previous.get('outcome') == 'completed':
@@ -130,7 +157,7 @@ class UsageLedger:
                    provider=marker(provider, 253) or 'unknown', model=marker(model) or 'unknown',
                    protocol=protocol, usageStatus='reported' if usage else 'unavailable',
                    at=int(time.time()*1000), version=1, costMicrousd=None,
-                   costSource='not_api' if source == 'codex' else 'unpriced', priceVersion=None,
+                   costSource='unpriced' if source == 'api' else 'not_api', priceVersion=None,
                    priceSnapshot=None, serviceTier='default')
         row.update(usage or dict.fromkeys(('inputTokens', 'outputTokens', 'cachedInputTokens',
                                          'cacheWriteTokens', 'reasoningTokens', 'totalTokens')))
@@ -181,23 +208,83 @@ class UsageLedger:
             self._save(row)
         return observe
 
-    def flush(self):
-        if not self.send_lock.acquire(blocking=False):
-            return
-        try:
-            with self.lock:
-                rows = list(self.pending.values())[:25]
-            if not rows:
-                return
-            result = self.send(self.cfg, f'/api/worker/{self.task["id"]}/usage?action=usage',
-                               json.dumps({'version': 1, 'records': rows}).encode(), self.task['lease'])
-            if result.get('ok') is True:
+    def record_agy(self, stage, model, usage, *, outcome='completed', identity=None, raw_usage=None):
+        identity = 'agy:' + (uuid.uuid4().hex if identity is None or identity == '' else str(identity))
+        row = self._base(identity, stage, 'agy', 'agy_cli', model, 'agy_cli',
+                         normalize_usage(usage, exclusive_input=True))
+        row['outcome'] = outcome if outcome in ('completed', 'failed', 'incomplete', 'interrupted', 'unknown') else 'unknown'
+        raw = raw_usage if isinstance(raw_usage, dict) else {}
+        row['rawUsage'] = {key: raw[key] for key in AGY_USAGE_FIELDS if count(raw.get(key)) is not None} or None
+        self._save(row)
+
+    def summary(self) -> dict:
+        fields = {'input_tokens': 'inputTokens', 'cached_input_tokens': 'cachedInputTokens',
+                  'output_tokens': 'outputTokens', 'reasoning_tokens': 'reasoningTokens', 'total_tokens': 'totalTokens'}
+        counts = dict.fromkeys(('calls', 'reported_calls', 'uncached_input_tokens', *fields), 0)
+        families = {'codex': 'gpt', 'agy': 'gemini', 'api': 'api'}
+        totals = {family: dict(counts, unavailable_calls=0) for family in families.values()}
+        totals['api']['cost_microusd'] = None
+        groups = {}
+        dimensions = ('source', 'provider', 'model', 'stage')
+        with self.lock:
+            for row in self.records.values():
+                family = totals[families[row['source']]]
+                key = tuple(row[field] for field in dimensions)
+                group = groups.setdefault(key, {**dict(zip(dimensions, key)), **counts})
+                family['calls'] += 1
+                group['calls'] += 1
+                if row['usageStatus'] != 'reported':
+                    family['unavailable_calls'] += 1
+                    continue
+                values = {field: row[token] for field, token in fields.items()}
+                values['uncached_input_tokens'] = max(0, row['inputTokens'] - row['cachedInputTokens'] - row['cacheWriteTokens'])
+                for bucket in (family, group):
+                    bucket['reported_calls'] += 1
+                    for field, value in values.items():
+                        bucket[field] += value
+                if row['source'] == 'api' and row['costMicrousd'] is not None:
+                    family['cost_microusd'] = (family['cost_microusd'] or 0) + row['costMicrousd']
+        return {**totals, 'by_stage': [groups[key] for key in sorted(groups)]}
+
+    def flush(self, *, blocking=False, timeout=None, sources=('api', 'codex', 'agy')):
+        accepted = 0
+        deadline = (time.monotonic() + timeout) if (blocking and timeout is not None) else None
+        for source in sources:
+            lock = self.send_locks[source]
+            if blocking:
+                if deadline is not None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        continue
+                    acquired = lock.acquire(timeout=left)
+                else:
+                    acquired = lock.acquire()
+            else:
+                acquired = lock.acquire(blocking=False)
+            if not acquired:
+                continue
+            try:
+                with self.lock:
+                    rows = [row for row in self.pending.values() if row['source'] == source][:25]
+                if not rows:
+                    continue
+                try:
+                    result = self.send(self.cfg, f'/api/worker/{self.task["id"]}/usage?action=usage',
+                                       json.dumps({'version': 1, 'records': rows}).encode(), self.task['lease'])
+                except Exception as error:
+                    _LOG.debug('Usage upload for %s remains pending (%s)', source, type(error).__name__)
+                    continue
+                if not isinstance(result, dict) or result.get('ok') is not True:
+                    _LOG.debug('Usage upload for %s was not accepted and remains pending', source)
+                    continue
                 with self.lock:
                     for row in rows:
                         if self.pending.get(row['id']) == row:
                             self.pending.pop(row['id'], None)
-        finally:
-            self.send_lock.release()
+                            accepted += 1
+            finally:
+                lock.release()
+        return accepted
 
     def _loop(self):
         while not self.stop.wait(5):
@@ -206,14 +293,23 @@ class UsageLedger:
             except Exception:
                 pass  # Durable rows remain pending; telemetry never reruns a task.
 
-    def close(self):
+    def close(self, timeout=5.0):
         self.stop.set()
-        self.thread.join(timeout=1)
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        # Drain api & codex immediately using per-source locks so a slow/rejected agy upload never stalls them.
         try:
-            # Bound shutdown work; remaining host receipts replay on task resume.
-            for _ in range(8):
-                if not self.pending:
-                    break
-                self.flush()
+            for source_group in (('api', 'codex'), ('agy',)):
+                for _ in range(8):
+                    with self.lock:
+                        has_pending = any(row['source'] in source_group for row in self.pending.values())
+                    if not has_pending:
+                        break
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    accepted = self.flush(blocking=True, timeout=left, sources=source_group)
+                    if accepted <= 0:
+                        break
         except Exception:
             print('Usage upload pending; private receipts retained for recovery.', flush=True)
+        self.thread.join(timeout=max(0.05, min(1.0, deadline - time.monotonic())))

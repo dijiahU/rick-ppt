@@ -268,6 +268,15 @@ class AgyTest(unittest.TestCase):
                 cfg['model_slots']['director']['executable'] = temp
                 self.assertFalse(model_slots.available(cfg, 'director'))
 
+    def test_optional_slots_are_text_slots_with_normal_resolution(self):
+        for slot in ('director_gate', 'critique_verify', 'scout_spec_fast'):
+            with self.subTest(slot=slot):
+                self.assertIn(slot, model_slots.SLOTS)
+                self.assertIn(slot, model_slots.TEXT_SLOTS)
+                self.assertEqual(model_slots.slot_config({}, slot), {'adapter': 'codex_cli'})
+                cfg = {'model_slots': {slot: {'adapter': 'agy_cli', 'model': 'fixture', 'executable': sys.executable}}}
+                self.assertEqual(model_slots.resolve(cfg, slot)['model'], 'fixture')
+
     def test_configure_agy_writes_only_requested_slot(self):
         with tempfile.TemporaryDirectory() as temp:
             settings = Path(temp) / 'settings.json'
@@ -320,7 +329,7 @@ class AgyTest(unittest.TestCase):
         self.assertFalse(workdirs[0].exists())
         self.assertEqual((answer['text'], answer['structured'], answer['adapter'], answer['model'], answer['cost_usd']),
                          ('reply', {'picked': 2}, 'agy_cli', 'chosen', None))
-        self.assertEqual(answer['usage'], {'input_tokens': 11, 'cached_input_tokens': 7, 'output_tokens': 5,
+        self.assertEqual(answer['usage'], {'input_tokens': 18, 'cached_input_tokens': 7, 'output_tokens': 5,
                                            'reasoning_output_tokens': 3})
 
     def test_text_only_fallback_and_errors(self):

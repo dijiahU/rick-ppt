@@ -62,6 +62,7 @@ def enabled(cfg, payload=None):
 
 class ArtDirectorSession:
     def __init__(self, cfg, job, *, slot='director', trajectory=None):
+        self.cfg = cfg
         self.config = None
         self.slot = slot
         for name in dict.fromkeys((slot, 'director', 'critique', 'advisor')):
@@ -223,13 +224,16 @@ class ArtDirectorSession:
             folder = self.staging_root / f'turn-{self.seq:03d}'
             listed = []
             staged = []
+            raw = identity = None
+            outcome = 'failed'
+            ledger_stage = stage or self.slot
             try:
                 try:
                     folder.mkdir()
+                    max_edge = claude_vision._vision_max_edge(self.cfg)
                     for i, image in enumerate(images):
                         source = Path(image)
-                        target = folder / f'{i:02d}-{source.name}'
-                        shutil.copyfile(source, target)
+                        target = claude_vision._stage_image_for_vision(source, folder, i, max_edge)
                         staged.append((source, target))
                         listed.append(f'{source.name} -> {target}')
                 except OSError as error:
@@ -241,10 +245,9 @@ class ArtDirectorSession:
                               + cue + '\n'.join(listed) + '\n\n' + prompt)
                 if schema is not None:
                     prompt = claude_vision._schema_prompt(prompt, schema)
-                reconnected = corrected = False
-                usage_fields = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cache_read_tokens',
-                                'output_tokens': 'output_tokens', 'reasoning_output_tokens': 'thinking_tokens'}
-                usage = dict.fromkeys(usage_fields, 0)
+                corrected = False
+                reconnects = 0
+                usage = claude_vision._agy_usage(None)
                 retry_of = None
                 attempt_index = 0
                 phase_id = uuid.uuid4().hex
@@ -258,12 +261,12 @@ class ArtDirectorSession:
                         raise claude_vision.ClaudeUnavailable('agy turn timed out')
                     attempt_index += 1
                     observation = ExternalTurn(self.trajectory, session_id=self.session_id, retry_of=retry_of,
-                                               stage=stage, attempt_index=attempt_index, phase_id=phase_id,
+                                               stage=ledger_stage, attempt_index=attempt_index, phase_id=phase_id,
                                                slot={'curate': 'advisor', 'migrate': 'advisor', 'synthesize': 'advisor',
                                                      'realism': 'critique', 'image_qa': 'critique',
                                                      'critique': 'critique', 'director': 'director'}.get(stage, self.slot), persistent=True)
                     observation.prepare('agy_cli', self.config['model'], prompt, schema, staged, 'host_staged_for_read')
-                    retry_of = observation.identity['request_id']
+                    retry_of = identity = observation.identity['request_id']
                     try:
                         if self.process is None:
                             self._start(timeout)
@@ -277,28 +280,31 @@ class ArtDirectorSession:
                         self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
-                    except claude_vision.ClaudeUnavailable as error:
+                    except (claude_vision.ClaudeUnavailable, EOFError, OSError) as error:
                         failed = getattr(error, 'result', {})
-                        observation.finish('failed', {'text': failed.get('response'), 'usage': failed.get('usage')})
+                        raw = failed.get('usage')
+                        observation.finish('failed', {'text': failed.get('response'), 'usage': raw})
+                        transient = (isinstance(error, (EOFError, BrokenPipeError, ConnectionResetError))
+                                     or claude_vision._agy_is_disconnect(failed, str(error)))
+                        self._stop()
+                        delays = claude_vision._AGY_RETRY_DELAYS
+                        if transient and reconnects < len(delays) and turn_deadline - time.monotonic() >= 20:
+                            if self._cancel.wait(delays[reconnects]):
+                                raise SessionCancelled('agy turn cancelled')
+                            if time.monotonic() < turn_deadline:
+                                reconnects += 1
+                                record(self.trajectory, 'emit', 'art_director.reconnected',
+                                       {'stage': ledger_stage, 'conversation_id': self.conversation_id})
+                                claude_vision._record_agy(self.cfg, ledger_stage, self.config['model'], raw, 'failed', identity)
+                                raw = identity = None
+                                continue
                         self.conversation_id = None
-                        self._stop()
-                        raise
-                    except (EOFError, OSError) as error:
-                        observation.finish('failed')
-                        self._stop()
-                        if not self.conversation_id or reconnected or time.monotonic() >= turn_deadline:
-                            self.conversation_id = None
-                            raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
-                        reconnected = True
-                        record(self.trajectory, 'emit', 'art_director.reconnected',
-                               {'stage': stage, 'conversation_id': self.conversation_id})
-                        continue
+                        if isinstance(error, claude_vision.ClaudeUnavailable):
+                            raise
+                        raise claude_vision.ClaudeUnavailable(f'agy stream failed: {error}') from error
                     raw = result.get('usage')
-                    if isinstance(raw, dict):
-                        for key, source in usage_fields.items():
-                            val = raw.get(source)
-                            if type(val) in (int, float):
-                                usage[key] += val
+                    for field, value in claude_vision._agy_usage(raw).items():
+                        usage[field] += value
                     text = result.get('response') or ''
                     structured = model_api._extract_json(text) if schema is not None else None
                     valid = schema is None or structured is not None
@@ -310,6 +316,8 @@ class ArtDirectorSession:
                         self.conversation_id = None
                         self._stop()
                         raise claude_vision.ClaudeUnavailable('agy returned no JSON after one correction')
+                    claude_vision._record_agy(self.cfg, ledger_stage, self.config['model'], raw, 'failed', identity)
+                    raw = identity = None
                     prompt = claude_vision._schema_prompt('Correct your previous answer. Return only the requested JSON.', schema)
                     staged = []
                     corrected = True
@@ -318,10 +326,12 @@ class ArtDirectorSession:
                 details = {'conversation_id': self.conversation_id, 'seconds': round(time.monotonic() - started, 2),
                            'model': self.config['model'], 'usage': usage}
                 record(self.trajectory, 'emit', 'art_director.turn', {'stage': stage, 'turn': self.seq, **details})
+                outcome = 'completed'
                 return {'text': text, 'structured': structured, 'cost_usd': None, 'adapter': 'agy_cli',
                         'persistent': True, **details}
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
+                claude_vision._record_agy(self.cfg, ledger_stage, self.config['model'], raw, outcome, identity)
 
     def close(self):
         with self.lock:
