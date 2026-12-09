@@ -608,6 +608,7 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
         f'**Do NOT add a 2nd slide and do NOT change slide width/height or master theme!**\n'
         f'- Read `deck-style.json`, the local `design-brief.json` and `fonts/index.json`. '
         'When `source-notes.md` exceeds 10 KB, extract only the entries for this page and its sources.\n'
+        '- **Hard canvas-bounds & craft check**: NEVER place any text box or decorative giant numeral outside the 16:9 slide bounds (`left < 0`, `left + width > 13.33"`, `top < 0`, or `top + height > 7.5"`) — only full-bleed photos and background fills may touch canvas edges. If `waves/art-pack.json` includes `spot_art` transparent PNG cutouts (`assets/generated-qa-*.png`), embed them cleanly on the slide at natural aspect ratio without adding boxes or frames around them.\n'
         '- Read `tool-quickstart.md`; never cat the full `tool-manifest.json`. Use `jq` for individual keys when needed. '
         'Batch related shell reads, script writes, renders and checks into as few calls as practical. Aim for 20–30 turns.\n'
         f'Reuse the deck\'s curated font pairing & canonical palette tokens (`deck-style.json`) so Slide {page} belongs seamlessly to the same publication.\n'
