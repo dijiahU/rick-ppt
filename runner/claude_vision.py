@@ -121,15 +121,28 @@ def _vision_max_edge(cfg):
     return 1280
 
 
+_MULTI_TILE_SHEET_RE = re.compile(
+    r'^(?:visual-(?:pages|focus|overview|states|before|refs)|critique-(?:pages|refs)|'
+    r'overview-group|director-gate|gap-page|(?:native-)?state-contact|page-contact|contact-sheet|contact-\d+)(?:[-_.\d]|$)',
+    re.IGNORECASE,
+)
+_COLLAGE_STAGE_MAX_EDGE = 2880
+
+
+def _is_multi_tile_sheet(source: Path) -> bool:
+    return bool(_MULTI_TILE_SHEET_RE.match(source.name))
+
+
 def _stage_image_for_vision(source: Path, target_dir: Path, index: int, max_edge: int) -> Path:
-    if max_edge > 0:
+    effective_edge = max(max_edge, _COLLAGE_STAGE_MAX_EDGE) if (max_edge > 0 and _is_multi_tile_sheet(source)) else max_edge
+    if effective_edge > 0:
         jpeg = target_dir / f'{index:02d}-{source.stem}.jpg'
         try:
             from PIL import Image
 
             with Image.open(source) as image:
-                if max(image.size) > max_edge:
-                    image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                if max(image.size) > effective_edge:
+                    image.thumbnail((effective_edge, effective_edge), Image.Resampling.LANCZOS)
                     if 'A' in image.getbands() or 'transparency' in image.info:
                         rgba = image.convert('RGBA')
                         rgb = Image.new('RGB', image.size, 'white')

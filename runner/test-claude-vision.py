@@ -56,6 +56,27 @@ class GeminiVisionTests(unittest.TestCase):
         self.assertEqual((saved['stage'], saved['outcome'], saved['inputTokens']), ('critique', 'completed', 40))
         self.assertEqual(saved['rawUsage'], RAW)
 
+    def test_multi_tile_collages_preserve_detail_above_single_image_cap(self):
+        target = self.root / 'collage-staging'
+        target.mkdir()
+        for name, size in [
+            ('visual-pages-1.jpg', (1920, 1136)),
+            ('critique-pages-1.jpg', (2880, 1136)),
+            ('director-gate-1.jpg', (1664, 792)),
+            ('gap-page-5.jpg', (2418, 712)),
+            ('native-state-contact-1.jpg', (1920, 1080)),
+        ]:
+            source = self.root / name
+            Image.new('RGB', size, 'white').save(source, 'JPEG', quality=92)
+            staged = vision._stage_image_for_vision(source, target, 1, 1280)
+            with Image.open(staged) as image:
+                self.assertEqual(image.size, size, f'{name} should not be crushed down to 1280px')
+        oversized = self.root / 'visual-pages-2.jpg'
+        Image.new('RGB', (4000, 2000), 'white').save(oversized, 'JPEG', quality=92)
+        staged_big = vision._stage_image_for_vision(oversized, target, 2, 1280)
+        with Image.open(staged_big) as image:
+            self.assertEqual(image.size, (2880, 1440))
+
     def test_disabled_and_failed_resize_copy_original_bytes(self):
         source = self.root / 'large.png'
         Image.new('RGB', (50, 25), 'red').save(source)
