@@ -732,7 +732,12 @@ def _render_round(root, folder, rows, check, *, thumbnail_single=False):
                     if thumbnail_single:
                         with Image.open(io.BytesIO(body)) as image, io.BytesIO() as preview:
                             image.thumbnail((900, 900))
-                            image.convert('RGB').save(preview, 'JPEG', quality=87)
+                            if 'A' in image.getbands() or 'transparency' in image.info:
+                                rgba = image.convert('RGBA')
+                                rgb = Image.alpha_composite(Image.new('RGBA', rgba.size, 'white'), rgba).convert('RGB')
+                            else:
+                                rgb = image.convert('RGB')
+                            rgb.save(preview, 'JPEG', quality=87)
                             body, suffix = preview.getvalue(), '.jpg'
                     paths.append(_attachment(root, folder, f'candidate-{offset+1}', suffix, body))
                 else:
@@ -1369,7 +1374,7 @@ def run_slide_art_scout(
                                       enrichment=enrichment, content_media=content_media,
                                       spec_slot_override=spec_slot_override)
                 pack['spec_chars'] = len(pack['build_spec_md'])
-                pack['spec_over_budget'] = pack['spec_chars'] > 2800
+                pack['spec_over_budget'] = pack['spec_chars'] > 3800
                 by = f"{reply.get('adapter') or 'agy_cli'}:{reply.get('model') or 'gemini-4-neon-high'}"
                 documents, = _wait([pool.submit(_study_documents, root, pack, by, research.sheets)], check)
                 _publish(root, {**documents, pack['spec_file']: pack['build_spec_md'], _PACK: pack}, check)

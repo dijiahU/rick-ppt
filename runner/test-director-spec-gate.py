@@ -190,7 +190,7 @@ class DirectorGateTest(unittest.TestCase):
     def test_custom_spec_budget_and_over_budget_flag_with_anti_ai_checks(self):
         specs = [
             dict(page=1, title='Compact', spec_md='壬' * 1200),
-            dict(page=2, title='Bloated', spec_md='癸' * 3200),
+            dict(page=2, title='Bloated', spec_md='癸' * 3900),
         ]
         ask = Mock(return_value=json.dumps(verdict(approved_pages=[1, 2])))
         res = gate.run_director_spec_gate({'wave_director_gate_spec_budget': 4000}, self.job,
@@ -198,11 +198,24 @@ class DirectorGateTest(unittest.TestCase):
         self.assertFalse(res['skipped'])
         prompt = ask.call_args.args[0]
         self.assertIn('"spec_over_budget": true', prompt)
-        self.assertIn('"spec_chars": 3200', prompt)
+        self.assertIn('"spec_chars": 3900', prompt)
         self.assertIn('accent_break', prompt)
         self.assertIn('CC 用户名', prompt)
         self.assertEqual(prompt.count('壬'), 1200)
         self.assertEqual(prompt.count('癸'), 2800)
+
+    def test_transparent_rgba_thumbnail_composites_light_grey_not_black(self):
+        # Transparent RGBA spot_art PNG must composite over light grey (#EAEAEA), never turn black (#000000)!
+        rgba = Image.new('RGBA', (120, 120), (0, 0, 0, 0))
+        for y in range(40, 80):
+            for x in range(40, 80):
+                rgba.putpixel((x, y), (180, 45, 35, 255))
+        out = self.job / 'spot.png'
+        rgba.save(out, 'PNG')
+        thumb = gate._thumbnail(self.job, 'spot.png')
+        self.assertIsNotNone(thumb)
+        self.assertEqual(thumb.getpixel((2, 2)), (234, 234, 234))
+        self.assertEqual(thumb.getpixel((60, 60)), (180, 45, 35))
 
 
 if __name__ == '__main__':

@@ -660,7 +660,7 @@ class ScoutTest(unittest.TestCase):
                      visual_direction=dict(font_pairing=pairing, signature_devices=['whole-deck-device']))
         trajectory = Mock(lock=threading.Lock())
         trajectory.events.closed = False
-        final = '终稿'*1401
+        final = '终稿'*1901
         updates = dict(build_spec_md=final,
                        mandatory_devices=[dict(device='Rim light', where='Right third', how_native='Use a curved thin mask')],
                        surface_plan={**answer['art_pack']['surface_plan'], 'bg_hex': '28243B'},

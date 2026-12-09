@@ -55,6 +55,10 @@ def _thumbnail(job, relative):
             if source.width * source.height > MAX_PIXELS:
                 return None
             source.thumbnail((400, 224))
+            if 'A' in source.getbands() or 'transparency' in source.info:
+                rgba = source.convert('RGBA')
+                bg = Image.new('RGBA', rgba.size, (234, 234, 234, 255))
+                return Image.alpha_composite(bg, rgba).convert('RGB')
             return source.convert('RGB')
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
@@ -86,7 +90,7 @@ def _contact_sheets(job, specs, folder):
     return paths
 
 
-_SPEC_OVER_BUDGET_CHARS = 2800
+_SPEC_OVER_BUDGET_CHARS = 3800
 
 
 def _compact_director_summary(brief):
@@ -126,7 +130,7 @@ def _prompt(specs, director_brief, *, spec_budget=_SPEC_BUDGET):
         '4. 双轨设计力度：知识页靠逻辑工艺，实拍页靠构图、字阶与留白。保留 breathing 与 1–2 个 accent_break。'
         '严肃场景走克制路线，仍须有精密细节和强视觉锚点，打回低质退化版式。\n'
         '5. 禁止假图表、无意义图例、机器图注、上屏 CC 用户名/文件名、无意义英文和伪精确坐标。'
-        '检查 spec_over_budget、底色、眉标、font_pairing 与标点一致性。\n'
+        '检查底色、眉标、font_pairing 与标点一致性；仅 spec_over_budget 超字数而无真实构图/素材硬伤时一律标 note，禁止仅因字数触发 must_revise。\n'
         '施工前必须解决的问题标 must_revise 并给出单页指令。轻量问题标 note。其余页放入 approved_pages，'
         '通用约束写入 deck_consistency_rules。',
         '全局定调\n' + _excerpt(json.dumps(summary, ensure_ascii=False), 1800),

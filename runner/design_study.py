@@ -515,7 +515,12 @@ class DesignStudy:
         try:
             with tempfile.TemporaryDirectory(prefix='pptx-realism-') as temp:
                 image = Path(temp) / 'candidate.jpg'
-                ImageOps.contain(picture.convert('RGB'), (1600, 1600)).save(image, 'JPEG', quality=90)
+                if 'A' in picture.getbands() or 'transparency' in picture.info:
+                    rgba = picture.convert('RGBA')
+                    rgb_pic = Image.alpha_composite(Image.new('RGBA', rgba.size, 'white'), rgba).convert('RGB')
+                else:
+                    rgb_pic = picture.convert('RGB')
+                ImageOps.contain(rgb_pic, (1600, 1600)).save(image, 'JPEG', quality=90)
                 answer = None
                 if self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
                     try:

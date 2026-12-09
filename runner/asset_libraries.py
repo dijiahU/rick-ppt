@@ -616,7 +616,12 @@ class AssetLibraries:
                     with Image.open(io.BytesIO(data)) as opened:
                         if opened.format not in ('JPEG', 'PNG', 'GIF', 'WEBP') or opened.width * opened.height > 4_000_000:
                             raise ValueError('format or size')
-                        opened.thumbnail((tile, tile)); thumb = opened.convert('RGB')
+                        opened.thumbnail((tile, tile))
+                        if 'A' in opened.getbands() or 'transparency' in opened.info:
+                            rgba = opened.convert('RGBA')
+                            thumb = Image.alpha_composite(Image.new('RGBA', rgba.size, 'white'), rgba).convert('RGB')
+                        else:
+                            thumb = opened.convert('RGB')
                 except (OSError, ValueError, subprocess.SubprocessError, Image.DecompressionBombError):
                     thumb = None
             thumbs.append(thumb)

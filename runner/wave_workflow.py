@@ -822,6 +822,14 @@ def _resolve_gate_preview_paths(job: Path, slide_dir: Path, art_pack: dict | Non
         if isinstance(jid, str) and jid.strip():
             rec = _read_optional_json(slide_dir, f'image-qa/{jid.strip()}.json')
             if isinstance(rec, dict):
+                if rec.get('style_mode') == 'spot_art' and len(rec.get('cutout_files') or []) > 1:
+                    stem = 'job-' + hashlib.sha256(jid.strip().encode()).hexdigest()
+                    inspect_dir = slide_dir / 'tmp' / 'scout-inspect'
+                    if inspect_dir.is_dir() and not inspect_dir.is_symlink():
+                        for preview in sorted(inspect_dir.glob(f'{stem}-*.jpg')):
+                            if preview.is_file() and not preview.is_symlink():
+                                candidates.insert(0, preview.relative_to(slide_dir).as_posix())
+                                break
                 for key in ('selected_file', 'best_candidate'):
                     val = rec.get(key)
                     if isinstance(val, str) and val.strip():

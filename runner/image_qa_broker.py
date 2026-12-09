@@ -644,7 +644,12 @@ class ImageQABroker:
             data = read_scoped(self.job, path, MAX_PNG)
             with io.BytesIO(data) as source, Image.open(source, formats=('PNG',)) as image:
                 image.thumbnail((900, 900))
-                with image.convert('RGB') as rgb, io.BytesIO() as out:
+                if 'A' in image.getbands() or 'transparency' in image.info:
+                    rgba = image.convert('RGBA')
+                    rgb = Image.alpha_composite(Image.new('RGBA', rgba.size, (234, 234, 234, 255)), rgba).convert('RGB')
+                else:
+                    rgb = image.convert('RGB')
+                with rgb, io.BytesIO() as out:
                     rgb.save(out, 'JPEG', quality=87)
                     return out.getvalue()
         except (OSError, ValueError):
