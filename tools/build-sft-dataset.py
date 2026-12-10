@@ -10,13 +10,15 @@ with an index and a yield report.
 
 ``--materialize`` hardlinks every referenced image into ``<out>/img/<ab>/<sha>``
 so the output directory is self-contained and can be copied to a trainer.
+
+Use --format both --max-tokens 131072 to export v2 OpenAI and ShareGPT
+JSONL with a shared, verified image store.
 """
 from __future__ import annotations
 
 import argparse
 from copy import deepcopy
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,7 +28,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "runner"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import sft_pipeline  # noqa: E402
 from training_export import EPISODE_SCHEMA, build_episode  # noqa: E402
 
 
@@ -35,74 +39,59 @@ def _iter_runs(root: Path):
         yield manifest.parent
 
 
+def _publish_legacy_image(source: Path, target: Path, sha: str) -> int:
+    if sft_pipeline._existing_image(target, sha) is not None:
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / 'image'
+        try:
+            os.link(source, staged, follow_symlinks=False)
+        except OSError:
+            shutil.copyfile(source, staged, follow_symlinks=False)
+        if staged.is_symlink() or sft_pipeline._sha256(staged) != sha:
+            raise ValueError(f'staged image SHA-256 mismatch for {source}')
+        written = 0
+        try:
+            os.link(staged, target)
+            written = 1
+        except FileExistsError:
+            pass
+        except OSError:
+            # Serialize same-directory publishers on filesystems without hardlinks.
+            directory_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(directory_fd, fcntl.LOCK_EX)
+                if not os.path.lexists(target):
+                    staged.rename(target)
+                    written = 1
+            finally:
+                os.close(directory_fd)
+    if sft_pipeline._existing_image(target, sha) is None:
+        raise ValueError(f'missing published dataset image {target}')
+    return written
+
+
 def _materialize(episode: dict, run_root: Path, out: Path, linked: dict) -> int:
     written = 0
     for image in episode["images"]:
         relative = Path(image.get("path") or "")
         if relative.is_absolute() or '..' in relative.parts:
             raise ValueError(f"invalid archive image path {relative}")
-        source = run_root / relative
+        source = sft_pipeline._checked_path(run_root, relative)
         sha = image.get("sha256")
         if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha):
             raise ValueError(f"missing or invalid image SHA-256 for {relative}")
-        if not source.resolve().is_relative_to(run_root.resolve()) or not source.is_file():
+        if not source.is_file():
             raise ValueError(f"missing archive image {source}")
-        if _sha256(source) != sha:
+        if sft_pipeline._sha256(source) != sha:
             raise ValueError(f"archive image SHA-256 mismatch for {source}")
         suffix = source.suffix.lower() or Path(image.get("source_path") or "").suffix.lower() or ".img"
-        target = out / linked[sha] if sha in linked else out / "img" / sha[:2] / f"{sha}{suffix}"
-        if not target.parent.resolve().is_relative_to(out.resolve()):
-            raise ValueError(f"image path outside dataset: {target}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists() and not target.is_symlink():
-            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-                staged = Path(tmp) / "image"
-                try:
-                    os.link(source, staged)
-                except OSError:
-                    shutil.copyfile(source, staged)
-                if _sha256(staged) != sha:
-                    raise ValueError(f"staged image SHA-256 mismatch for {source}")
-                try:
-                    os.link(staged, target)
-                    written += 1
-                except FileExistsError:
-                    pass
-                except OSError:
-                    # Serialize same-directory fallback publishers on filesystems without
-                    # hardlinks. A process interruption cannot expose a partial upload.
-                    directory_fd = os.open(target.parent, os.O_RDONLY)
-                    try:
-                        fcntl.flock(directory_fd, fcntl.LOCK_EX)
-                        if not os.path.lexists(target):
-                            staged.rename(target)
-                            written += 1
-                    finally:
-                        os.close(directory_fd)
-        if target.is_symlink() or not target.is_file() or _sha256(target) != sha:
-            raise ValueError(f"existing dataset image SHA-256 or file type mismatch for {target}")
+        target = sft_pipeline._checked_path(out, linked.get(sha) or f"img/{sha[:2]}/{sha}{suffix}")
+        written += _publish_legacy_image(source, target, sha)
         linked[sha] = target.relative_to(out).as_posix()
         image["path"] = linked[sha]
     return written
-
-
-def _sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        h = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def _publish_episode(path: Path, episode: dict) -> None:
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
-        staged = Path(stream.name)
-        try:
-            json.dump(episode, stream, ensure_ascii=False, indent=1)
-            stream.flush()
-            os.replace(staged, path)
-        finally:
-            staged.unlink(missing_ok=True)
 
 
 def main(argv=None) -> int:
@@ -111,20 +100,55 @@ def main(argv=None) -> int:
     parser.add_argument("--out", default="dataset")
     parser.add_argument("--status", default="complete",
                         help="required manifest status ('' to accept any)")
-    parser.add_argument("--min-trainable-turns", type=int, default=2)
+    parser.add_argument("--min-trainable-turns", type=int,
+                        help="minimum trainable turns per sample (v1: 2, v2: 1)")
     parser.add_argument("--require-images", action="store_true",
                         help="drop episodes that reference no captured image")
     parser.add_argument("--materialize", action="store_true")
     parser.add_argument("--rewrite-run", action="store_true",
                         help="also write episode.json back into each run directory")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--format", choices=("llamafactory", "openai", "both", "v1"), default=None,
+                        help="output format (default: llamafactory 128K multimodal; v1 when --rewrite-run is set)")
+    parser.add_argument("--openai-image-mode", choices=("data_url", "relative"), default="data_url",
+                        help="embed verified images or use dataset-root-relative paths")
+    parser.add_argument("--openai-max-images", type=int, default=0,
+                        help="max images per OpenAI example (0=unlimited for open-source trainers; pass 10 for OpenAI cloud)")
+    parser.add_argument("--max-tokens", type=int, default=131072, help="v2 token limit (0 disables)")
+    parser.add_argument("--max-tool-chars", type=int, default=4000)
+    parser.add_argument("--include-gapped", action="store_true")
+    parser.add_argument("--require-review-pass", action="store_true")
+    parser.add_argument("--val-ratio", type=float, default=0.1)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
+    if args.format is None:
+        args.format = "v1" if args.rewrite_run else "llamafactory"
+    use_v2 = args.format != "v1"
+    if args.min_trainable_turns is None:
+        args.min_trainable_turns = 1 if use_v2 else 2
 
     root = Path(args.trajectory_root)
     out = Path(args.out)
     if not root.is_dir():
         print(f"no trajectory root: {root}", file=sys.stderr)
         return 2
+
+    if use_v2:
+        if args.rewrite_run:
+            parser.error("--rewrite-run is only supported for --format v1 exports")
+        if args.openai_max_images is not None and args.openai_max_images < 0:
+            parser.error("--openai-max-images must be non-negative")
+        if min(args.max_tokens, args.max_tool_chars, args.min_trainable_turns) < 0:
+            parser.error("v2 limits must be non-negative")
+        if not 0 <= args.val_ratio <= 1:
+            parser.error("--val-ratio must be between 0 and 1")
+        try:
+            report = sft_pipeline.export(root, out, args)
+        except (ValueError, OSError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return int(bool(report["failed"]))
 
     if not args.dry_run:
         (out / "episodes").mkdir(parents=True, exist_ok=True)
@@ -182,9 +206,9 @@ def main(argv=None) -> int:
 
         if not args.dry_run:
             target = out / "episodes" / f"{episode['episode_id']}.json"
-            _publish_episode(target, dataset_episode)
+            sft_pipeline.publish(target, dataset_episode, indent=1)
         if args.rewrite_run and not args.dry_run:
-            _publish_episode(run_root / "episode.json", episode)
+            sft_pipeline.publish(run_root / "episode.json", episode, indent=1)
 
         index_lines.append({
             "episode_id": episode["episode_id"],
@@ -199,14 +223,11 @@ def main(argv=None) -> int:
         })
 
     if not args.dry_run:
-        with (out / "index.jsonl").open("w", encoding="utf-8") as fh:
-            for row in index_lines:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        (out / "report.json").write_text(
-            json.dumps({**counts, "unique_images": len(linked),
-                        "trajectory_root": str(root), "out": str(out)},
-                       ensure_ascii=False, indent=2),
-            encoding="utf-8")
+        sft_pipeline.publish(out / "index.jsonl", index_lines, jsonl=True)
+        sft_pipeline.publish(out / "report.json",
+                             {**counts, "unique_images": len(linked),
+                              "trajectory_root": str(root), "out": str(out)},
+                             indent=2)
 
     print(json.dumps({**counts, "unique_images": len(linked)}, ensure_ascii=False, indent=2))
     return int(args.materialize and bool(counts["failed"]))

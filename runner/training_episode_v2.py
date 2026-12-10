@@ -212,7 +212,7 @@ class Projection:
             if prompt is not None:
                 self.turn(doc, e, 'system', content=prompt)
             parts.append(text_part(self.task))
-        if prompt is not None:
+        elif prompt is not None:
             parts.append(text_part(prompt))
         turn = self.turn(doc, e, 'user', content=parts, source='phase.input')
         self.phase_turns[e.get('phase_id')] = (turn, (ref or {}).get('sha256'))

@@ -148,6 +148,11 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([t['phase'] for t in doc['turns'] if t['role']=='user'], ['research','author','repair-1','repair-2'])
         self.assertEqual(doc['turns'][0]['role'],'system')
         self.assertIn('draft.docx',json.dumps(doc['turns'][1]))
+        # First phase must NOT duplicate supplied_prompt into both system (turns[0]) and user (turns[1])
+        self.assertIn('research read $REPO', doc['turns'][0]['content'])
+        self.assertNotIn('research read $REPO', json.dumps(doc['turns'][1]))
+        # Subsequent phases still deliver their phase prompt in user
+        self.assertIn('author read $REPO', json.dumps([t for t in doc['turns'] if t['role']=='user' and t['phase']=='author'][0]))
         self.assertEqual(len(doc['images']),3)
         self.assertTrue(all(t['phase_id'] and t['phase'] and t['event_seq'] for t in doc['turns']))
         self.assertNotIn(str(REPO_ROOT), json.dumps(doc))
@@ -160,6 +165,18 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(outputs[1]['aggregated_output'],'$REPO\ncat curation.json')
         for name in ('episode.json','episode-v2.json'):
             self.assertEqual(read(self.run.root,name)['meta']['source']['plugin'],'v8-fixture')
+
+    def test_wave_child_events_recorded_in_manifest_child_runs(self):
+        self.run.begin('research', self.job, 'plan', [])
+        self.run.emit('wave.child', {'run_id': 'child-slide-01', 'phase': 'slide-p01'})
+        self.run.emit('review.child', {'run_id': 'child-rev-01', 'role': 'visual'})
+        self.run.end()
+        self.finish()
+        manifest = read(self.run.root, 'manifest.json')
+        self.assertEqual(manifest['child_runs'], [
+            {'kind': 'wave', 'run_id': 'child-slide-01', 'phase': 'slide-p01'},
+            {'run_id': 'child-rev-01', 'role': 'visual'},
+        ])
 
     def test_command_grammar_and_output_limit(self):
         for cmd in ('ls; touch x','ls && rm y','ls || true','cat f > g','echo a >> g','mkdir a',

@@ -124,6 +124,8 @@ class Trajectory(Observations, ArtifactArchive):
     def emit(self,kind,data):
         if kind=='review.child' and isinstance(data,dict):
             self.child_runs.append({k:data[k] for k in ('run_id','role') if k in data})
+        elif kind=='wave.child' and isinstance(data,dict):
+            self.child_runs.append({'kind':'wave',**{k:data[k] for k in ('run_id','phase') if k in data}})
         self.seq+=1
         event={'schema':SCHEMA,'seq':self.seq,'run_id':self.run_id,'attempt_id':self.attempt,'phase_id':self.phase_id,
                'source_mode':'historical-recovery' if self.historical else 'live',
