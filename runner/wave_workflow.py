@@ -661,6 +661,45 @@ def _unify_prompt(*, master_rel: str, overview_rel: str, locked_pages: set[int],
     )
 
 
+def _restore_shared_image_quota(job_dir, quota) -> None:
+    """Seed deck-wide SharedImageQuota from persisted per-page image-qa receipts on resume."""
+    if job_dir is None or quota is None:
+        return
+    try:
+        from image_qa_broker import ID as _QA_ID
+        root = Path(job_dir).resolve(strict=True)
+    except (OSError, ValueError, ImportError):
+        return
+    used = photo_used = 0
+    qa_dirs = []
+    if (root / 'image-qa').is_dir() and not (root / 'image-qa').is_symlink():
+        qa_dirs.append(root / 'image-qa')
+    pages_dir = root / 'pages'
+    if pages_dir.is_dir() and not pages_dir.is_symlink():
+        for entry in sorted(pages_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            cand = entry / 'image-qa'
+            if cand.is_dir() and not cand.is_symlink():
+                qa_dirs.append(cand)
+    for qa_dir in qa_dirs:
+        for receipt_path in sorted(qa_dir.iterdir()):
+            if receipt_path.is_symlink() or receipt_path.suffix != '.json' or not re.fullmatch(_QA_ID, receipt_path.stem):
+                continue
+            try:
+                rel = receipt_path.relative_to(root)
+                row = json.loads(read_scoped(root, rel, 128 * 1024))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(row, dict) or row.get('quota_released'):
+                continue
+            used += 1
+            if row.get('style_mode', 'photorealistic') == 'photorealistic':
+                photo_used += 1
+    if used or photo_used:
+        quota.restore_usage(used, photo_used)
+
+
 def _make_worker_exec(run, phase_name: str, slide_dir: Path):
     """Clone Execution with isolated AdminTrace + Trajectory so parallel workers never collide."""
     import copy
@@ -674,9 +713,12 @@ def _make_worker_exec(run, phase_name: str, slide_dir: Path):
     lock = getattr(run, '_state_lock', _JOB_FONT_LOCK)
     with lock:
         if getattr(run, '_image_qa_quota', None) is None:
-            run._image_qa_quota = SharedImageQuota(
-                _qa_bounded(run.cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP)
+            quota = SharedImageQuota(
+                _qa_bounded(run.cfg, 'image_qa_max_images', _QA_DEF, upper=_QA_CAP),
+                photo_limit=_qa_bounded(run.cfg, 'image_qa_max_photo_images', 2, upper=_QA_CAP),
             )
+            _restore_shared_image_quota(getattr(run, 'job', None), quota)
+            run._image_qa_quota = quota
     child = copy.copy(run)
     child.cfg = {**run.cfg}
     child.stages = []

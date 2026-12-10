@@ -25,6 +25,7 @@ from trajectory_artifacts import directory_lock
 TOOL = 'pptx_generate_checked_image'
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_MAX_IMAGES = 6
+DEFAULT_MAX_PHOTO_IMAGES = 2
 MAX_IMAGES_CAP = 16
 MAX_CONCURRENT = 2
 MAX_PNG = 20 * 1024 * 1024
@@ -111,24 +112,38 @@ def _candidate_rank(attempt, style):
 
 
 class SharedImageQuota:
-    """Thread-safe whole-deck counter capping image generation across parallel workers."""
+    """Thread-safe whole-deck counter capping total and photorealistic AI generation across parallel workers."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, *, photo_limit=None):
         self.limit = max(0, int(limit))
+        self.photo_limit = None if photo_limit is None else max(0, int(photo_limit))
         self.used = 0
+        self.photo_used = 0
         self.lock = threading.Lock()
 
-    def reserve(self):
+    def reserve(self, style_mode='photorealistic'):
         with self.lock:
             if self.used >= self.limit:
                 return False
+            if style_mode == 'photorealistic' and self.photo_limit is not None and self.photo_used >= self.photo_limit:
+                return False
             self.used += 1
+            if style_mode == 'photorealistic':
+                self.photo_used += 1
             return True
 
-    def release(self):
+    def release(self, style_mode='photorealistic'):
         with self.lock:
             if self.used > 0:
                 self.used -= 1
+            if style_mode == 'photorealistic' and self.photo_used > 0:
+                self.photo_used -= 1
+
+    def restore_usage(self, used: int, photo_used: int) -> None:
+        """Seed counters from persisted per-page receipts when resuming a wave run."""
+        with self.lock:
+            self.used = max(self.used, max(0, int(used)))
+            self.photo_used = max(self.photo_used, max(0, int(photo_used)))
 
 
 class ImageQABroker:
@@ -145,6 +160,7 @@ class ImageQABroker:
         self.shared_quota = shared_quota
         self.max_retries = _bounded(cfg, 'image_qa_max_retries', DEFAULT_MAX_RETRIES)
         self.max_images = _bounded(cfg, 'image_qa_max_images', DEFAULT_MAX_IMAGES, upper=MAX_IMAGES_CAP)
+        self.max_photo_images = _bounded(cfg, 'image_qa_max_photo_images', DEFAULT_MAX_PHOTO_IMAGES, upper=MAX_IMAGES_CAP)
         self.lock = threading.RLock()
         self.jobs, self.running = {}, {}
         self.closed = False
@@ -276,9 +292,33 @@ class ImageQABroker:
         with self.lock:
             if self.closed:
                 raise ValueError('Image QA broker is closed')
+            style = values['style_mode']
             if len(self.jobs) >= self.max_images:
                 raise ValueError(f'Image QA task limit reached ({self.max_images} per deck)')
-            if self.shared_quota is not None and not self.shared_quota.reserve():
+            if style == 'photorealistic' and self.max_photo_images is not None:
+                photo_count = sum(
+                    1 for item in self.jobs.values()
+                    if item.get('style_mode', 'photorealistic') == 'photorealistic'
+                    and not item.get('quota_released')
+                )
+                if photo_count >= self.max_photo_images:
+                    raise ValueError(
+                        f'Photorealistic AI image limit reached ({self.max_photo_images} per deck). '
+                        'Use open_images for real photography (people, engineering, hardware, landscapes), '
+                        "or submit style_mode='spot_art' / 'custom_backdrop' / 'editorial_illustration'."
+                    )
+            has_photo_cap = type(getattr(self.shared_quota, 'photo_limit', None)) is int
+            reserved = (
+                self.shared_quota.reserve(style) if has_photo_cap else self.shared_quota.reserve()
+            ) if self.shared_quota is not None else True
+            if not reserved:
+                if (style == 'photorealistic' and has_photo_cap
+                        and self.shared_quota.photo_used >= self.shared_quota.photo_limit):
+                    raise ValueError(
+                        f'Shared deck photorealistic AI limit reached ({self.shared_quota.photo_limit} per deck). '
+                        'Use open_images for real photography (people, engineering, hardware, landscapes), '
+                        "or submit style_mode='spot_art' / 'custom_backdrop' / 'editorial_illustration'."
+                    )
                 raise ValueError(f'Shared deck Image QA task limit reached ({self.shared_quota.limit} per deck)')
             ident = uuid.uuid4().hex
             row = {**values, 'id': ident, 'state': 'queued', 'attempts': [],
@@ -289,7 +329,10 @@ class ImageQABroker:
                 if ident in self.jobs:
                     self._cancel(ident)
                 elif self.shared_quota is not None:
-                    self.shared_quota.release()
+                    if has_photo_cap:
+                        self.shared_quota.release(style)
+                    else:
+                        self.shared_quota.release()
                 raise
             stop = threading.Event()
             future = self.pool.submit(self._run, ident, values, stop)
@@ -307,9 +350,10 @@ class ImageQABroker:
             row = self.jobs[ident]
             if row['state'] not in ACTIVE:
                 return row
-            release = (self.shared_quota is not None and row['state'] == 'queued'
-                       and not row['attempts'] and not row.get('quota_released'))
-            cancelled = {**row, 'state': 'cancelled', 'quota_released': bool(release or row.get('quota_released'))}
+            unstarted_queued = (row['state'] == 'queued'
+                                and not row['attempts'] and not row.get('quota_released'))
+            release = self.shared_quota is not None and unstarted_queued
+            cancelled = {**row, 'state': 'cancelled', 'quota_released': bool(unstarted_queued or row.get('quota_released'))}
             running = self.running.get(ident)
             if running:
                 running[1].set()
@@ -318,7 +362,10 @@ class ImageQABroker:
             finally:
                 # A job receipt may persist even if rewriting the derived index fails.
                 if release and self.jobs[ident] is cancelled:
-                    self.shared_quota.release()
+                    if type(getattr(self.shared_quota, 'photo_limit', None)) is int:
+                        self.shared_quota.release(row.get('style_mode', 'photorealistic'))
+                    else:
+                        self.shared_quota.release()
                 if running:
                     running[0].cancel()
             return cancelled

@@ -240,7 +240,8 @@ class ImageQATests(unittest.TestCase):
                         'text': json.dumps({'files': [{'file': filename}]})}]}
 
         with patch('image_qa_broker.AuxiliaryTools', FakeTools):
-            broker = self.broker(importer=importer, reviewer=lambda *_: report(subject_match='mismatch'))
+            broker = self.broker({'image_qa_max_photo_images': 6}, importer=importer,
+                                 reviewer=lambda *_: report(subject_match='mismatch'))
             ids = [self.submit(broker, reference_files=['assets/provided.png']) for _ in range(6)]
             rejected = self.invoke(broker, 'submit', request='Image', subject_requirement='Subject')
             self.assertFalse(rejected['success'])
@@ -291,7 +292,7 @@ class ImageQATests(unittest.TestCase):
                 raise TimeoutError('test barrier')
             return self.input
 
-        broker = self.broker(generator=generate, reviewer=lambda *_: report())
+        broker = self.broker({'image_qa_max_photo_images': 6}, generator=generate, reviewer=lambda *_: report())
         try:
             first, second, queued = [self.submit(broker) for _ in range(3)]
             self.assertTrue(at_capacity.wait(3))
@@ -321,7 +322,7 @@ class ImageQATests(unittest.TestCase):
                 release.wait(3)
             return report()
 
-        broker = self.broker(generator=generate, reviewer=review, shared_quota=quota)
+        broker = self.broker({'image_qa_max_photo_images': 6}, generator=generate, reviewer=review, shared_quota=quota)
         ready = self.submit(broker)
         self.assertEqual(self.wait(broker, ready)['state'], 'ready')
         request = 'Cancel while generating ' + '图' * 160
@@ -401,7 +402,7 @@ class ImageQATests(unittest.TestCase):
         alias.symlink_to(self.input)
         reviewer = Mock(side_effect=AssertionError('Invalid image must not be reviewed'))
         files = iter([corrupt, oversized, alias])
-        broker = self.broker(generator=lambda *_: next(files), reviewer=reviewer)
+        broker = self.broker({'image_qa_max_photo_images': 6}, generator=lambda *_: next(files), reviewer=reviewer)
         for _ in range(3):
             ident = self.submit(broker)
             self.assertEqual(self.wait(broker, ident)['state'], 'failed')
@@ -515,6 +516,90 @@ class ImageQATests(unittest.TestCase):
             self.assertEqual(st['state'], 'reviewing')
             release.set()
             self.assertEqual(self.wait(broker, ident)['state'], 'ready')
+
+    def test_split_photorealistic_quota_caps_photos_but_allows_spot_art_and_backdrops(self):
+        from PIL import ImageDraw
+        quota = SharedImageQuota(6, photo_limit=2)
+        counter = [0]
+
+        def gen_any(request, refs):
+            counter[0] += 1
+            out = self.temp / f'split-{counter[0]}.png'
+            im = Image.new('RGB', (200, 200), (255, 255, 255))
+            ImageDraw.Draw(im).ellipse([40, 40, 160, 160], fill=(120, 60, 40))
+            im.save(out, 'PNG')
+            return out
+
+        broker = self.broker(
+            {'image_qa_max_images': 6, 'image_qa_max_photo_images': 2},
+            generator=gen_any,
+            reviewer=lambda *_: report(realism_verdict='convincing'),
+            shared_quota=quota,
+        )
+        p1 = self.submit(broker, style_mode='photorealistic', max_retries=0)
+        p2 = self.submit(broker, style_mode='photorealistic', max_retries=0)
+        # 3rd photorealistic call must be rejected with actionable open_images redirect
+        blocked = self.invoke(broker, 'submit',
+                              request='Wide field engineer fixing solar power grid',
+                              subject_requirement='Field engineer',
+                              style_mode='photorealistic', max_retries=0)
+        self.assertFalse(blocked['success'])
+        self.assertIn('open_images', response(blocked)['error'])
+        # spot_art and custom_backdrop must still succeed cleanly under the shared deck cap
+        s1 = self.submit(broker, style_mode='spot_art', max_retries=0)
+        b1 = self.submit(broker, style_mode='custom_backdrop', max_retries=0)
+        for ident in (p1, p2, s1, b1):
+            self.assertEqual(self.wait(broker, ident)['state'], 'ready')
+        self.assertEqual((quota.used, quota.photo_used), (4, 2))
+
+        # Verify default cfg (omitting image_qa_max_photo_images) still enforces photorealistic <= 2 on a fresh job
+        fresh_job = self.temp / 'job-default'
+        fresh_job.mkdir()
+        (fresh_job / 'assets').mkdir()
+        default_broker = ImageQABroker({}, fresh_job, generator=gen_any,
+                                       reviewer=lambda *_: report(realism_verdict='convincing'))
+        self.addCleanup(default_broker.close)
+        for _ in range(2):
+            self.assertEqual(self.wait(default_broker, self.submit(default_broker, style_mode='photorealistic', max_retries=0))['state'], 'ready')
+        blocked_default = self.invoke(default_broker, 'submit',
+                                      request='Third realistic photo', subject_requirement='Grid tower',
+                                      style_mode='photorealistic', max_retries=0)
+        self.assertFalse(blocked_default['success'])
+        self.assertIn('open_images', response(blocked_default)['error'])
+
+    def test_cancelling_generating_photo_never_allows_third_photorealistic_generation(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def gen(request, refs):
+            calls.append(request)
+            if len(calls) == 1:
+                started.set()
+                release.wait(3)
+            return self.input
+
+        fresh_job = self.temp / 'job-cancel-gen'
+        fresh_job.mkdir()
+        (fresh_job / 'assets').mkdir()
+        broker = ImageQABroker({}, fresh_job, generator=gen, reviewer=lambda *_: report(realism_verdict='convincing'))
+        self.addCleanup(broker.close)
+        try:
+            first = self.submit(broker, request='Photo one', style_mode='photorealistic', max_retries=0)
+            self.assertTrue(started.wait(3))
+            # Cancel while generating BEFORE attempt is recorded
+            self.assertTrue(self.invoke(broker, 'cancel', id=first)['success'])
+            second = self.submit(broker, request='Photo two', style_mode='photorealistic', max_retries=0)
+            self.assertEqual(self.wait(broker, second)['state'], 'ready')
+            # Third photorealistic call MUST be rejected so generator never runs 3 times
+            third = self.invoke(broker, 'submit', request='Photo three', subject_requirement='Grid',
+                                style_mode='photorealistic', max_retries=0)
+            self.assertFalse(third['success'])
+            self.assertIn('Photorealistic AI image limit reached (2 per deck)', response(third)['error'])
+        finally:
+            release.set()
+        broker.close()
+        self.assertEqual(len(calls), 2)
 
     def test_checked_png_rejects_oversized_pixel_dimensions_before_load(self):
         import image_qa_broker as iqb

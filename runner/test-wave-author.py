@@ -696,9 +696,9 @@ class WaveTest(unittest.TestCase):
         quota = SharedImageQuota(4)
         d1, d2 = self.job/'qa1', self.job/'qa2'
         d1.mkdir(); d2.mkdir()
-        b1 = ImageQABroker({'image_qa_max_images': 3}, d1, shared_quota=quota,
+        b1 = ImageQABroker({'image_qa_max_images': 3, 'image_qa_max_photo_images': 4}, d1, shared_quota=quota,
                            generator=lambda *a: None, reviewer=lambda *a: {})
-        b2 = ImageQABroker({'image_qa_max_images': 3}, d2, shared_quota=quota,
+        b2 = ImageQABroker({'image_qa_max_images': 3, 'image_qa_max_photo_images': 4}, d2, shared_quota=quota,
                            generator=lambda *a: None, reviewer=lambda *a: {})
         try:
             for i in range(3):
@@ -708,6 +708,21 @@ class WaveTest(unittest.TestCase):
                 b2._submit({'action': 'submit', 'request': 'img b1', 'subject_requirement': 'test'})
         finally:
             b1.close(); b2.close()
+
+        # R2 #9: Wave resume seeds SharedImageQuota from persisted per-page image-qa receipts
+        resumed = SharedImageQuota(6, photo_limit=2)
+        p1_qa = self.job / 'pages' / 'p01' / 'image-qa'
+        p2_qa = self.job / 'pages' / 'p02' / 'image-qa'
+        p1_qa.mkdir(parents=True, exist_ok=True)
+        p2_qa.mkdir(parents=True, exist_ok=True)
+        (p1_qa / ('a' * 32 + '.json')).write_text(json.dumps({'id': 'a' * 32, 'style_mode': 'photorealistic', 'state': 'ready', 'quota_released': False, 'attempts': []}))
+        (p2_qa / ('b' * 32 + '.json')).write_text(json.dumps({'id': 'b' * 32, 'style_mode': 'photorealistic', 'state': 'failed', 'quota_released': False, 'attempts': []}))
+        (p2_qa / ('c' * 32 + '.json')).write_text(json.dumps({'id': 'c' * 32, 'style_mode': 'spot_art', 'state': 'ready', 'quota_released': False, 'attempts': []}))
+        (p2_qa / ('d' * 32 + '.json')).write_text(json.dumps({'id': 'd' * 32, 'style_mode': 'photorealistic', 'state': 'cancelled', 'quota_released': True, 'attempts': []}))
+        ww._restore_shared_image_quota(self.job, resumed)
+        self.assertEqual((resumed.used, resumed.photo_used), (3, 2))
+        self.assertFalse(resumed.reserve('photorealistic'))
+        self.assertTrue(resumed.reserve('spot_art'))
 
     def test_sliding_pool_anchor_barrier_and_immediate_refill(self):
         anchor_checkpoint = threading.Event()

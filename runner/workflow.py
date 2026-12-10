@@ -1917,6 +1917,25 @@ class Execution:
                     with ZipFile(BytesIO(artifact)) as archive:plain=layout.plain_pages(archive)
                 except Exception:plain=[]
                 if plain:visual_prompt+=f'\nHost-detected plain pages (white ground, small text only): {plain}. Judge whether each is a deliberate rest or an undesigned page; undesigned pages are findings.'
+            if not scoped:
+                try:
+                    import slide_preflight_audit as spa
+                    page_entries = []
+                    for pno in range(1, count + 1):
+                        p_img = Path(root) / f'page-{pno}.png'
+                        p_aud = spa.audit_slide_pptx(artifact, slide_index=pno - 1)
+                        r_aud = spa.audit_slide_render_balance(p_img) if p_img.is_file() else None
+                        page_entries.append((pno, p_aud, r_aud))
+                    pf_text = spa.format_deck_preflight(page_entries, max_chars=3600)
+                    if pf_text:
+                        visual_prompt += (
+                            '\nPROGRAMMATIC PREFLIGHT AUDIT (deterministic checks on verified candidate PPTX and renders; '
+                            'treat every `[PROGRAMMATIC HARD DEFECT]` as confirmed objective evidence that MUST be reported '
+                            'as a required finding unless visibly false on pixels):\n'
+                            + pf_text
+                        )
+                except Exception:
+                    pass
             if prepared_review:visual_prompt+='\nTrusted visual-review policy:\n'+read_scoped(reference,'visual-review.md',100000).decode()
             return child.review_pass('visual','visual-'+str(round_number),visual_prompt,root,[*common_files,*design_files,*note_files,*source_files,*refinement_files,*original_files],sessions,check_identity,count,scoped=scoped,round_diff=round_diff)
         for kind in ('content','visual'):self.reporter.review_state(kind,'reviewing')

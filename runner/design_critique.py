@@ -68,6 +68,177 @@ def _read_object(job, name):
     return data if isinstance(data, dict) else {}
 
 
+_SCORE_RE = re.compile(r'(?:评分|score)[^\n0-9]{0,16}(\d+(?:\.\d+)?)\s*/\s*10|\b(\d+(?:\.\d+)?)\s*/\s*10\b', re.IGNORECASE)
+
+
+def _prior_needs_high_critique(folder: Path, job: Path, target_page: int) -> bool:
+    """Keep Round 2+ on full-strength critique whenever any prior pass covering target_page scored <8/10 or raised FIX_NOW."""
+    if not folder.is_dir():
+        return False
+    for path in folder.glob('*.json'):
+        receipt = _read_object(job, path.relative_to(job))
+        rec_pages = receipt.get('pages')
+        if not isinstance(rec_pages, list) or target_page not in rec_pages:
+            continue
+        text = str(receipt.get('critique') or '')
+        for match in _SCORE_RE.finditer(text):
+            raw = match.group(1) or match.group(2)
+            try:
+                if raw is not None and float(raw) < 8.0:
+                    return True
+            except ValueError:
+                pass
+        lines = text.splitlines()
+        for idx, line in enumerate(lines):
+            cleaned = line.replace('**', '').replace('__', '').replace('`', '').strip().lstrip('#').strip()
+            heading = re.match(r'^[-*•+]?\s*(?:\d+[.)]\s*)?FIX_NOW\b\s*[:：\-—]?\s*(.*)', cleaned, re.I)
+            if heading:
+                tail = heading.group(1).strip()
+                if tail and not re.fullmatch(r'(?:none|无)[.。!]?', tail, re.I):
+                    return True
+                if not tail:
+                    for nxt in lines[idx + 1:]:
+                        s = nxt.replace('**', '').replace('__', '').replace('`', '').strip()
+                        if not s:
+                            continue
+                        if not re.fullmatch(r'[-*•+]?\s*(?:\d+[.)]\s*)?(?:none|无)[.。!]?', s, re.I):
+                            return True
+                        break
+    return False
+
+
+def _workspace_pptx_bytes_for_images(job: Path, images: list[Path]) -> bytes | None:
+    """When rendered images live under `<ws_home>/renders/...`, pack live `<ws_home>/workspace` in memory safely."""
+    from io import BytesIO
+    import zipfile
+    job_root = job.resolve(strict=True)
+    ws_dir = None
+    for img in images:
+        try:
+            rel_parts = img.resolve(strict=True).relative_to(job_root).parts
+        except (OSError, ValueError):
+            continue
+        for idx, part in enumerate(rel_parts):
+            if part == 'renders' and idx >= 1:
+                cand = job_root.joinpath(*rel_parts[:idx], 'workspace')
+                if cand.is_dir() and not cand.is_symlink() and (cand / 'ppt' / 'presentation.xml').is_file():
+                    ws_dir = cand
+                    break
+        if ws_dir is not None:
+            break
+    if ws_dir is None:
+        return None
+    buf = BytesIO()
+    files_added = 0
+    total_bytes = 0
+    try:
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_STORED) as zf:
+            for dirpath, dirnames, filenames in os.walk(ws_dir, followlinks=False):
+                dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+                for fn in sorted(filenames):
+                    path = Path(dirpath) / fn
+                    if path.is_symlink():
+                        continue
+                    rel_job = path.relative_to(job_root)
+                    raw = read_scoped(job_root, rel_job, 16 * 1024 * 1024)
+                    files_added += 1
+                    total_bytes += len(raw)
+                    if files_added > 600 or total_bytes > 64 * 1024 * 1024:
+                        return None
+                    zf.writestr(path.relative_to(ws_dir).as_posix(), raw)
+        return buf.getvalue() if files_added else None
+    except (OSError, ValueError):
+        return None
+
+
+def _latest_candidate_pptx_bytes(job: Path, *, min_mtime_ns: int = 0) -> bytes | None:
+    """Safely read the newest in-job candidate PPTX via read_scoped (refuses symlinks/escapes and stale exports)."""
+    job_root = job.resolve(strict=True)
+    candidates = []
+    for sub in ('exports', 'projects'):
+        root = job_root / sub
+        if not root.is_dir() or root.is_symlink():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+            for fn in filenames:
+                if not fn.lower().endswith('.pptx'):
+                    continue
+                if fn.lower() in ('blank.pptx', 'seed-1p.pptx') or 'backup' in fn.lower():
+                    continue
+                path = Path(dirpath) / fn
+                if path.is_symlink():
+                    continue
+                try:
+                    mtime_ns = path.lstat().st_mtime_ns
+                    if min_mtime_ns and mtime_ns < min_mtime_ns:
+                        continue
+                    rel = path.relative_to(job_root)
+                    candidates.append((mtime_ns, rel))
+                except (OSError, ValueError):
+                    continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, rel in candidates:
+        try:
+            return read_scoped(job_root, rel, 80 * 1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _run_preflight_audit(job: Path, images: list[Path], pages: list[int], *, folder: Path | None = None) -> tuple[str, bool]:
+    """Run deterministic PPTX geometry + rendered balance audit for critique prompt injection."""
+    try:
+        import slide_preflight_audit as spa
+    except Exception:
+        return '', False
+    has_blocking = False
+    pptx_bytes = _workspace_pptx_bytes_for_images(job, images)
+    if pptx_bytes is None:
+        min_mtime_ns = 0
+        if folder is not None and folder.is_dir():
+            try:
+                mtimes = [p.lstat().st_mtime_ns for p in folder.glob('*.json') if not p.is_symlink()]
+                if mtimes:
+                    min_mtime_ns = max(mtimes)
+            except OSError:
+                min_mtime_ns = 0
+        pptx_bytes = _latest_candidate_pptx_bytes(job, min_mtime_ns=min_mtime_ns)
+    slide_count = spa.safe_pptx_slide_count(pptx_bytes) if pptx_bytes is not None else 0
+    page_entries = []
+    for page, img in zip(pages, images):
+        pptx_audit = render_audit = None
+        if pptx_bytes is not None and slide_count >= 1:
+            if slide_count == 1 and len(pages) == 1:
+                s_idx = 0
+            elif type(page) is int and 1 <= page <= slide_count:
+                s_idx = page - 1
+            else:
+                s_idx = None
+            if s_idx is not None:
+                try:
+                    pptx_audit = spa.audit_slide_pptx(pptx_bytes, slide_index=s_idx)
+                except Exception:
+                    pptx_audit = None
+        if not img.is_symlink():
+            try:
+                render_audit = spa.audit_slide_render_balance(img)
+            except Exception:
+                render_audit = None
+        if pptx_audit and not pptx_audit.get('ok', True):
+            has_blocking = True
+        if render_audit and not render_audit.get('ok', True):
+            has_blocking = True
+        page_entries.append((page, pptx_audit, render_audit))
+    if len(page_entries) == 1:
+        _, p_aud, r_aud = page_entries[0]
+        body = spa.format_audit_for_critique(p_aud, r_aud)
+        return (f'Page {page_entries[0][0]} programmatic preflight:\n{body}' if body else ''), has_blocking
+    return spa.format_deck_preflight(page_entries, max_chars=2400), has_blocking
+
+
 _ACTIVE_CRITIQUE = threading.local()
 
 
@@ -516,18 +687,23 @@ class DesignCritique:
             from font_assets import deployment_defaults
             fonts = deployment_defaults()
             effective_focus = checkpoint_focus
+            preflight_text, has_blocking_preflight = _run_preflight_audit(self.job, images, pages, folder=self.folder)
+            if preflight_text:
+                effective_focus = (effective_focus + '\n' + preflight_text).strip() if effective_focus else preflight_text
+            prior_needs_high = False
             if len(images) == 1 and len(pages) == 1 and self.folder.is_dir():
                 target_page = pages[0]
                 prior_same = sum(
                     1 for path in self.folder.glob('*.json')
                     if _read_object(self.job, path.relative_to(self.job)).get('pages') == [target_page]
                 )
+                prior_needs_high = _prior_needs_high_critique(self.folder, self.job, target_page)
                 if prior_same >= 1:
                     verify_note = (
                         'VERIFICATION-ONLY PASS (Round 2+ for this single slide): Check strictly whether earlier '
-                        'FIX_NOW hard defects (overlap, clipping, contrast, missing functional structure, AI-taste tells) '
-                        'are resolved. If no hard defect remains, output `FIX_NOW: None` — do NOT invent new minor 2px '
-                        'cosmetic tweaks or add unrequested decorative clutter.'
+                        'FIX_NOW hard defects (overlap, clipping, contrast, missing functional structure, AI-taste tells, '
+                        'empty quadrant voids, or [PROGRAMMATIC HARD DEFECT] findings) are ACTUALLY resolved in the pixels. '
+                        'If ANY hard defect or programmatic blocking issue remains, keep it in FIX_NOW; otherwise output `FIX_NOW: None`.'
                     )
                     effective_focus = (effective_focus + '\n' + verify_note).strip() if effective_focus else verify_note
             common = dict(pages='pages ' + ', '.join(map(str, pages)), references=ref_text, language=language,
@@ -541,7 +717,8 @@ class DesignCritique:
             import claude_vision
             answer = None
             session_answer = False
-            verify = (single_page and call_number >= 2 and 'critique_verify' in (self.cfg.get('model_slots') or {})
+            verify = (single_page and call_number >= 2 and not has_blocking_preflight and not prior_needs_high
+                      and 'critique_verify' in (self.cfg.get('model_slots') or {})
                       and claude_vision.available(self.cfg, 'critique_verify'))
             director = design_director.format_director_brief_for_prompt(self.job)
             director_brief = ('Art director brief (design-brief.json):\n' + director + '\n\n') if director else ''

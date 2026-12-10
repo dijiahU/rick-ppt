@@ -113,6 +113,82 @@ class Tests(unittest.TestCase):
             self.assertEqual(call.kwargs['stage'], 'critique')
             self.assertIs(call.kwargs['trajectory'], self.tool.trajectory)
 
+    def test_prior_low_score_or_preflight_blocker_keeps_round2_on_high_critique_slot(self):
+        import claude_vision
+        from PIL import Image, ImageDraw
+        # Create a real right-heavy empty-bottom-left render so programmatic preflight triggers a blocking void
+        img_path = self.job / 'r/page-1.png'
+        im = Image.new('RGB', (320, 180), '#efefe9')
+        dr = ImageDraw.Draw(im)
+        dr.rectangle((140, 72, 290, 168), fill='#52463a')
+        dr.rectangle((176, 16, 290, 64), fill='#2a2a28')
+        dr.rectangle((26, 24, 128, 56), fill='#1c1c1a')
+        im.save(img_path, 'PNG')
+        self.tool.cfg.update(design_critique_hard_cap=2, model_slots={'critique_verify': {'adapter': 'agy_cli'}})
+        replies = [
+            {'model': 'high-model', 'text': '评分：7/10\n- FIX_NOW:\n  1. Expand artwork left.'},
+            {'model': 'high-model', 'text': 'FIX_NOW: None'},
+        ]
+        with patch.object(claude_vision, 'available', return_value=True), \
+                patch.object(claude_vision, 'ask', side_effect=replies) as ask:
+            self.submit([1], wait=True)
+            self.submit([1], wait=True)
+        # Round 2 MUST stay on full-strength `critique` slot (never downgraded to `critique_verify`)
+        self.assertEqual([call.kwargs['slot'] for call in ask.call_args_list], ['critique', 'critique'])
+        self.assertIn('[PROGRAMMATIC HARD DEFECT - MUST FIX]', ask.call_args_list[0].args[1])
+        self.assertIn('quadrant_empty_void', ask.call_args_list[0].args[1])
+
+    def test_preflight_audits_matching_slide_index_rejects_symlinks_and_checks_multipage_prior_scores(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        # 1. Multi-page PPTX: slide 1 clean, slide 2 has OOB text -> auditing page 2 must catch it!
+        prs = Presentation()
+        prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+        s1 = prs.slides.add_slide(prs.slide_layouts[6])
+        s1.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = 'Clean Slide 1'
+        s2 = prs.slides.add_slide(prs.slide_layouts[6])
+        s2.shapes.add_textbox(Inches(12.5), Inches(1), Inches(3), Inches(1)).text_frame.text = 'Clipped Slide 2'
+        exports = self.job / 'exports'
+        exports.mkdir()
+        prs.save(exports / 'deck.pptx')
+        txt1, blk1 = dc._run_preflight_audit(self.job, [self.job / 'r/page-1.png'], [1])
+        txt2, blk2 = dc._run_preflight_audit(self.job, [self.job / 'r/page-2.png'], [2])
+        self.assertFalse(blk1)
+        self.assertTrue(blk2)
+        self.assertIn('oob_text', txt2)
+        # 2. Symlink pointing outside job MUST be ignored by _latest_candidate_pptx_bytes
+        outside = self.job.parent / 'outside-secret.pptx'
+        prs.save(outside)
+        (exports / 'deck.pptx').unlink()
+        (exports / 'escape.pptx').symlink_to(outside)
+        self.assertIsNone(dc._latest_candidate_pptx_bytes(self.job))
+        # 3. Prior multi-page receipt [1, 2] with 7/10 OR backticked `FIX_NOW` keeps round 2 on page 2 at high tier
+        self.tool.folder.mkdir(exist_ok=True)
+        (self.tool.folder / 'prior.json').write_text(json.dumps({'pages': [1, 2], 'critique': 'PAGE 2 (7/10): needs work'}))
+        self.assertTrue(dc._prior_needs_high_critique(self.tool.folder, self.job, 2))
+        (self.tool.folder / 'prior.json').write_text(json.dumps({'pages': [1, 2], 'critique': 'PAGE 2: 8/10\n- `FIX_NOW`: 修复被裁切的图表'}))
+        self.assertTrue(dc._prior_needs_high_critique(self.tool.folder, self.job, 2))
+        # 4. Stale export older than prior critique receipt is ignored; live workspace behind renders/ IS audited
+        import os, zipfile
+        old_pptx = exports / 'old.pptx'
+        prs.save(old_pptx)
+        prior_mtime = (self.tool.folder / 'prior.json').stat().st_mtime
+        os.utime(old_pptx, (prior_mtime - 60, prior_mtime - 60))
+        _, blk_stale = dc._run_preflight_audit(self.job, [self.job / 'r/page-2.png'], [2], folder=self.tool.folder)
+        self.assertFalse(blk_stale)
+        ws_home = self.job / 'projects' / 'deck'
+        ws_dir = ws_home / 'workspace'
+        renders_dir = ws_home / 'renders' / 'r1'
+        ws_dir.mkdir(parents=True)
+        renders_dir.mkdir(parents=True)
+        with zipfile.ZipFile(old_pptx, 'r') as zf:
+            zf.extractall(ws_dir)
+        render_img = renders_dir / 'page-2.png'
+        render_img.write_bytes(b'\x89PNG')
+        txt_ws, blk_ws = dc._run_preflight_audit(self.job, [render_img], [2], folder=self.tool.folder)
+        self.assertTrue(blk_ws)
+        self.assertIn('oob_text', txt_ws)
+
     def test_verify_unavailable_or_failed_uses_critique_slot(self):
         import claude_vision
         self.tool.cfg.update(design_critique_hard_cap=2, model_slots={'critique_verify': {'adapter': 'agy_cli'}})
