@@ -28,6 +28,7 @@ import claude_vision
 from conversation import TaskPaused
 import design_prompts
 import design_study
+import explore_pool
 import image_qa_broker
 import inspiration_sources
 import model_slots
@@ -42,9 +43,15 @@ class ScoutUnavailable(RuntimeError):
 
 MAX_PIXELS = 40_000_000
 _BLOCK_PAGE = re.compile(r"\b(404|403|500|502|503)\b|not found|page doesn['’]t exist|access denied|"
-                         r"just a moment|captcha|verify you are human", re.I)
+                         r"just a moment|请稍候|captcha|verify you are human|rate limit|too many requests|"
+                         r"sign in to continue|log in to|vip\.graphics|turnkey\s+template|"
+                         r"just\s+drag\s*&\s*drop|your\s+website\s+in\s+framer|website\s+builder\s+that\s+doesn", re.I)
 _TEMPLATE = re.compile(r'template|placeholder|mockup-blank', re.I)
-_LIST_PATH = re.compile(r'/(?:search|explore|tags?|category|categories)(?:/|$)|/(?:uses|showcase|list)(?:/page/\d+)?/?$', re.I)
+_LIST_PATH = re.compile(
+    r'/(?:search|explore|discover|templates|galleries|shots|popular|tags?|category|categories|'
+    r'shop|store|products?|cart|checkout|magazines?|pricing|login|signup)(?:/|$)|'
+    r'/(?:uses|showcase|list)(?:/page/\d+)?/?$', re.I,
+)
 _SEARCH_QUERY = re.compile(r'(?:^|&)(?:q|query|terms|search|s)=', re.I)
 _GENERIC = re.compile(r'white\s*space|restraint|minimal(?:ism|ist)?|typ(?:e|ographic)\s+(?:size\s+)?contrast|'
                       r'font\s*size\s*contrast|留白|克制|极简|字号对比|保持|增加|原生|排版|布局|使用|用|和|与|以及|'
@@ -53,6 +60,7 @@ _REF_DIRS = ('browse', 'design-web', 'pinterest')
 _PACK = 'waves/art-pack.json'
 _RECEIPTS = {k: f'design-study/{k}.json' for k in ('curation', 'synthesis', 'migrate')}
 _TOOLS = dict(inspiration=inspiration_sources.TOOL, browse=cdp_browser.TOOL,
+              explore=explore_pool.TOOL,
               open_images=asset_libraries.IMAGE_TOOL, generate_image=image_qa_broker.TOOL)
 
 
@@ -93,6 +101,8 @@ def _thumbnail(data, min_edge):
             raise Image.DecompressionBombError('pixel_limit')
         if min(im.size) < min_edge:
             raise ValueError('too_small')
+        if max(im.size) / max(1, min(im.size)) > 4.2:
+            raise ValueError('extreme_aspect')
         im.verify()
     with Image.open(io.BytesIO(data)) as im:
         if 'A' in im.getbands() or 'transparency' in im.info:
@@ -113,7 +123,7 @@ def filter_candidate_images(
     min_stddev: float = 8.0,
 ) -> tuple[list[dict], list[dict]]:
     """Return (kept, dropped_with_reasons). Bind kept entries to the original bytes."""
-    kept, dropped, seen = [], [], set(used_hashes)
+    kept, dropped, seen, seen_sigs = [], [], set(used_hashes), []
     for candidate in candidates:
         row = dict(candidate) if isinstance(candidate, dict) else {}
         try:
@@ -131,8 +141,12 @@ def filter_candidate_images(
             digest = hashlib.sha256(data).hexdigest()
             if digest in seen:
                 raise ValueError('duplicate_hash')
+            psig = explore_pool.perceptual_signature(picture)
+            if any(explore_pool.is_near_duplicate(psig, prior) for prior in seen_sigs):
+                raise ValueError('near_duplicate')
             kept.append({**row, 'file': path.as_posix(), 'sha256': digest})
             seen.add(digest)
+            seen_sigs.append(psig)
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
             dropped.append({**row, 'reason': str(exc) or type(exc).__name__})
     return kept, dropped
@@ -427,8 +441,12 @@ def write_study_receipts(slide_dir: Path, art_pack: dict, *, by: str = 'agy_cli:
 
 _SPEC_BRIEF = """以《丝路伞语》式的宏观功能设计单写 build_spec_md。
 **严格字数上限**：常规/故事/留白页 **800–1,400 字**；复杂数据/机理拆解页 **1,200–2,000 字**；**绝不超过 2,400 字**（>2,800 字将标超长）。
-**精简硬规则**：一律用条目短句；同一句上屏文案只写 1 遍；重复性矩阵/点阵/表格只写“行列数 + 规则 + 色值”，严禁逐格枚举坐标或样式（GPT 会用循环生成）；零空洞形容词。
-只写 1 个紧扣页面内容的核心视觉主意；每个视觉元素都写明功能目的，删掉无内容功能的纯装饰。
+**精简硬规则**：一律用条目短句；同一句上屏文案只写 1 遍；重复性矩阵/点阵/表格只写“行列数 + 规则 + 色值”，严禁逐格枚举坐标或样式（GPT 会用循环生成）；零空洞形容词（严禁用“高级感、有设计感、大气优雅”等空话，改用可检验的美学坐标：瑞士国际网格对齐、留白占比 ≥ 35%、主副字号阶梯比 ≥ 2.5:1、单页色相严格 ≤ 1 主色 + 1 强调色 + 中性灰）。
+**【轻量化破套路 + 做减法门禁（防过度设计核心硬锁）】**：
+- **先破套路再定案（不写多套废稿）**：在 `## 1` 首行仅用 **1 行（≤65 字）** 写清 `[破套路选择] 淘汰常规：...（为何失效）→ 备选A / 备选B → 拍板唯一方案：...`，严禁展开未选中的方案。
+- **视觉主区块 ≤ 3 块**：常规/故事/留白页全页视觉主区块**严格 ≤ 3 块**（例：1 个强主视觉/图解 + 1 组主副标题 + 1 组核心数据或要点），严禁拆碎成 5–6 个零散小卡片。
+- **删掉测试（零纯装饰）**：`## 3` 里每放一个原生图形或 `spot_art`，必须用 ≤12 字写清“删掉它观众少懂哪条信息”；答不出来的装饰圆点、背景几何色块、无意义空心框、斜杠、无功能英文水印**一律当场删掉**。
+- **无优质视觉参考时的防崩塌三保底骨架**：若本页搜到的参考图质量一般，**严禁靠脑补花哨装饰凑设计感**，强制选用以下三种最稳减法骨架之一：① 大尺度真实摄影 + ≥3× 极端字阶反差 + 大留白；② 瑞士无框隐形网格（零边框底色卡片，仅靠严格左对齐 + 1 条 0.75pt 细线 + 1 个大数字锚点）；③ Distill 式白底单色语义图解（纯白/极浅灰底 + 1 主色 + 1 强调色编码，零彩虹色块）。
 结合 font_pairing，从 font_catalog 选 2–4 个角色字体（**单页中文字体族 ≤ 3 套**，避免杂乱）。用宏观比例和分区（如顶宽图 52% / 底两栏 40%、全出血浮字、非对称留白嵌图、或仅在必要时用左右分栏且半栏文字 ≤ 3 块防拥挤），说明照片主体避让、文字与裁切安全区。**严禁任何文字或超大装饰数字（如背景水印年份/数字）超出 16:9 画布边界做“出血裁切”**——只有实拍照片和背景色块可贴边出血；封面禁止出现章节编号眉标（如 `01 /`）。禁止凭空编造 0.001" 级 CAD 坐标，像素级微调留给 GPT 渲染自检。
 
 双轨设计力度随页面功能变化。默认轨用于演讲、教学、文化、品牌、故事、艺术等页面，要让人一眼看到明确的设计意图与 PowerPoint 原生工艺：
@@ -440,15 +458,15 @@ _SPEC_BRIEF = """以《丝路伞语》式的宏观功能设计单写 build_spec_
 
 严格使用以下五节标题，保持顺序。
 ## 1. 构图骨架与宏观分区
-写出主参考 ID、区域占比、对齐关系和主体裁切安全区。
+首行写 1 句 `[破套路选择]`；再写出主参考 ID、视觉主区块数（常规页 ≤ 3）、区域占比、留白占比、对齐关系和主体裁切安全区。
 ## 2. 定稿文案与备注
 逐条给出上屏原文、字体角色、字阶、断行和演讲备注。CC 署名用户名与原始文件名（如 `material.pdf`、`source-notes.md`）一律写入演讲备注，严禁印在画面或页脚上；保持紧凑标题张力与精准数据差值，不堆砌冗长营销副标题，中文页禁止堆砌无意义的装饰性英文短语。
 ## 3. 核心视觉主意与功能性图形
-写出服务本页任务的视觉主意、各元素的功能，以及必要的原生构造、色值与叠放关系。
+只写 1 个服务本页任务的视觉主意；每个原生图形或小插图注明“删掉它少懂什么信息”及色值与叠放关系，零无功能装饰。
 ## 4. 防漂移硬规则与禁用项
-写出本页要守住的取舍。已偏暖的 AI 图禁止设置 grade_mode='warm_film'。
+写出本页要守住的减法取舍与禁用项。已偏暖的 AI 图禁止设置 grade_mode='warm_film'。
 ## 5. Done 验收清单
-列出 3–6 条能从成稿核验的条件。"""
+列出 3–6 条能从成稿核验的条件（须包含视觉区块精简度与零冗余装饰核验）。"""
 
 _CURATE_HANDOFF_BRIEF = """【单写分工（终稿将由 scout_spec 槽位一次性撰写）】
 你在本会话只负责：发散搜索 → 筛选参考图 → 校验 open_images / 生成图缩略图 → 敲定 selected_references、primary_layout_ref、hero_assets、surface_plan、mandatory_devices 与 layout_blueprint。
@@ -458,14 +476,16 @@ _BASE_BRIEF = """Act as this slide's art director. Use the prior-page pixels, us
 根据当前页的 reference_brief 指定的 reference_type 和 2–4 个 search_angles 跨界检索，
 按 borrow_relationship 判断可以转译的关系，避开 avoid_literal_trope。独立单页或缺少当前页
 reference_brief 时，先剖析视觉矛盾、信息结构与情绪张力，再调动世界知识，从 2–4 个不同视觉领域发散检索。
-领域可包括设计史、电影镜头、平面印刷、建筑空间、艺术流派、纪实摄影、展览陈列、数据新闻与日常视觉文化。
-严禁只抓题材字面名词反复搜同一关键词，尤其避免每页重复相同查询。
-Search across sources such as Pinterest (https://www.pinterest.com/search/pins/?q=...), FilmGrab,
-Fonts In Use, It's Nice That, Draw Paint Academy, pudding.cool and Information Is Beautiful Awards.
-Follow promising article URLs and links.
+领域可包括 16:9 演示设计、平面印刷、瑞士网格、建筑空间、品牌画册、展览陈列、电影构图与数据新闻。
+【英文搜图与按站分工硬规】
+1. 严禁只抓题材字面名词反复搜同一关键词，严禁对英文设计站输入中文关键词——**所有英文设计站一律用 2–5 个精准英文视觉/构图词检索**（例如 `minimalist-presentation-deck`、`annual report editorial grid`、`swiss typography architecture`）。
+2. **先分流再搜索（对照下方网站分工地图）**：很多顶级设计站（Cosmos、Savee、Pitch、Pentagram、Readymag）站内搜索很弱，但 Explore 精选流质量极高！**强烈建议第 1 轮直接并行调用 1 次 `explore`（毫秒级从预筛 Explore 高质池抽取多站精选） + 1–2 次定向英文 `browse`**（如 Dribbble 搜 PPT 整页构图、Designspiration/Are.na 搜年报与网格、Minimalissimo `/spaces` 找建筑留白，或 Pinterest `https://www.pinterest.com/search/pins/?q=...` 英文补搜）。
+3. **严格拒收废图**：严禁采纳任何网站导航栏/首页截图、商城购买页（如 `Buy Now` / 购物车 / 价格标签）、Cookie 弹窗、404/限流提示、纯黑图或与本页主题气质割裂的卡通/无关商业包装图。
+Follow promising project URLs and links when needed.
 Each search turn can request up to four independent calls:
-* inspiration: source bpando/filmgrab/pixls/drawpaint/brightcarbon, query, limit 1..8, save_refs 0..4.
-* browse: url, save_images 0..8. Request actual article images.
+* explore: lane (`presentation_decks` | `architecture_minimal` | `finance_consulting` | `data_storytelling` | `editorial_brand` | `tech_product` | `academia_education`), count 1..8 (default 5), optional role (`cover` | `layout_spread` | `data_chart` | `diagram` | `mood_photo`), optional polarity (`light` | `dark`).
+  【首选主力】3 毫秒直出经视觉初筛（~90% 纯度、已按页型与明暗打标，覆盖 Behance/Dribbble/Visuelle/Distill/Minimalissimo/Are.na/Pudding/VisualCapitalist 精选且已剔除模板广告与杂图）的高质参考池！建议首轮按本页题材+页型+明暗直接 `count: 5` 或 `6` 拿稳高质底盘，再配 1–2 次定向英文 `browse` 补特定冷门题材。
+* browse: url (use English query terms on English sites), save_images 0..8. Request actual project/gallery images.
 * open_images: query, source openverse/wikimedia/met/cleveland/vam. Previews and media_url are leads
   for hero_assets.import_url only when embeddable=true. They are not downloaded assets or design references.
 * generate_image (when enabled): action submit (default), get, or cancel.
@@ -619,7 +639,7 @@ def _tool_reply(reply):
     return value, previews
 
 
-def _tool_call(call, cfg, root, handlers, image_qa, browse_lock, trajectory, check, real_photo_first=False, source_only=False):
+def _tool_call(call, cfg, root, handlers, image_qa, browse_lock, trajectory, check, real_photo_first=False, source_only=False, used_hashes=frozenset()):
     check()
     try:
         tool, args = call['tool'], call['arguments']
@@ -651,9 +671,15 @@ def _tool_call(call, cfg, root, handlers, image_qa, browse_lock, trajectory, che
                     browser = cdp_browser.BrowseTool(cfg, root, trajectory=trajectory)
                     stack.callback(browser.close)
                     handler = browser.handle
+                elif tool == 'explore':
+                    handler = explore_pool.ExploreTool(
+                        cfg, root, used_hashes=used_hashes, browse_lock=browse_lock, check=check, trajectory=trajectory,
+                    ).handle
                 elif tool == 'open_images':
                     handler = asset_libraries.AssetLibraries(cfg, root, trajectory=trajectory).handle
                 elif tool == 'inspiration':
+                    if not inspiration_sources.enabled(cfg):
+                        raise ValueError('inspiration_sources is disabled; use explore or browse instead.')
                     handler = inspiration_sources.InspirationSources(cfg, root).handle
                 else:
                     handler = image_qa.handle
@@ -683,7 +709,10 @@ def _search_page(url):
         parts = urlsplit(url or '')
     except (TypeError, ValueError, AttributeError):
         return False
-    return bool(_LIST_PATH.search(unquote(parts.path)) or _SEARCH_QUERY.search(unquote(parts.query)))
+    path = unquote(parts.path or '')
+    if path in ('', '/'):
+        return True
+    return bool(_LIST_PATH.search(path) or _SEARCH_QUERY.search(unquote(parts.query)))
 
 
 def _inspiration_candidates(value):
@@ -840,8 +869,8 @@ class _Research:
             try:
                 if value.get('error'):
                     query['error'] = value['error']
-                elif tool in ('inspiration', 'browse'):
-                    candidates = _browse_candidates(value) if tool == 'browse' else _inspiration_candidates(value)
+                elif tool in ('inspiration', 'browse', 'explore'):
+                    candidates = _inspiration_candidates(value) if tool == 'inspiration' else _browse_candidates(value)
                     accepted, rejected = self._filter(candidates, check)
                     first_row, first_drop = len(rows), len(dropped)
                     rows.extend(accepted)
@@ -1075,18 +1104,43 @@ def _spec_images(research, pack, check):
     return images
 
 
+_SITE_CAPABILITIES = {
+    'visuelle.co.uk': '【16:9 品牌封面/字体排版王牌】欧洲独立设计精选，直出 2560×1440 原生 16:9 字体海报、品牌 campaign 封面与编辑跨页（零网页杂质，品牌/演讲/广告首选）',
+    'distill.pub': '【顶会学术与课程机理图解王牌】机器学习/CS 视觉机理期刊，直出 2720×1044 白底超清横版技术架构图、信息流与张量编码（PresentBench Academia/Education 首选）',
+    'visualcapitalist.com': '【宏观经济数据隐喻信息图】16:9 宏观与市场视觉隐喻图（适合 Economics/Talk 引爆点，注意跳过自家报告推广 banner 且收敛炫酷质感）',
+    'behance.net': '【高端案例补充站·已登录有头可用】英文搜 `behance.net/search/projects?search=<english+words>`（金融年报 `annual+report+editorial+design`、极简建筑 `minimalist+architecture+monograph`、品牌手册 `luxury+brand+guidelines`）— 优质项目天花板极高，但实时搜索较慢且夹杂模板销售封面/无关概念图；日常优先通过 `explore` 毫秒拿已视觉初筛过的 Behance 精选，仅冷门新题再实时 `browse` 并严格过滤模板封面与广告！',
+    'dribbble.com': '【首选 16:9 单页版式站】英文搜 `dribbble.com/search/<keywords>`（极简演示 `minimalist-presentation-deck`、投研路演 `investor-deck-minimal`、科技发布会 `tech-keynote-presentation`/`ai-product-pitch-deck`、品牌手册 `luxury-brand-guidelines-presentation`、建筑专著 `minimalist-architecture-presentation`）— 避开廉价模板广告与 SaaS 后台界面',
+    'minimalissimo.com': '【建筑/极简摄影首选】**仅限 `/spaces` 频道**找极简建筑空间、光影留白与克制色温（纯氛围与摄影参考，无排版骨架；**严禁访问 `/shop`、`/product` 或 `/magazines`**）',
+    'are.na': '【瑞士网格与出版数据首选】英文搜 `are.na/search/<keywords>`（如 `editorial data design`、`swiss editorial grid`、`scientific diagram editorial`、`minimalist architecture monograph`）— 高密度瑞士排版、杂志跨页与数据/科学图解研究块',
+    'designspiration.com': '【年报与平面印刷补搜】英文搜 `designspiration.com/search/saves/?q=<keywords>`（如 `annual report editorial grid`、`swiss poster typography`）— 注意跳过低分辨率竖图或无关书封',
+    'cosmos.so': '【纯情绪/材质微距灵感】仅用于寻找抽象配色、纸张压纹、字体情绪（严禁用于正式金融/硬科技/极简建筑找排版骨架，容易夹杂复古海报与生活杂图）',
+    'divisare.com': '当代建筑摄影、单色结构与自然光空间图集',
+    'pentagram.com': '世界顶级事务所品牌系统与展览视觉（**必须点进具体匹配题材的项目页**，严禁盲抓 `/work` 首页随机无关项目）',
+    'readymag.com': '强实验张力的数字杂志与超大字阶反差（必须进具体单页案例，严禁采用目录缩略图页）',
+    'minimal.gallery': '极简工业/科技产品官网首屏（必须核对题材匹配，跳过时尚摄影集与广告横幅）',
+    'siteinspire.com': '高质量现代网页与出版级视觉节奏参考',
+    'fontsinuse.com': '真实印刷品、杂志与海报的权威字体搭配与版式层级',
+    'informationisbeautifulawards.com': '【专攻数据新闻/宏观可视化】逛 `/showcase` — 获奖级宏观信息图与定制视觉编码（**仅用于数据叙事页，严禁用于常规金融/品牌页**）',
+    'pudding.cool': '【专攻数据新闻叙事】逛 `pudding.cool/` — 带人物/标注的编辑级数据故事与散点/柱图（**仅用于数据故事页，避开纯涂鸦或娱乐八卦页**）',
+    'pinterest.com': '英文长尾视觉补搜（`/search/pins/?q=<english>`；专站覆盖时少用，遇登录墙或限流立即放弃）',
+    'google.com': '通用英文检索或定向查找特定大师/机构/展览作品案例',
+}
+
 _SITE_LANES = (
-    ('电影分镜与光线', ('film-grab.com', 'shot.cafe', 'studiobinder.com', 'blog.frame.io')),
-    ('纪实摄影与色调', ('worldpressphoto.org', '1x.com', 'discuss.pixls.us')),
-    ('平面排版与品牌画册', ('bpando.org', 'the-brandidentity.com', 'fontsinuse.com', 'itsnicethat.com',
-                    'mindsparklemag.com', 'eyeondesign.aiga.org')),
-    ('建筑极简与网页构图', ('minimalissimo.com', 'dezeen.com', 'minimal.gallery', 'siteinspire.com')),
-    ('绘画构图与色彩', ('drawpaintacademy.com',)),
-    ('数据叙事与PPT/UI精修', ('pudding.cool', 'informationisbeautifulawards.com', 'storytellingwithdata.com',
-                        'brightcarbon.com', 'bestpitchdeck.com', 'ghostranch.com',
-                        'learnui.design', 'refactoringui.com', 'growth.design', 'goodui.org')),
-    ('视觉灵感库与泛搜', ('pinterest.com', 'designspiration.com', 'cosmos.so', 'savee.com',
-                   'are.na', 'sessa.me', 'google.com')),
+    ('【1】16:9 整页 PPT / 品牌画册 / 金融年报主力站（拿真实版式骨架与封面张力）', (
+        'visuelle.co.uk', 'dribbble.com', 'behance.net',
+    )),
+    ('【2】顶会学术机理图解、瑞士网格与宏观数据专站（Academia / Education / Economics）', (
+        'distill.pub', 'are.na', 'visualcapitalist.com', 'designspiration.com',
+        'pudding.cool', 'informationisbeautifulawards.com', 'fontsinuse.com',
+    )),
+    ('【3】极简建筑摄影与情绪氛围站（拿色调、材质、光影留白，不盲抓首页杂图）', (
+        'minimalissimo.com', 'divisare.com', 'cosmos.so',
+    )),
+    ('【4】大师事务所与数字出版（仅点进对题项目页，忌盲抓首页）', (
+        'pentagram.com', 'readymag.com', 'minimal.gallery', 'siteinspire.com',
+    )),
+    ('【5】英文长尾补搜', ('pinterest.com', 'google.com')),
 )
 
 
@@ -1102,16 +1156,22 @@ def _curated_sites_directory(cfg: dict | None) -> str:
     if not hosts:
         return ''
     host_set = set(hosts)
-    lines = ['已筛选的高质量参考站（用 browse 直达或结合 google.com 自由发散，不局限于 5 个快捷源）：']
+    lines = [
+        '【网站分类与按需分工地图（先判页型再精准选站；所有英文站一律用英文检索词）】',
+        '- 快捷精选池（推荐首轮必调 `explore` 工具，可带 `role` 与 `polarity` 精准抽图）：`presentation_decks`（通用16:9演示）| `architecture_minimal`（极简建筑/瑞士网格）| `finance_consulting`（正式金融/年报/Economics）| `data_storytelling`（数据新闻/宏观信息图）| `editorial_brand`（静奢品牌画册/封面）| `tech_product`（硬科技/AI发布会/Advertising）| `academia_education`（顶会论文机理图/高校讲义）',
+    ]
     used = set()
     for label, group in _SITE_LANES:
         matched = [h for h in group if h in host_set]
         if matched:
             used.update(matched)
-            lines.append(f'- {label}: ' + ', '.join(matched))
+            lines.append(f'{label}:')
+            for h in matched:
+                desc = _SITE_CAPABILITIES.get(h, h)
+                lines.append(f'  * {h}: {desc}')
     extra = [h for h in hosts if h not in used]
     if extra:
-        lines.append('- 其他精选站: ' + ', '.join(extra[:12]))
+        lines.append('- 其他已启用参考站: ' + ', '.join(extra[:12]))
     return '\n'.join(lines) + '\n'
 
 
@@ -1386,7 +1446,7 @@ def run_slide_art_scout(
             calls = search_payload['calls']
             real_photo_first = not source_only and not allow_r1_gen and (turn == 1 or not research.open_images_called)
             futures = [pool.submit(_tool_call, call, cfg, root, tool_handlers or {}, image_qa, browse_lock,
-                                   trajectory, check, real_photo_first, source_only) for call in calls]
+                                   trajectory, check, real_photo_first, source_only, frozenset(research.hashes)) for call in calls]
             replies = _wait(futures, check)
             feedback, = _wait([pool.submit(research.collect, calls, replies, turn, check)], check)
             prompt, images = feedback

@@ -66,15 +66,41 @@ READ_PAGE = '''(() => {
     if (links.length >= 40) break;
   }
   const pinterest = /(^|\\.)pinterest\\.com$/.test(location.hostname);
-  const designspiration = ['designspiration.com', 'www.designspiration.com'].includes(location.hostname);
-  const images = [...document.images].filter(i => {
-    const src = i.currentSrc || i.src;
-    if (pinterest) return i.naturalWidth >= 150 && src.startsWith('https://i.pinimg.com/');
-    return src.startsWith('https://') && i.naturalWidth >= (designspiration ? 220 : 400)
-      && i.naturalHeight >= (designspiration ? 160 : 250)
-      && !/\\.svg(?:[?#]|$)/i.test(src) && !/favicon|logo|avatar|icon|gravatar|sprite|sponsor|partner/i.test(src + ' ' + i.alt);
-  })
-    .map(i => ({src: i.currentSrc || i.src, alt: (i.alt || '').slice(0, 160), pin: (i.closest('a') || {}).href || null})).slice(0, 24);
+  const gridHost = /(^|\\.)(?:designspiration\\.com|dribbble\\.com|are\\.na|pitch\\.com|behance\\.net|cosmos\\.so|savee\\.com|pentagram\\.com|readymag\\.com|divisare\\.com)$/.test(location.hostname);
+  const bestSrc = i => {
+    if (pinterest) return i.currentSrc || i.src || '';
+    const raw = i.srcset || '';
+    let best = '', bestScore = -1;
+    for (const m of raw.matchAll(/(?:^|,\\s+)(https:\\/\\/\\S+)(?:\\s+([\\d.]+)[wx])?/g)) {
+      const score = parseFloat(m[2]) || 0;
+      if (score >= bestScore) { bestScore = score; best = m[1]; }
+    }
+    return best || i.currentSrc || i.src || '';
+  };
+  const adNoise = /favicon|logo|avatar|icon|gravatar|sprite|sponsor|partner|cookie|badge|emoji|placeholder|spinner|loader|callout|\\/navigation\\/|vip\\.graphics|graphicriver|envato|designspace|turnkey|print\\s*ready|300\\s*dpi|just\\s+drag|your\\s+website\\s+in\\s+framer|website\\s+builder\\s+that\\s+doesn|promoted/i;
+  const hostNow = location.hostname.replace(/^www\\./, '');
+  const seenSrc = new Set();
+  const images = [];
+  for (const i of document.images) {
+    const src = bestSrc(i);
+    if (!src || seenSrc.has(src)) continue;
+    const alt = (i.alt || '').slice(0, 160);
+    const pin = (i.closest('a') || {}).href || null;
+    if (pinterest) {
+      if (!(i.naturalWidth >= 150 && src.startsWith('https://i.pinimg.com/'))) continue;
+    } else {
+      if (hostNow === 'behance.net' && (i.naturalWidth < 320 || i.naturalHeight < 220)) continue;
+      if (!(src.startsWith('https://') && i.naturalWidth >= (gridHost ? 220 : 400)
+            && i.naturalHeight >= (gridHost ? 160 : 250)
+            && !/\\.svg(?:[?#]|$)/i.test(src)
+            && !adNoise.test(src + ' ' + alt + ' ' + (pin || '')))) continue;
+      if (hostNow !== 'readymag.com' && /readymag\\.com/i.test(alt + ' ' + (pin || ''))) continue;
+    }
+    seenSrc.add(src);
+    images.push({src, alt, pin});
+    if (images.length >= 24) break;
+  }
+  if (typeof window !== 'undefined' && window.scrollY > 0) window.scrollTo(0, 0);
   return {title: document.title, url: location.href, text, links, images};
 })()'''
 
@@ -840,15 +866,18 @@ class PipeBrowser:
                     raise _PageLoadError(self._blocked_documents.get(session, _PAGE_FAILED_TO_LOAD))
             # Feeds keep loading forever; the document plus a short settle is enough to read results.
             self.wait_event('Page.domContentEventFired', session, load_timeout)
-            # Result lists render after the document: wait until text and loaded images stop growing.
-            probe = ('(() => [document.body ? document.body.innerText.length : 0, '
-                     '[...document.images].filter(i => i.complete && i.naturalWidth > 80).length])()')
+            # Result lists render after the document: scroll once to trigger lazy grids, then wait until stable.
+            probe = ('(() => { if (!window.__rickScrolledOnce) { window.__rickScrolledOnce = 1; window.scrollBy(0, 900); } '
+                     'return [document.body ? document.body.innerText.length : 0, '
+                     '[...document.images].filter(i => i.complete && i.naturalWidth > 80).length]; })()')
             last, stable, deadline = None, 0, time.monotonic() + max_settle
+            spa_grace = time.monotonic() + min(max_settle, 4.0)
             self.pump_events(session, settle)
             while time.monotonic() < deadline:
                 now = (self.call('Runtime.evaluate', {'expression': probe, 'returnByValue': True},
                                  session=session).get('result') or {}).get('value')
-                stable = stable + 1 if now == last and now and now[0] > 200 else 0
+                has_ready = bool(now and now[0] > 200 and (now[1] > 0 or time.monotonic() >= spa_grace))
+                stable = stable + 1 if now == last and has_ready else 0
                 if stable >= 2:
                     break
                 last = now
@@ -1209,17 +1238,21 @@ class BrowseTool:
 
     def _save_pins(self, images, count, *, pinterest=None):
         """Save verified public images. The media transport pins DNS on every redirect."""
+        import hashlib
         from PIL import Image
         from progress import public_url
         from font_assets import publish
         suffixes = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
         saved = []
+        seen_urls = set()
+        seen_hashes = set()
         for item in images:
             if len(saved) >= min(count, 8):
                 break
             src = item.get('src')
-            if not public_url(src) or not src.startswith('https://'):
+            if not public_url(src) or not src.startswith('https://') or src in seen_urls:
                 continue
+            seen_urls.add(src)
             pin_cdn = src.startswith('https://i.pinimg.com/')
             is_pin = pin_cdn if pinterest is None else pinterest
             if is_pin and not pin_cdn:
@@ -1229,13 +1262,28 @@ class BrowseTool:
                 try:
                     data = _download_reference(url)
                     with Image.open(io.BytesIO(data)) as im:
-                        suffix = suffixes.get(im.format)
+                        fmt = im.format
+                        suffix = suffixes.get(fmt)
                         w, h = im.size
-                        if not suffix or max(w, h) < 500 or w > 8192 or h > 8192 or w * h > 33554432:
+                        min_max_edge = 420 if fmt == 'AVIF' else 500
+                        if (not suffix and fmt != 'AVIF') or max(w, h) < min_max_edge or w > 8192 or h > 8192 or w * h > 33554432:
                             continue
                         im.verify()
                     with Image.open(io.BytesIO(data)) as im:
                         im.load()
+                        if fmt == 'AVIF':
+                            if 'A' in im.getbands() or 'transparency' in im.info:
+                                rgba = im.convert('RGBA')
+                                rgb = Image.alpha_composite(Image.new('RGBA', rgba.size, 'white'), rgba).convert('RGB')
+                            else:
+                                rgb = im.convert('RGB')
+                            buf = io.BytesIO()
+                            rgb.save(buf, 'JPEG', quality=88)
+                            data, suffix = buf.getvalue(), '.jpg'
+                    digest = hashlib.sha256(data).hexdigest()
+                    if digest in seen_hashes:
+                        break
+                    seen_hashes.add(digest)
                     folder = Path('references') / ('pinterest' if is_pin else 'design-web')
                     with _IMAGE_SAVE_LOCK:
                         indexes = (int(p.stem) for p in (self.job / folder).glob('*') if p.stem.isdecimal())

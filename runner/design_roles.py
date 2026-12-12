@@ -74,16 +74,14 @@ def research_breadth_instruction(cfg):
         site_catalog_text = fmt_groups(sites) if callable(fmt_groups) else ', '.join(sites)
         text += ('`pptx_browse` opens one page in the authorized Edge browser (text, links, screenshot) across the '
                  'curated inspiration library: ' + site_catalog_text + '. '
-                 'Do NOT wander randomly across all sites—pick ONLY 2–4 distinct sites that genuinely match this deck’s '
-                 '`outside_reference_directions`, genre, and emotional tone (e.g. `https://www.pinterest.com/search/pins/?q=...`, '
-                 'film-grab / shot.cafe / worldpressphoto / 1x / cosmos.so / savee.com / are.na for cinema, photography, lifestyle & editorial art; '
-                 'bpando / the-brandidentity / fontsinuse / itsnicethat for print & brand craft; minimalissimo / dezeen / '
-                 'minimal.gallery / siteinspire for calm spatial/web elegance; pudding.cool / informationisbeautifulawards / '
-                 'storytellingwithdata for data stories & makeovers). Pass `save_images: 4` (up to 6) to save reference '
-                 'specimens under `references/pinterest/` or `references/design-web/`, and prioritize those REAL outside '
-                 'specimens (plus `references/browse/` page captures) in `pptx_study_reference(curate=...)` ahead of generic '
-                 'built-in templates. STRICT COPYRIGHT BOUNDARY: screenshots and saved pins from inspiration sites are '
-                 'design references ONLY, NEVER slide assets (`candidate_save.py` rejects embedding them). ')
+                 'Use **English queries** on all English sites and route by site specialty: '
+                 'Visuelle (`visuelle.co.uk`), Dribbble (`https://dribbble.com/search/<english-keywords>`) & Behance (`https://www.behance.net/search/projects?search=<english+words>`) for real 16:9 presentation/brand-book/annual-report layouts; '
+                 'Distill.pub (`distill.pub`) & Are.na (`scientific diagram editorial`, `swiss editorial grid`) for Academia/Education scientific schematics & Swiss grids; '
+                 'Visual Capitalist, Designspiration (`/search/saves/?q=...`) & Fonts In Use for macro infographics, annual reports & print typography; '
+                 'Minimalissimo (ONLY `/spaces`, NEVER `/shop`), Divisare & Cosmos.so for architecture photography & tactile mood (not slide structure); '
+                 'Information is Beautiful Awards (`/showcase`) & The Pudding strictly for data storytelling slides; Pinterest (`https://www.pinterest.com/search/pins/?q=...`) as English fallback. '
+                 'Pass `save_images: 4` (up to 6) to save reference specimens under `references/pinterest/` or `references/design-web/`. '
+                 'STRICT COPYRIGHT BOUNDARY: screenshots and saved pins from inspiration sites are design references ONLY, NEVER slide assets (`candidate_save.py` rejects embedding them). ')
     elif direct(cfg):
         try:
             from browser_runtime import installed_runtime

@@ -65,13 +65,30 @@ COSMOS = 'https://www.cosmos.so'
 SAVEE = 'https://savee.com'
 ARENA = 'https://www.are.na'
 SESSA = 'https://sessa.me'
+DRIBBBLE = 'https://dribbble.com'
+PITCH = 'https://pitch.com'
+BEHANCE = 'https://www.behance.net'
+PENTAGRAM = 'https://www.pentagram.com'
+READYMAG = 'https://readymag.com'
+DIVISARE = 'https://divisare.com'
+VISUELLE = 'https://visuelle.co.uk'
+DISTILL = 'https://distill.pub'
+VISUALCAPITALIST = 'https://www.visualcapitalist.com'
 DESIGN_SITES = (BESTPITCH, FONTSINUSE, BPANDO, SITEINSPIRE, BRANDIDENTITY,
                 IIBAWARDS, PUDDING, DESIGNSPIRATION, MINIMALISSIMO, EYEONDESIGN,
                 ITSNICETHAT, MINDSPARKLE, DEZEEN, MINIMALGALLERY,
                 STORYTELLINGWITHDATA, BRIGHTCARBON, GHOSTRANCH,
                 LEARNUI, REFACTORINGUI, GROWTHDESIGN, GOODUI,
                 FILMGRAB, SHOTCAFE, STUDIOBINDER, FRAMEIO, WORLDPRESSPHOTO, ONEX,
-                DRAWPAINT, PIXLS, COSMOS, SAVEE, ARENA, SESSA)
+                DRAWPAINT, PIXLS, COSMOS, SAVEE, ARENA, SESSA,
+                DRIBBBLE, PITCH, BEHANCE, PENTAGRAM, READYMAG, DIVISARE,
+                VISUELLE, DISTILL, VISUALCAPITALIST)
+CURATED_HIGH_CRAFT_SITES = (
+    DRIBBBLE, BEHANCE, VISUELLE, DISTILL, VISUALCAPITALIST,
+    MINIMALISSIMO, ARENA, DESIGNSPIRATION, COSMOS, DIVISARE,
+    PENTAGRAM, READYMAG, MINIMALGALLERY, SITEINSPIRE, FONTSINUSE,
+    IIBAWARDS, PUDDING, PINTEREST, GOOGLE,
+)
 X_RECENT_DAYS = 90
 BROWSER_TURN_SECONDS = 200
 # One request per enabled site fits a single concurrent first round.
@@ -121,13 +138,26 @@ SITE_HOSTS = {
     SAVEE: ('savee.com', 'www.savee.com', 'savee.it', 'www.savee.it'),
     ARENA: ('www.are.na', 'are.na'),
     SESSA: ('sessa.me', 'www.sessa.me'),
+    DRIBBBLE: ('dribbble.com', 'www.dribbble.com'),
+    PITCH: ('pitch.com', 'www.pitch.com'),
+    BEHANCE: ('www.behance.net', 'behance.net'),
+    PENTAGRAM: ('www.pentagram.com', 'pentagram.com'),
+    READYMAG: ('readymag.com', 'www.readymag.com'),
+    DIVISARE: ('divisare.com', 'www.divisare.com'),
+    VISUELLE: ('visuelle.co.uk', 'www.visuelle.co.uk'),
+    DISTILL: ('distill.pub', 'www.distill.pub'),
+    VISUALCAPITALIST: ('www.visualcapitalist.com', 'visualcapitalist.com'),
 }
 _SITE_GROUPS = {
     'Brand, graphic and web design': ((BPANDO, 'BP&O'), (BRANDIDENTITY, 'The Brand Identity'),
         (FONTSINUSE, 'Fonts In Use'), (SITEINSPIRE, 'Siteinspire'), (MINIMALISSIMO, 'Minimalissimo'),
         (EYEONDESIGN, 'Eye on Design'), (ITSNICETHAT, "It's Nice That"),
-        (MINDSPARKLE, 'Mindsparkle Mag'), (DEZEEN, 'Dezeen'), (MINIMALGALLERY, 'Minimal Gallery')),
-    'Presentations, charts and UI makeovers': ((BESTPITCH, 'Best Pitch Deck'), (IIBAWARDS, 'Information is Beautiful Awards'),
+        (MINDSPARKLE, 'Mindsparkle Mag'), (DEZEEN, 'Dezeen'), (MINIMALGALLERY, 'Minimal Gallery'),
+        (BEHANCE, 'Behance'), (PENTAGRAM, 'Pentagram'), (READYMAG, 'Readymag'), (DIVISARE, 'Divisare'),
+        (VISUELLE, 'Visuelle')),
+    'Presentations, charts and UI makeovers': ((BESTPITCH, 'Best Pitch Deck'), (DRIBBBLE, 'Dribbble'),
+        (PITCH, 'Pitch'), (DISTILL, 'Distill'), (VISUALCAPITALIST, 'Visual Capitalist'),
+        (IIBAWARDS, 'Information is Beautiful Awards'),
         (PUDDING, 'The Pudding'), (STORYTELLINGWITHDATA, 'Storytelling with Data'), (BRIGHTCARBON, 'BrightCarbon'),
         (GHOSTRANCH, 'GhostRanch'), (LEARNUI, 'Learn UI Design'),
         (REFACTORINGUI, 'Refactoring UI'), (GROWTHDESIGN, 'Growth.Design'), (GOODUI, 'GoodUI')),
@@ -240,6 +270,8 @@ def source_url(value, site=SITE):
             if ('\\' in path or re.search(
                     r'/(?:accounts?|my-account|users?|profile|settings|auth|oauth2?|log-?(?:in|out)|'
                     r'sign-?(?:in|up|out)|register|sessions?|dashboard|wp-admin|wp-login)(?:[/.;]|$)', path)
+                    or (site == MINIMALISSIMO and re.search(
+                        r'/(?:shop|store|products?|cart|checkout|magazines?)(?:/|$)', path))
                     or any(re.search(cred_re, key, re.I)
                            for key, _ in parse_qsl(url.query, keep_blank_values=True))
                     or any(re.search(cred_re, key, re.I)

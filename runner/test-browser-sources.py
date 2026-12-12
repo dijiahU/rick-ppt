@@ -20,8 +20,18 @@ import browser_sources as b
 class Tests(unittest.TestCase):
     def test_catalog_and_summary_cover_only_enabled_sites(self):
         catalog = {entry['site']: entry for entry in b.SITE_CATALOG}
-        self.assertEqual(len(b.SITE_CATALOG), 36)
+        self.assertEqual(len(b.SITE_CATALOG), 45)
         self.assertEqual(set(catalog), set(b.SITE_HOSTS))
+        for high_craft in (b.DRIBBBLE, b.PITCH, b.BEHANCE, b.PENTAGRAM, b.READYMAG, b.DIVISARE,
+                           b.VISUELLE, b.DISTILL, b.VISUALCAPITALIST):
+            self.assertIn(high_craft, catalog)
+            if high_craft != b.PITCH:
+                self.assertIn(high_craft, b.CURATED_HIGH_CRAFT_SITES)
+        self.assertTrue(b.source_url('https://minimalissimo.com/spaces', b.MINIMALISSIMO))
+        for bad_shop in ('https://minimalissimo.com/shop', 'https://minimalissimo.com/shop/book',
+                         'https://minimalissimo.com/cart', 'https://minimalissimo.com/product/issue-4',
+                         'https://minimalissimo.com/magazines/minimal'):
+            self.assertIsNone(b.source_url(bad_shop, b.MINIMALISSIMO), bad_shop)
         self.assertTrue(all(set(entry) == {'site', 'category', 'label', 'mode', 'copyright'} for entry in catalog.values()))
         self.assertEqual({site for site, entry in catalog.items() if entry['mode'] == 'api+browser'},
                          {b.BPANDO, b.FILMGRAB, b.PIXLS, b.DRAWPAINT, b.BRIGHTCARBON})

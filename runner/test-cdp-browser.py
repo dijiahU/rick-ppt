@@ -208,8 +208,16 @@ class Tests(unittest.TestCase):
                  'film-grab.com', 'shot.cafe', 'www.studiobinder.com', 'blog.frame.io',
                  'www.worldpressphoto.org', '1x.com', 'drawpaintacademy.com', 'discuss.pixls.us', 'www.cosmos.so',
                  'savee.com', 'www.are.na', 'sessa.me')
-        self.assertEqual(len(set(DESIGN_SITES)), 33)
-        self.assertEqual(len(SITE_HOSTS), 36)
+        self.assertEqual(len(set(DESIGN_SITES)), 42)
+        self.assertEqual(len(SITE_HOSTS), 45)
+        for site in ('https://dribbble.com', 'https://pitch.com', 'https://www.behance.net',
+                     'https://www.pentagram.com', 'https://readymag.com', 'https://divisare.com',
+                     'https://visuelle.co.uk', 'https://distill.pub', 'https://www.visualcapitalist.com'):
+            self.assertIn(site, DESIGN_SITES)
+            self.assertTrue(cb.allowed(site + '/work', [site]))
+        self.assertTrue(cb.allowed('https://minimalissimo.com/spaces', [MINIMALISSIMO]))
+        self.assertFalse(cb.allowed('https://minimalissimo.com/shop', [MINIMALISSIMO]))
+        self.assertFalse(cb.allowed('https://minimalissimo.com/cart', [MINIMALISSIMO]))
         sites = ['https://' + host for host in hosts]
         self.assertEqual(configured_sites({'browser_research': {'sites': sites}}), sites)
         for site, host in zip(sites, hosts):
@@ -244,6 +252,20 @@ class Tests(unittest.TestCase):
         result = subprocess.check_output(['node', '-e', script], text=True)
         self.assertEqual(json.loads(result), [['grid.jpg', 'feature.jpg'], ['grid.jpg', 'feature.jpg'],
                                               ['feature.jpg'], ['pin.jpg']])
+        # Verify srcset picks highest-res URL (preserving comma-in-CDN paths) and gridHost covers Dribbble & Are.na.
+        srcset_script = """
+        const document = {title: '', querySelectorAll: () => [],
+          images: [
+            {naturalWidth: 260, naturalHeight: 195, alt: 'Presentation deck', closest: () => null,
+             src: 'https://cdn.dribbble.com/small.png',
+             srcset: 'https://cdn.dribbble.com/w_400,f_auto/shot.png 400w, https://cdn.dribbble.com/w_1600,f_auto/shot.png 1600w'}
+          ]};
+        const location = {hostname: 'dribbble.com'};
+        console.log(JSON.stringify((""" + cb.READ_PAGE + """).images));
+        """
+        out = json.loads(subprocess.check_output(['node', '-e', srcset_script], text=True))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['src'], 'https://cdn.dribbble.com/w_1600,f_auto/shot.png')
 
     def test_save_images_on_authorized_design_page(self):
         url = FONTSINUSE + '/uses/poster'
