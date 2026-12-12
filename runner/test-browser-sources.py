@@ -138,6 +138,11 @@ class Tests(unittest.TestCase):
         self.assertFalse(tool.handle(self.params)['success'])
         self.assertEqual(len(self.servers),2)
 
+    def test_unconfigured_browser_model_uses_task_default(self):
+        self.cfg['browser_research'].pop('model')
+        self.assertTrue(self.source.handle(self.params)['success'])
+        self.assertEqual(self.servers[0].kw['config']['model'], b.model_backend.DEFAULT_TASK_MODEL)
+
     def test_actual_png_reaches_author_image_input_with_exact_hash_and_source(self):
         response=self.source.handle(self.params);self.assertTrue(response['success'])
         result=json.loads(response['contentItems'][0]['text']);file=result['files'][0]

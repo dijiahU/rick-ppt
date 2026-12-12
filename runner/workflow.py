@@ -1404,7 +1404,7 @@ class Execution:
             observation = ExternalTurn(self.trajectory, session_id=ident, stage=name, slot=slot, phase_id=ident)
         if observation:
             observation.identity['review_scope'] = 'child' if getattr(self, 'review_role', None) else 'parent'
-        answer=claude_vision.ask(self.cfg,prompt,attachments,schema,timeout=timeout,slot=slot,
+        answer=claude_vision.ask(self.cfg,prompt,attachments,schema,timeout=timeout,slot=slot,stage=name,
                                  **({'observation': observation} if observation else {}))
         if observation and owned:
             observation.finish('ok' if isinstance(answer.get('structured'), dict) else 'format_error', answer)

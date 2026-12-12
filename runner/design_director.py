@@ -4,9 +4,9 @@ import json
 import re
 from pathlib import Path
 
+import art_director_session
 import claude_vision
 import design_prompts
-import model_slots
 from design_inputs import write_plan_file
 from language import LANGUAGES
 from progress import read_scoped
@@ -195,7 +195,9 @@ def enabled(cfg, payload):
     from workflow import fidelity_task
     return (payload.get('mode', 'create') == 'create' and not fidelity_task(payload)
             and not cfg.get('_customer_funded') and cfg.get('design_director', True) is not False
-            and model_slots.second_model(cfg, 'director') and claude_vision.available(cfg, 'director'))
+            and (claude_vision.available(cfg, 'director')
+                 or (art_director_session._codex_slot(cfg, 'director') is not None
+                     and art_director_session.enabled(cfg))))
 
 
 def read_director_brief(job):
@@ -348,7 +350,8 @@ def run_director(cfg, job, payload, *, input_revision=0, trajectory=None, trace=
                     art_session.clear_director_brief()
                 record(trajectory, 'emit', 'design_director.session_fallback', {'reason': str(error)})
         if answer is None:
-            answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA, timeout=director_timeout, slot='director')
+            answer = claude_vision.ask(cfg, prompt, images, schema=design_prompts.DIRECTOR_SCHEMA,
+                                       timeout=director_timeout, slot='director', trajectory=trajectory, stage='director')
         if not isinstance(answer, dict) or not _valid_director_brief(answer.get('structured')):
             raise claude_vision.ClaudeUnavailable('Director returned no valid structured brief')
         if 'model' not in answer or 'seconds' not in answer:

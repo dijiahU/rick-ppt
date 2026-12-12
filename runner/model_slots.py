@@ -8,7 +8,7 @@ can be a different vendor, reached over an OpenAI-compatible API or through a CL
 Settings (private, `runner/settings.local.json`):
 
     "model_slots": {
-      "author":        {"adapter": "codex_cli", "model": "gpt-6.2-sol", "effort": "xhigh"},
+      "author":        {"adapter": "codex_cli", "model": "gpt-6.3-astra", "effort": "xhigh"},
       "research_helper": {"adapter": "cli", "command": ["gemini", "-m", "{model}", "-p", "{prompt}"], "model": "gemini-4-pro"},
       "content_review": {"adapter": "openai_api", "preset": "deepseek", "model": "deepseek-chat"},
       "visual_review":  {"adapter": "claude_cli", "model": "opus"},
@@ -36,6 +36,8 @@ import json
 import os
 import shutil
 from pathlib import Path
+
+from model_backend import CODEX_EFFORTS
 
 SLOTS = ('author', 'director', 'research_helper', 'content_review', 'visual_review', 'critique', 'advisor', 'image_qa',
          'scout_spec', 'image_generation', 'director_gate', 'critique_verify', 'scout_spec_fast')
@@ -88,7 +90,7 @@ def local_benchmark_settings(cfg, task):
     profile = json.loads(Path(path).read_text())
     model, effort = profile['model'], profile['reasoning_effort']
     if (profile['backend'] != 'codex' or profile['login_method'] != 'chatgpt'
-            or not model or effort not in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')):
+            or not model or effort not in CODEX_EFFORTS):
         raise ValueError('Invalid local PresentBench profile')
     slots = {name: {'adapter': 'codex_cli', 'model': model, 'effort': effort}
              for name in TEXT_SLOTS}
@@ -142,6 +144,11 @@ def slot_config(cfg, slot):
 
 def validate(slot, value):
     """Reject a slot that cannot be dispatched, with the field that is wrong."""
+    if value.get('adapter', 'codex_cli') == 'codex_cli':
+        if 'effort' in value and value['effort'] not in CODEX_EFFORTS:
+            raise ValueError(f'model_slots.{slot}.effort must be one of: ' + ', '.join(CODEX_EFFORTS))
+        if 'one_shot' in value and not isinstance(value['one_shot'], bool):
+            raise ValueError(f'model_slots.{slot}.one_shot must be a boolean')
     if value.get('adapter') == 'agy_cli':
         extra = value.keys() - {'adapter', 'model', 'effort', 'executable', 'settings_override'}
         if extra:

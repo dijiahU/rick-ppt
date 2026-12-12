@@ -34,10 +34,10 @@ class Tests(unittest.TestCase):
   bind_task(self.root,'external',p,False)
   self.assertEqual(profile_for_task(self.root,'external',p,True),p)
   with self.assertRaises(ValueError):profile_for_task(self.root,'external',None,True)
- def test_new_default_is_61_high_and_persists_on_resume(self):
-  self.assertEqual(task_default_model(self.root,'new',False),'gpt-6.2-sol')
+ def test_new_default_is_astra_xhigh_and_persists_on_resume(self):
+  self.assertEqual(task_default_model(self.root,'new',False),'gpt-6.3-astra')
   self.assertEqual(task_default_reasoning_effort(self.root,'new'),'xhigh')
-  self.assertEqual(task_default_model(self.root,'new',True,'gpt-6-luna','low'),'gpt-6.2-sol')
+  self.assertEqual(task_default_model(self.root,'new',True,'gpt-6-luna','low'),'gpt-6.3-astra')
   self.assertEqual(task_default_reasoning_effort(self.root,'new'),'xhigh')
  def test_model_only_legacy_receipt_keeps_model_and_implicit_effort(self):
   path=self.root/'legacy/default-model.json';path.parent.mkdir();original=b'{"model":"gpt-6-sol"}\n';path.write_bytes(original)
@@ -47,6 +47,9 @@ class Tests(unittest.TestCase):
  def test_invalid_default_effort_does_not_publish_receipt(self):
   with self.assertRaises(ValueError):task_default_model(self.root,'invalid',False,reasoning_effort='unsupported')
   self.assertFalse((self.root/'invalid/default-model.json').exists())
+ def test_persistent_effort_is_pinned(self):
+  task_default_model(self.root,'persistent',False,reasoning_effort='persistent')
+  self.assertEqual(task_default_reasoning_effort(self.root,'persistent'),'persistent')
  def test_legacy_task_keeps_its_original_default(self):
   self.assertIsNone(task_default_model(self.root,'legacy',True))
   self.assertFalse((self.root/'legacy/default-model.json').exists())

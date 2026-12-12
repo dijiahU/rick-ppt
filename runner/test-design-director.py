@@ -117,6 +117,7 @@ class DirectorTests(unittest.TestCase):
             report = workflow.Execution.claude_review(run, 'visual', 'Review the slide', self.job, [], {}, Mock())
         self.assertEqual(report, self.answer['structured'])
         self.assertEqual(once.call_args.kwargs['slot'], 'visual_review')
+        self.assertEqual(once.call_args.kwargs['stage'], 'visual')
         self.assertEqual(session.mock_calls, [])
 
     def setUp(self):
@@ -210,7 +211,7 @@ class DirectorTests(unittest.TestCase):
             self.assertNotIn('outside.jpg', prompt)
             self.assertEqual(images, [self.job / n for n in ('photo.PNG', 'two.jpeg', 'three.webp', 'four.jpg')])
             self.assertEqual(ask.call_args.kwargs, {'schema': design_prompts.DIRECTOR_SCHEMA, 'timeout': 600,
-                                                    'slot': 'director'})
+                                                    'slot': 'director', 'trajectory': None, 'stage': 'director'})
             self.assertEqual(director.read_director_brief(self.job), saved)
             self.assertEqual(saved['director_meta'], {'input_revision': 7, 'model': 'chosen',
                                                       'adapter': 'agy_cli', 'seconds': 1.2})
@@ -432,7 +433,7 @@ class DirectorTests(unittest.TestCase):
             ],
         }
         seen = {}
-        def fake_ask(cfg, prompt, images, schema, timeout, slot):
+        def fake_ask(cfg, prompt, images, schema, timeout, slot, trajectory, stage):
             seen['prompt'] = prompt
             return self.answer
         with patch.object(claude_vision, 'available', return_value=True), \

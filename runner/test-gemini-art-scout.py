@@ -1007,6 +1007,39 @@ class ScoutTest(unittest.TestCase):
             self.scout(self.first, done(), cfg=cfg)
             self.assertEqual(self.factory.call_args.kwargs['slot'], 'advisor')
 
+    def test_codex_advisor_reuses_thread_and_hands_selected_image_to_spec_slot(self):
+        value = dict(adapter='codex_cli', model='gpt-6.3-astra', effort='xhigh', one_shot=True)
+        cfg = {'model_slots': dict.fromkeys((*scout.model_slots.TEXT_SLOTS, 'scout'), value)}
+        with patch('shutil.which', return_value='/mock/codex'), \
+             patch('art_director_session.AppServer', autospec=True) as persistent, \
+             patch('codex_evidence.AppServer', autospec=True) as once:
+            self.assertEqual(scout._slot(cfg), 'advisor')
+            self.assertEqual(scout._spec_slot(cfg), 'scout_spec')
+            with patch.object(scout.model_slots, 'SLOTS', (*scout.model_slots.SLOTS, 'scout')), \
+                 patch.dict(scout.model_slots.DEFAULTS, scout={'adapter': 'codex_cli'}):
+                self.assertEqual(scout._slot(cfg), 'scout')
+            advisor = persistent.return_value
+            writer = once.return_value.__enter__.return_value
+            for server, name in ((advisor, 'advisor'), (writer, 'writer')):
+                server.start_thread.return_value = {'thread': {'id': name}, 'model': value['model']}
+                server.wait_turn.return_value = {'status': 'completed'}
+            advisor.start_turn.side_effect = [{'id': 'search'}, {'id': 'done'}]
+            advisor.result_text.side_effect = [json.dumps(self.first), json.dumps(done(build_spec_md='Handoff'))]
+            writer.start_turn.return_value = {'id': 'write'}
+            writer.result_text.return_value = 'Spec: ' + json.dumps({'build_spec_md': BLUEPRINT})
+            pack = scout.run_slide_art_scout(cfg, self.root, page=2, total_pages=3, slide_meta={'title': 'Clay'},
+                                             director_brief=None, wave_context={}, tool_handlers=self.handlers)
+        advisor.start_thread.assert_called_once()
+        self.assertEqual([call.args[0] for call in advisor.start_turn.call_args_list], ['advisor', 'advisor'])
+        self.assertEqual(len(advisor.start_turn.call_args.kwargs['images']), 1)
+        self.assertIsNone(advisor.start_turn.call_args.kwargs['output_schema'])
+        advisor.close.assert_called_once()
+        writer.start_turn.assert_called_once()
+        self.assertEqual(len(writer.start_turn.call_args.kwargs['images']), 1)
+        self.assertIsNone(writer.start_turn.call_args.kwargs['output_schema'])
+        self.assertEqual(pack['build_spec_md'], BLUEPRINT)
+        self.assertEqual((self.root / SPEC).read_text(), BLUEPRINT)
+
     def test_defaults_are_lazy_gate_cdp_and_use_native_tool_envelopes(self):
         tools = self.handlers.copy()
         self.handlers.clear()

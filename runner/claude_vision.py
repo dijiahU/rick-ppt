@@ -55,7 +55,9 @@ def available(cfg, slot=None):
     try:
         value = model_slots.slot_config(cfg, slot)
         if value.get('adapter') == 'codex_cli':
-            return bool(value.get('one_shot') and shutil.which('codex'))
+            return bool(value.get('one_shot') is True and not value.get('provider')
+                        and isinstance(value.get('model'), str)
+                        and value['model'].strip() and shutil.which('codex'))
         return model_slots.available(cfg, slot)
     except (ValueError, OSError):
         return False
@@ -323,22 +325,30 @@ def _ask(cfg, prompt, images, schema, timeout, model, slot, observation, *, stag
         except (model_slots.SlotUnavailable, ValueError) as error:
             raise ClaudeUnavailable(str(error)) from None
         adapter = value.get('adapter', 'claude_cli')
-        if adapter == 'codex_cli' and (value.get('one_shot') or cfg.get('_single_codex')):
+        if adapter == 'codex_cli':
             if not value.get('one_shot'):
                 raise ClaudeUnavailable('This Codex slot uses the workflow session')
+            if value.get('provider'):
+                raise ClaudeUnavailable('Codex evaluation does not support custom providers')
+            if not isinstance(value.get('model'), str) or not value['model'].strip():
+                raise ClaudeUnavailable('Codex evaluation requires a model')
             import codex_evidence
-            ask_codex = codex_evidence._ask if observation else codex_evidence.ask
+            import model_api
+            effort = value.get('effort', cfg.get('default_reasoning_effort', 'high'))
+            usage_box = {}
             options = {'observation': observation} if observation else {}
             started = time.monotonic()
             try:
-                text = ask_codex(value['model'], value['effort'], prompt, images,
-                                 schema=schema, timeout=timeout, **options)
-                structured = json.loads(text) if schema is not None else None
+                text = codex_evidence._ask(value['model'], effort, prompt, images, schema=schema, timeout=timeout,
+                                           cfg=cfg, stage=stage or slot or 'codex_slot', usage_out=usage_box, **options)
             except (RuntimeError, OSError, ValueError) as error:
-                if observation and isinstance(error, json.JSONDecodeError):
-                    observation.finish('format_error', {'text': error.doc})
                 raise ClaudeUnavailable('Codex evaluation failed: ' + str(error)) from error
-            return {'text': text, 'structured': structured, 'usage': None, 'cost_usd': None,
+            structured = model_api._extract_json(text) if schema is not None else None
+            if schema is not None and structured is None:
+                if observation:
+                    observation.finish('format_error', {'text': text, 'usage': usage_box or None})
+                raise ClaudeUnavailable('Codex evaluation returned no JSON report')
+            return {'text': text, 'structured': structured, 'usage': usage_box or None, 'cost_usd': None,
                     'seconds': round(time.monotonic() - started, 1), 'model': value['model'],
                     'adapter': adapter}
         if adapter == 'openai_api':

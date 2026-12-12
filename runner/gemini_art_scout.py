@@ -20,7 +20,7 @@ import uuid
 
 from PIL import Image, ImageStat
 
-from art_director_session import ArtDirectorSession, _agy_slot
+from art_director_session import ArtDirectorSession, _agy_slot, _codex_slot
 import asset_libraries
 import browser_sources
 import cdp_browser
@@ -563,17 +563,28 @@ def _valid_open_images_attempt(args, value):
 
 
 def _slot(cfg):
-    if 'scout' in (cfg.get('model_slots') or {}) and 'scout' in model_slots.SLOTS:
-        if _agy_slot(cfg, 'scout') and claude_vision.available(cfg, 'scout'):
+    slots = cfg.get('model_slots') or {}
+    if 'scout' in slots and 'scout' in model_slots.SLOTS and isinstance(slots['scout'], dict):
+        resolve = _agy_slot if slots['scout'].get('adapter') == 'agy_cli' else _codex_slot
+        if resolve(cfg, 'scout') and claude_vision.available(cfg, 'scout'):
             return 'scout'
     return 'advisor'
 
 
+def _spec_slot_usable(cfg, slot):
+    value = (cfg.get('model_slots') or {}).get(slot)
+    if not isinstance(value, dict) or slot not in model_slots.SLOTS:
+        return False
+    adapter = value.get('adapter', 'codex_cli')
+    if adapter == 'agy_cli':
+        return bool(_agy_slot(cfg, slot) and claude_vision.available(cfg, slot))
+    if adapter == 'codex_cli':
+        return bool(_codex_slot(cfg, slot) and claude_vision.available(cfg, slot))
+    return False
+
+
 def _spec_slot(cfg):
-    if ('scout_spec' in (cfg.get('model_slots') or {}) and 'scout_spec' in model_slots.SLOTS
-            and _agy_slot(cfg, 'scout_spec') and claude_vision.available(cfg, 'scout_spec')):
-        return 'scout_spec'
-    return None
+    return 'scout_spec' if _spec_slot_usable(cfg, 'scout_spec') else None
 
 
 def _load_font_catalog_summary(cfg):
@@ -1262,7 +1273,7 @@ def _write_final_spec(cfg, pack, research, context, spec_asker, trajectory, pool
                        '可附带与终稿一致的 mandatory_devices、surface_plan 或 layout_blueprint。\n\n'
                        + _SPEC_BRIEF + '\n' + _external(dict(context=spec_context, art_pack=draft)))
         target_slot = 'scout_spec'
-        if spec_slot_override and claude_vision.available(cfg, spec_slot_override):
+        if spec_slot_override and _spec_slot_usable(cfg, spec_slot_override):
             target_slot = spec_slot_override
         if spec_asker is not None:
             future = pool.submit(spec_asker, spec_prompt, images, _SPEC_ONLY_SCHEMA, spec_budget)
@@ -1341,9 +1352,15 @@ def run_slide_art_scout(
             raise ValueError('Invalid scout page or round count')
         os.close(_open_dir_nofollow(root, ()))
         slot = _slot(cfg)
-        if session_factory is None and (not claude_vision.available(cfg, slot)
-                                        or model_slots.slot_config(cfg, slot)['adapter'] != 'agy_cli'):
-            raise ScoutUnavailable(f'Gemini {slot} slot unavailable')
+        if session_factory is None:
+            codex = _codex_slot(cfg, slot)
+            if codex:
+                available = not cfg.get('_customer_funded') and cfg.get('claude_review', True) is not False
+            else:
+                available = (claude_vision.available(cfg, slot)
+                             and model_slots.slot_config(cfg, slot)['adapter'] == 'agy_cli')
+            if not available:
+                raise ScoutUnavailable(f'Art scout {slot} slot unavailable')
         session = (session_factory or ArtDirectorSession)(cfg, root, slot=slot, trajectory=trajectory)
         if session_factory is None and (not session.config or session.slot != slot):
             raise ScoutUnavailable(f'Gemini {slot} session unavailable')

@@ -725,7 +725,8 @@ class DesignCritique:
             if not verify and self.art_session is not None and self.art_session.can_serve(self.cfg, 'critique'):
                 session_images = copies
                 session_common = common
-                if len(images) >= 2:
+                collage_mode = len(images) >= 2
+                if collage_mode:
                     page_copies, ref_copies = copies[:len(images)], copies[len(images):]
                     if ref_copies:
                         session_common = {**common, 'references': 'Judge the labeled PAGE tiles first. Reference images follow: '
@@ -738,6 +739,11 @@ class DesignCritique:
                     session_images = build_labeled_collages(
                         [(f'PAGE {n}', p) for n, p in zip(pages, page_copies)], work, prefix='critique-pages',
                         cols=3 if len(page_copies) > 4 else 2) + ref_copies
+                    if (getattr(self.art_session, 'config', None) or {}).get('adapter') == 'codex_cli':
+                        # The standard collage prompt asks agy to open files. Codex receives the pixels directly.
+                        collage_mode = False
+                        session_common = {**session_common, 'references':
+                            'Inspect every labeled PAGE N tile in the attached collages. ' + session_common['references']}
                 try:
                     timeout = _critique_timeout(self.cfg)
                     with self.art_session.lock:
@@ -746,7 +752,7 @@ class DesignCritique:
                                 f'TASK REQUIREMENTS:\n{brief}\n\n' + deck_plan + director_brief
                                 + audience_check + '\n\n' + session_common['checkpoint_focus']}
                         prompt = design_prompts.build_persistent_critique_prompt(
-                            **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=len(images) >= 2,
+                            **session_common, upcoming_pages=self._upcoming_pages(pages), collage_mode=collage_mode,
                             unclosed_fixes=self._prior_fix_now_summary())
                         answer = self.art_session.ask(prompt, session_images, timeout=timeout, stage='critique')
                         if answer is not None and not str(answer.get('text') or '').strip():

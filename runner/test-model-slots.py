@@ -17,6 +17,28 @@ import model_slots  # noqa: E402
 
 
 class ValidateTest(unittest.TestCase):
+    def test_codex_effort_and_one_shot_validation(self):
+        slot = {'adapter': 'codex_cli'}
+        for effort in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'):
+            value = {**slot, 'effort': effort, 'one_shot': False}
+            self.assertEqual(model_slots.validate('director', value), value)
+        for field, value in [('effort', 'minimal'), ('effort', None), ('one_shot', None),
+                             ('one_shot', 'true'), ('one_shot', 1)]:
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                model_slots.validate('director', {**slot, field: value})
+
+    def test_local_benchmark_accepts_persistent_effort(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'profile.json'
+            path.write_text(json.dumps(dict(backend='codex', login_method='chatgpt', model='fixture',
+                                            reasoning_effort='persistent')))
+            cfg = model_slots.local_benchmark_settings(
+                {'deployment_environment': 'local', 'presentbench_profile': path},
+                {'title': '[PresentBench] fixture', 'execution_backend': 'codex'})
+            self.assertEqual(cfg['default_reasoning_effort'], 'persistent')
+            for slot in model_slots.TEXT_SLOTS:
+                self.assertEqual(model_slots.slot_config(cfg, slot)['effort'], 'persistent')
+
     def test_default_slots_keep_the_author_backend(self):
         for slot in model_slots.TEXT_SLOTS:
             self.assertEqual(model_slots.slot_config({}, slot)['adapter'], 'codex_cli')

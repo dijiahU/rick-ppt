@@ -23,6 +23,7 @@ from jsonschema import validate, ValidationError
 
 from browser_runtime import installed_runtime, browser_configuration, chrome_instructions_text
 from durable import AppServer, TransportError, RPCError, redact_text
+import model_backend
 from progress import read_scoped, public_url
 from trajectory import record
 from web_media import WebMediaBroker
@@ -537,12 +538,11 @@ class BrowserSources:
             root = Path(temp).resolve(); (root/'tmp').mkdir()
             config = browser_configuration(root, paths)
             policy = self.cfg['browser_research']
-            config.update(model=policy.get('model', self.cfg.get('default_model', 'gpt-6.2-sol')),
+            config.update(model=policy.get('model', self.cfg.get('default_model', model_backend.DEFAULT_TASK_MODEL)),
                           model_reasoning_effort=policy.get('reasoning_effort', HELPER_REASONING_EFFORT))
             from model_slots import pin_codex_session
             pin_codex_session(self.cfg, config)
-            from model_backend import apply_service_tier
-            apply_service_tier(config, self.cfg)
+            model_backend.apply_service_tier(config, self.cfg)
             # This route/encoding was observed in the site's own search UI.
             if site == X:
                 # Top ranking within a recent window: newer than Top alone, less noisy

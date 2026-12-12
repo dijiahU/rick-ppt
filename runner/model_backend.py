@@ -4,8 +4,9 @@ from urllib.parse import urlsplit
 import hashlib,json,os,stat
 
 KEY_ENV='PPTX_MODEL_API_KEY'
-DEFAULT_TASK_MODEL='gpt-6.2-sol'
+DEFAULT_TASK_MODEL='gpt-6.3-astra'
 DEFAULT_TASK_REASONING_EFFORT='xhigh'
+CODEX_EFFORTS=('low','medium','high','xhigh','max','ultra','persistent')
 
 def task_default_model(state_root,task_id,existing,configured=DEFAULT_TASK_MODEL,reasoning_effort=DEFAULT_TASK_REASONING_EFFORT):
     """Pin new default-provider tasks without changing legacy or external jobs."""
@@ -14,7 +15,7 @@ def task_default_model(state_root,task_id,existing,configured=DEFAULT_TASK_MODEL
     if path.exists():return json.loads(path.read_text())['model']
     if existing:return None
     if not isinstance(configured,str) or not configured.strip():raise ValueError('Default task model is required')
-    if reasoning_effort not in ('low','medium','high','xhigh','max','ultra'):raise ValueError('Invalid default task reasoning effort')
+    if reasoning_effort not in CODEX_EFFORTS:raise ValueError('Invalid default task reasoning effort')
     model=configured.strip()
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,'w') as out:json.dump({'model':model,'reasoning_effort':reasoning_effort},out)

@@ -23,6 +23,19 @@ class FakeServer:
 
 
 class Tests(unittest.TestCase):
+    def test_codex_session_collage_uses_attachments_without_file_instructions(self):
+        from PIL import Image
+        for n in (1, 2):
+            Image.new('RGB', (32, 18), 'white').save(self.job / f'r/page-{n}.png')
+        session = Mock(lock=threading.RLock(), has_director_brief=True, config={'adapter': 'codex_cli'})
+        self.tool.art_session = session
+        session.ask.return_value = {'model': 'fixture', 'adapter': 'codex_cli', 'text': 'FIX_NOW: None'}
+        self.assertTrue(self.call(images=['r/page-1.png', 'r/page-2.png'], pages=[1, 2])['success'])
+        prompt, images = session.ask.call_args.args
+        self.assertEqual(len(images), 1)
+        self.assertIn('PAGE N', prompt)
+        self.assertNotIn('read_file', prompt)
+
     def test_session_collages_roll_up_only_actionable_fixes_and_restore_originals_on_fallback(self):
         from PIL import Image
         import claude_vision
