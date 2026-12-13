@@ -989,6 +989,30 @@ class WaveTest(unittest.TestCase):
         self.assertLessEqual(len(data), 15_000)
         self.assertEqual(len(json.loads(data)['pages']), 12)
 
+    def test_v26_slide_prompt_limits_global_lines_and_projects_reference_fields(self):
+        import wave_workflow as ww
+        ref = dict(id='#01', file='references/design-web/clay.png', aspect='mood_light')
+        pack = dict(primary_layout_ref='#01', build_spec_md='Clay', selected_references=[ref])
+        args = dict(page=1, total=1, wave=dict(stage=1, name='Act', pages=[1]), outline={},
+                    wave_context={}, skill=fixtures.SKILL/'SKILL.md', art_pack=pack)
+
+        def index(prompt):
+            return json.loads(prompt.split('```json\n', 1)[1].split('```', 1)[0])['selected_references']
+
+        legacy = ww._slide_prompt(**args, director_brief=None)
+        self.assertEqual(index(legacy), [ref])
+        self.assertNotIn('stance_one_liner', legacy)
+        self.assertNotIn('sensory_anchor', legacy)
+        direction = dict(stance_one_liner='让泥土\n说话', sensory_anchor='温润，不油亮')
+        enriched = dict(ref, sensation_essence='薄边透光', recombined_form='用釉线托起标题')
+        pack['selected_references'] = [dict(enriched, decisive_factor='skip', transfer_precondition='skip')]
+        prompt = ww._slide_prompt(**args, director_brief=dict(visual_direction=direction))
+        self.assertEqual(index(prompt), [enriched])
+        self.assertIn('感受本质与重构机制', prompt)
+        self.assertIn('禁抄外壳', prompt)
+        self.assertEqual([line for line in prompt.splitlines() if 'stance_one_liner' in line or 'sensory_anchor' in line],
+                         ['- 全局态度 (stance_one_liner) 让泥土 说话', '- 感受锚点 (sensory_anchor) 温润，不油亮'])
+
     def test_stage_callbacks_join_enrichment_and_pass_local_context(self):
         import wave_workflow as ww
         source = {'title': 'Campaign', 'purpose': '仅根据原稿核验', 'slides': [

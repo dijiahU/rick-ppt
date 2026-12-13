@@ -63,6 +63,8 @@ DIRECTOR_SCHEMA = {
                 'quiet_system',
             ],
             'properties': {
+                'stance_one_liner': {'type': 'string', 'maxLength': 240},
+                'sensory_anchor': {'type': 'string', 'maxLength': 320},
                 'register': {
                     'type': 'string',
                     'enum': ['restrained', 'standard', 'expressive', 'celebratory'],
@@ -157,12 +159,19 @@ DIRECTOR_SCHEMA = {
                     },
                     'weight': {'type': 'string', 'enum': ['peak', 'working', 'rest']},
                     'intent': {'type': 'string', 'maxLength': 360},
+                    'page_tension': {'type': 'string', 'maxLength': 240},
                     'visual_idea': {'type': 'string', 'maxLength': 700},
                     'layout_directions': {
                         'type': 'array',
                         'minItems': 3,
                         'maxItems': 3,
                         'items': {'type': 'string', 'maxLength': 95},
+                    },
+                    'visual_imagery_directions': {
+                        'type': 'array',
+                        'minItems': 3,
+                        'maxItems': 3,
+                        'items': {'type': 'string', 'maxLength': 120},
                     },
                     'image_prompt_seed': {'type': 'string', 'maxLength': 420},
                     'structural_device': {'type': 'string', 'maxLength': 320},
@@ -273,6 +282,14 @@ DIRECTOR_SCHEMA = {
 }
 
 
+IMAGERY_RULE = (
+    '生成封面主图、概念插图、spot_art 或 custom_backdrop 前，锁定 sensory_anchor、本页 sensation_essence'
+    '（未选图时据 page_tension 预判）和 3 个必兼关键词。visual_imagery_directions 列 3 个同时满足三词、'
+    '与字面老梗零重合的具象意象，禁咖啡只画咖啡杯、AI 只画蓝色发光大脑/电路、电网只画发光地球。'
+    '只将最切题的 1 个写入 image_prompt_seed 送生成。正式政企/金融/学术/工程页真实克制，严禁荒诞超现实。'
+)
+
+
 def build_director_prompt(request, attachment_notes='', language='the deck language', *,
                           case_vault_summary='', font_catalog_summary=''):
     """Build the pre-research Art Director Brief prompt for Neon."""
@@ -304,6 +321,8 @@ def build_director_prompt(request, attachment_notes='', language='the deck langu
 
 Mission: **original art direction rooted deeply in THIS specific subject**—never a generic "tidy" corporate template. Write human-readable fields in {language} (keep proper names, code, and hex values verbatim).
 
+0 参考图阶段先定 visual_direction：stance_one_liner 用一句话表明本题独有的态度，禁用专业/高级/简约/现代/质感/大气/clean/modern/professional 等空词。sensory_anchor 写清整套必须守住的感受本质和明确拒绝的反面味道。每页先写 page_tension（认知或情绪反差），再定版式和搜图角度。
+
 User request:
 {req_json}
 {attachments}{vault_block}{font_block}
@@ -333,6 +352,7 @@ Mandate & Guardrails:
    - Fill on EVERY page row: `rejected_layout`, `rejected_palette`, `color_plan`, `unique_subject` (no duplicate photos across slides), `narrative_beat`, `surface_mood`, `density`, `transition_hook`, `research_needs`.
    - **`craft_intensity` waveform & `accent_break`**: balance ~3–4 `showcase`, ~5–6 `crafted`, ~2–3 `breathing` pages on a 12-slide deck (scale proportionally); set `accent_break: true` on 1–2 dramatic turning/climax pages using a **palette-coherent climax lift** (rich muted brand-tint wash, full-bleed atmospheric photo, or monumental typographic spread—on light decks, NEVER an abrupt pitch-dark solid wall on a middle diagram slide!).
    - **`image_priority`, Real-Photo-vs-AI Split, Custom Spot Art (`spot_art`) & Anti-Bare-Text Enrichment**:
+     - {IMAGERY_RULE}
      - **Real-photo STRICTLY required for real-world scenes/people (`photorealistic` AI hard-capped at `<= 2` deck-wide)**: For real/historical people, engineering sites, power grids, hardware, factories, cities, and landscapes, **MUST use `real_photo` via `open_images`—NEVER burn AI `photorealistic` generation on photographable reality** (AI workers/hardware look fake!). Reserve `photorealistic` AI strictly for `<= 2` truly unphotographable abstract/concept hero frames.
      - **Anti-bare-text-zone rule (反便当盒 ≠ 裸奔纯文字!)**: Eliminating SaaS bento boxes does NOT mean dumping naked plain text or bare numbers onto a blank solid background with nothing but thin grey lines! Every text, KPI, flavor, or pillar slide (unless the user explicitly asks for austere minimalism) MUST carry deliberate visual richness: domain-matched transparent **`spot_art`** illustrations (e.g., botanical/flavor icons beside coffee tasting notes, vinyl/magazine vignettes beside community blocks, micro-emblems beside pillars), subtle atmospheric **`custom_backdrop`** textures behind dark/light KPI grids (never pitch-black void with zero visual depth), calibrated scale rulers/progress bars, or structured typographic accents.
      - **Generous custom `spot_art` & `custom_backdrop` (SEPARATE from the `<= 2` photorealistic AI cap!)**: Slide scouts have native **`spot_art`** (`1x1` single or `2x2` unified 4-item set, auto-cutout to clean transparent PNGs—ideal for bespoke editorial spot illustrations, flavor/concept icons, badges, stamps, or macro physical specimens) AND **`custom_backdrop`** (16:9 calm textured paper/fabric/light-field copy-safe slide grounds). **Actively plan `spot_art` vignettes/icons and/or `custom_backdrop` textures across multiple slides (4–8+ pages—especially non-photo text/KPI/flavor/concept slides where custom studio art elevates bare text!)** and define ONE unified studio illustration/specimen style in `visual_direction.signature_devices` (exact hex palette + stroke/texture style) so every slide's custom spot art feels drawn by the same illustrator!
@@ -545,6 +565,20 @@ def build_curation_prompt(candidates, *, goal='', deck_style=None, director_brie
     )
 
 
+_DRAFT_REJECTION = (
+    '半成品/平均值拒收线：零重叠零报错只是底线，绝不等于终稿。封面/高潮/showcase 页若丢失全局 '
+    'stance_one_liner 或 sensory_anchor、照抄参考外壳却丢失 sensation_essence（over_copied/generic），'
+    '或只是工整平庸的“全网平均值”初稿，半成品打回，不得给 >= 8/10 或 FIX_NOW: None，'
+    '必提 1 条最能改变观感的结构级改动。正式汇报看秩序与克制的微工艺，不强求花哨。'
+)
+_VISUAL_REVIEW_DRAFT_REJECTION = (
+    '半成品/平均值拒收线：零重叠零报错只是底线，绝不等于终稿。封面/高潮/showcase 页若丢失全局 '
+    'stance_one_liner 或 sensory_anchor、照抄参考外壳却丢失 sensation_essence（over_copied/generic），'
+    '或只是工整平庸的“全网平均值”初稿，半成品打回，不得给 visual_expression >= 8 或 readiness=ready，'
+    '须判 needs_revision 并写出 1 条最能改变观感的结构级 required finding。正式汇报看秩序与克制的微工艺，不强求花哨。'
+)
+
+
 def build_persistent_critique_prompt(
     *,
     pages,
@@ -595,6 +629,7 @@ def build_persistent_critique_prompt(
         'baseline, NEVER an 8+.** (Scale: `6` = draft OR safe/timid page that flattened a bold idea into plain boxes/lists; '
         '`7` = clean, usable, error-free, but predictable/forgettable; `8` = genuinely authored craft with real visual '
         'invention, tension, emotional resonance, and memorable peak presence; `9+` = award-caliber).\n'
+        f'{_DRAFT_REJECTION}\n'
         'With references hidden judge the page first, then judge synthesis. Flag bare_slide even on hard-cut colour '
         'blocks with only one or two lines and no strong imagery or display design. An opaque click cover hiding '
         'the underlying main picture requires FIX_NOW. '
@@ -664,7 +699,7 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
         if isinstance(vd, dict):
             slim_brief['visual_direction'] = {
                 k: vd[k]
-                for k in ('register', 'surface_and_palette', 'signature_devices')
+                for k in ('register', 'surface_and_palette', 'signature_devices', 'stance_one_liner', 'sensory_anchor')
                 if k in vd
             }
         if slim_brief:
@@ -681,7 +716,8 @@ def build_advisor_prompt(page_job, content, *, deck_style=None, director_brief=N
         'alone can carry a reading. Name custom_aspect for other. Give 2–3 distinct recipes that combine different '
         'dimensions from the works when useful. Specify the actual page composition, parts_used, leave_behind, '
         'precondition_check and risk. Distances: synthesized, middle, far. Never trace a whole page, stretch '
-        'poster emptiness across a screen or distort chart values. Drop an idea when its preconditions fail.'
+        'poster emptiness across a screen or distort chart values. Drop an idea when its preconditions fail.\n'
+        '逐图用排除法抽离感受本质，按真实中文字数和数据密度自检迁移前提，保留本质重构新形式，禁抄外壳。'
     )
 
 
@@ -691,6 +727,7 @@ You are a demanding art director inspecting rendered slides ({pages}). Judge onl
 The deck: {brief}
 
 {references}{checkpoint_focus}{borrowing_principles}{director_brief}{style}{deck_plan}{plans}<principles>
+- ''' + _DRAFT_REJECTION + '''
 - **Two-track craft & slide job**: Non-formal decks default to unmistakable crafted polish—semantic diagram craft on knowledge/mechanism slides, photographic tension/crop/scale/breathing room on story/photo slides (never paste fake seams, creases, spines, stamps, or L-brackets onto real full-bleed photos). Formal papers/briefings and restrained genres use quiet disciplined micro-design (never lazy empty pages).
 - **Hard-defect discipline & subtraction gate**: Put only high-impact defects in `FIX_NOW`; if `>= 8/10` with no blocking flaw, write `FIX_NOW: None` (do not pad minor 2px nitpicks). Always catch: (a) fake seams/stamps/L-brackets on real photos; (b) waxy/unreviewed AI art or AI still-lifes replacing named humans/real scenes; (c) robotic captions, useless legends, or over-complex charts; (d) CC usernames/URLs/raw filenames on-slide (move to speaker notes); (e) stray decorative English tags on `zh-CN` slides, >3 CJK font families, or defaulting all Chinese headlines to plain Songti when role fonts fit better; (f) photo-free concept slides collapsing into generic SaaS bento double-cards (bordered white boxes + top color bar + pill tags + bottom grey bar) or repetitive left vertical bars; (g) spaces around `·` in Chinese translated names (`亚当 · 格兰特` → `亚当·格兰特`), mismatched monochrome black levels, low-luminance colored CJK on dark grounds, underline/bracket grazing `g/j/p/q/y` descenders, or chart annotations crossing gridlines without a clean ground halo mask; and (h) **over-design / failed subtraction test**: standard/story slides fractured into >3 busy sub-boxes or cluttered with decorative shapes/borders/icons that convey zero information (tell the author explicitly WHICH decorative elements to DELETE!).
 - **Topic-native fit & layout hygiene**: Run the blur-the-text gut-check—reject both recycled warm-cream card templates AND abrupt dark/black `#0F1419` walls forced onto bright/warm topics, cover-to-body mood whiplash, mixed conflicting media, `bare_slide` (including sterile undecorated text/KPI blocks dumped on flat featureless ground with zero thematic spot-art, subtle background texture, or graphic craft unless austerity was explicitly requested), `lopsided_band` dead voids, **any text or decorative numeral clipped/extending outside the 16:9 canvas bounds**, **cross-device font-fallback collisions** (overlapping textboxes, `< 0.18"` horizontal gap between big KPI/script numbers and neighboring labels, or jumping oldstyle numerals on KPI metrics), crowded narrow half-columns, repetitive consecutive 50/50 left-right splits, misaligned headers/footers, opaque click covers hiding hero art, and thin (`< 2pt`) converging diagonal arrows (`diagonal_thin_connector`). **Anti-rubber-stamp rule**: NEVER pass a slide `>= 8/10` or write `FIX_NOW: None` merely because it faithfully executed its own design spec (`slide-pNN-spec.md`)—judge the rendered pixels as a fresh viewer; if "intentional negative space" or a diagonal offset strands a small card/text group with two large bare quadrants (>45% unanchored empty canvas looking sparse or unfinished), OR if any `[PROGRAMMATIC HARD DEFECT]` is reported in CHECKPOINT FOCUS, you MUST flag it under `FIX_NOW`. First judge the canvas with references hidden, then assess synthesized / partial / over_copied / clashed / generic.
@@ -745,6 +782,7 @@ def build_visual_review_addon(
     is_agy_cli=False,
     collage_mode=False,
     incremental_summary='',
+    deck_anchors='',
 ):
     """Supplemental visual-review craft lens for Neon visual review."""
     parts = [
@@ -770,8 +808,11 @@ def build_visual_review_addon(
         'English tags on `zh-CN`, **any text or giant decorative numeral clipped/bleeding outside the 16:9 slide bounds**, cover carrying a chapter number (`01 / ...`), `bare_slide`, opaque click covers hiding hero art, `text_near_collision`, cramped half-column text stacks, misaligned headers/footers, '
         'and `diagonal_thin_connector` (`< 2pt`). Classify plain text lists honestly as `text_only`. Do NOT demand CC footers or `"AI 生成"` captions. '
         '**Scoring**: `7` = tidy/error-free baseline `ready` yet safe; `8+` requires unmistakable art direction and realized peak pages. '
-        'Judge `reference_verdicts` (`synthesized`/`partial`/`over_copied`/`clashed`/`generic`) ONLY after judging the canvas with references hidden.'
+        'Judge `reference_verdicts` (`synthesized`/`partial`/`over_copied`/`clashed`/`generic`) ONLY after judging the canvas with references hidden.',
+        _VISUAL_REVIEW_DRAFT_REJECTION,
     ]
+    if deck_anchors:
+        parts.append(deck_anchors.strip())
     if has_director_brief:
         parts.append(
             'Compare the finished renders against the deck\'s stated occasion, audience feeling, and rhythm: verify '

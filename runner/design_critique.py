@@ -68,7 +68,31 @@ def _read_object(job, name):
     return data if isinstance(data, dict) else {}
 
 
-_SCORE_RE = re.compile(r'(?:评分|score)[^\n0-9]{0,16}(\d+(?:\.\d+)?)\s*/\s*10|\b(\d+(?:\.\d+)?)\s*/\s*10\b', re.IGNORECASE)
+_SCORE_RE = re.compile(r'(?:评分|score)[^\n0-9]{0,16}(\d+(?:\.\d+)?)\s*/\s*10|(?<![0-9.])(\d+(?:\.\d+)?)\s*/\s*10(?![0-9.])', re.IGNORECASE)
+
+
+def _round_one_passed(text):
+    text = text.replace('**', '').replace('__', '').replace('`', '')
+    if re.search(r'(?<!\bno\s)(?<!\bzero\s)(?:MUST FIX|BLOCKER|必改|挡上线|半成品打回|退回重构)|VERDICT\s*[:：]\s*revise', text, re.I):
+        return False
+    if any(float(m[1] or m[2]) < 8.0 for m in _SCORE_RE.finditer(text)):
+        return False
+    passed = bool(re.search(r'\b(?:PASS|READY)\b|通过', text, re.I))
+    # A pass or an empty FIX_NOW cannot override an actionable item elsewhere.
+    for match in re.finditer(r'\bFIX_NOW\b(\s*[:：\-—]|\s*\n|\s+(?=\d+[.)、]))([ \t]*\n?[ \t]*)([^\n|]*)', text, re.I):
+        sep, gap, raw_item = match[1], match[2], match[3]
+        item = raw_item.strip()
+        crossed_newline = '\n' in sep or '\n' in gap
+        if not item:
+            continue
+        if crossed_newline and re.match(r'^[-*•+]?\s*(?:AHEAD_TIP|VERDICT|DECK DIRECTION|PAGE \d+)\b', item, re.I):
+            continue
+        if not re.fullmatch(r'[-*•+]?\s*(?:\d+[.)、]\s*)?(?:none|无)[.。!！]?', item, re.I):
+            return False
+        if re.match(r'\s*(?:[-*•+]\s*)?\d+[.)、]\s*\S', text[match.end():]):
+            return False
+        passed = True
+    return passed
 
 
 def _prior_needs_high_critique(folder: Path, job: Path, target_page: int) -> bool:
@@ -830,11 +854,8 @@ class DesignCritique:
         prefix = 'ART DIRECTOR CRITIQUE\n\n' if session_answer and report else ''
         feedback = (prefix + text + '\n\nApply these instructions (edit_objects, then render and check again); carry '
                     'deck-direction changes into all later pages.')
-        if single_page and call_number == 1 and self.cfg.get('wave_slide_critique_stop_on_pass', True):
-            passed = (re.search(r'\bFIX_NOW\*{0,2}\s*[:：]\s*\*{0,2}`?None`?\b', text, re.I)
-                      or (not re.search(r'MUST FIX|BLOCKER|必改|挡上线', text, re.I)
-                          and re.search(r'\b(?:PASS|READY)\b|通过', text, re.I)))
-            if passed:
-                feedback += ('\n\n[HOST] Round-1 visual critique passed with no blocking defects; apply any tiny polish '
-                             'if desired and finish without calling design_critique a second time.')
+        if (single_page and call_number == 1 and self.cfg.get('wave_slide_critique_stop_on_pass', True)
+                and _round_one_passed(text)):
+            feedback += ('\n\n[HOST] Round-1 visual critique passed with no blocking defects; apply any tiny polish '
+                         'if desired and finish without calling design_critique a second time.')
         return self.reply(True, feedback)

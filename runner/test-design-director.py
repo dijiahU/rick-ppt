@@ -12,6 +12,7 @@ import design_director as director
 import design_prompts
 import workflow
 import workflow_prompts
+from jsonschema import Draft202012Validator
 
 
 class DirectorTests(unittest.TestCase):
@@ -53,6 +54,48 @@ class DirectorTests(unittest.TestCase):
         self.assertIn('LXGW WenKai', prompt)
         self.assertIn('reference_brief', prompt)
         self.assertIn('accent_break', prompt)
+
+    def test_v26_optional_direction_and_page_fields(self):
+        props = design_prompts.DIRECTOR_SCHEMA['properties']
+        direction, page = props['visual_direction'], props['page_blueprint']['items']
+        for schema, key, limit in ((direction, 'stance_one_liner', 240), (direction, 'sensory_anchor', 320),
+                                   (page, 'page_tension', 240)):
+            self.assertNotIn(key, schema['required'])
+            self.assertEqual(schema['properties'][key], {'type': 'string', 'maxLength': limit})
+        self.assertNotIn('visual_imagery_directions', page['required'])
+        ideas = Draft202012Validator(page['properties']['visual_imagery_directions'])
+        self.assertTrue(ideas.is_valid(['甲' * 120, '乙', '丙']))
+        for bad in (['甲', '乙'], ['甲'] * 4, ['甲' * 121, '乙', '丙'], [1, '乙', '丙']):
+            self.assertFalse(ideas.is_valid(bad))
+
+        brief = self.answer['structured']
+        vd, row = brief['visual_direction'], brief['page_blueprint'][0]
+        self.assertTrue(director._valid_director_brief(brief))
+        vd.update(stance_one_liner='地图记录人的取舍', sensory_anchor='像野外手记，避开旅游广告')
+        row.update(page_tension='同一条河，两套边界', visual_imagery_directions=['叠印', '偏移的桩', '改道的河床'])
+        self.assertTrue(director._valid_director_brief(brief))
+        (self.job / director.FILE).write_text(json.dumps(brief))
+        summary = director.format_director_brief_for_prompt(self.job)
+        self.assertIn('Tension: 同一条河，两套边界', summary)
+        advisor = design_prompts.build_advisor_prompt('地图', '河流', director_brief=brief)
+        for value in (vd['stance_one_liner'], vd['sensory_anchor'], '排除法', '迁移前提', '重构新形式', '禁抄外壳'):
+            self.assertIn(value, advisor)
+        for obj, key, bad in ((vd, 'stance_one_liner', None), (vd, 'sensory_anchor', []),
+                              (row, 'page_tension', 5), (row, 'visual_imagery_directions', '河床'),
+                              (row, 'visual_imagery_directions', ['甲', None, '乙'])):
+            with self.subTest(key=key, bad=bad), patch.dict(obj, {key: bad}):
+                self.assertFalse(director._valid_director_brief(brief))
+
+    def test_v26_director_sets_stance_before_layout_and_limits_generation(self):
+        prompt = design_prompts.build_director_prompt(self.payload)
+        opening = prompt.split('User request:')[0]
+        for term in ('0 参考图', 'stance_one_liner', '专业/高级/简约/现代/质感/大气/clean/modern/professional',
+                     'sensory_anchor', '反面味道', 'page_tension', '认知或情绪反差'):
+            self.assertIn(term, opening)
+        for term in ('visual_imagery_directions', 'image_prompt_seed', 'sensation_essence', '3 个必兼关键词',
+                     '咖啡杯', '蓝色发光大脑/电路', '发光地球', '最切题的 1 个', '严禁荒诞超现实',
+                     'open_images', 'hard-capped at `<= 2`', 'layout_directions'):
+            self.assertIn(term, prompt)
 
     def test_rejects_non_list_search_angles_and_handles_corrupt_cached_brief_and_inf_timeout(self):
         bad = {

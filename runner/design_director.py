@@ -227,6 +227,8 @@ def format_director_brief_for_prompt(job, *, max_chars=20000):
             for page in value:
                 if isinstance(page, dict):
                     parts = [str(page[k]) for k in ('role', 'weight', 'craft_intensity', 'structural_device', 'intent', 'visual_idea') if page.get(k)]
+                    if isinstance(page.get('page_tension'), str) and page['page_tension']:
+                        parts.append('Tension: ' + page['page_tension'])
                     if page.get('accent_break') is True:
                         parts.append('AccentBreak: true')
                     ref_brief = page.get('reference_brief')
@@ -267,9 +269,17 @@ def _valid_director_brief(structured):
         return False
     if not isinstance(vd, dict) or not vd:
         return False
+    if any(key in vd and not isinstance(vd[key], str) for key in ('stance_one_liner', 'sensory_anchor')):
+        return False
     if vd.get('font_pairing') is not None and not isinstance(vd['font_pairing'], dict):
         return False
     for row in bp:
+        if 'page_tension' in row and not isinstance(row['page_tension'], str):
+            return False
+        if 'visual_imagery_directions' in row:
+            ideas = row['visual_imagery_directions']
+            if not isinstance(ideas, list) or not all(isinstance(idea, str) for idea in ideas):
+                return False
         rb = row.get('reference_brief')
         if rb is not None:
             if not isinstance(rb, dict):

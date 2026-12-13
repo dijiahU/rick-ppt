@@ -160,6 +160,19 @@ class DirectorGateTest(unittest.TestCase):
         self.assertEqual(target.read_text(), 'untouched')
         self.trajectory.emit.assert_called_once_with('wave.director_gate_skipped', result)
 
+    def test_v26_compact_direction_and_tension_reach_gate_within_budget(self):
+        direction = dict(stance_one_liner='用刻度讲代价', sensory_anchor='精确而不冷漠')
+        pages = [dict(page=i, role='evidence', craft_intensity='crafted', page_tension=f'反差{i}：快与慢')
+                 for i in range(1, 13)]
+        brief = dict(visual_direction=direction, page_blueprint=pages)
+        self.assertEqual(gate._compact_director_summary(brief), brief)
+        legacy = dict(visual_direction={'register': 'standard'}, page_blueprint=[{'page': 1}])
+        self.assertEqual(gate._compact_director_summary(legacy), legacy)
+        prompt = gate._prompt({i: {'spec_md': '内容' * 1500} for i in range(1, 13)}, brief)
+        self.assertLessEqual(len(prompt.encode()), 16_000)
+        for phrase in (*direction.values(), pages[-1]['page_tension'], '全局态度', '感受本质', '中文字数', '参考图外壳'):
+            self.assertIn(phrase, prompt)
+
     def test_default_budget_keeps_structural_cards_and_shares_space(self):
         specs = [dict(page=i, title=f'Slide {i}', spec_md=chr(0x4e00+i) * 3500,
                       primary_layout_ref=f'R{i}', mandatory_devices=['grid'], hero_assets=['asset.jpg'])

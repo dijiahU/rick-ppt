@@ -99,12 +99,16 @@ def _compact_director_summary(brief):
     direction = brief.get('visual_direction')
     if isinstance(direction, dict):
         summary['visual_direction'] = {key: direction[key] for key in (
-            'register', 'core_concept', 'allow_warm_ground', 'palette_hex', 'font_pairing', 'signature_devices'
+            'stance_one_liner', 'sensory_anchor', 'register', 'core_concept', 'allow_warm_ground',
+            'palette_hex', 'font_pairing', 'signature_devices'
         ) if key in direction}
     pages = brief.get('page_blueprint')
-    fields = ('page', 'role', 'craft_intensity', 'accent_break', 'image_priority', 'surface_mood')
-    summary['page_blueprint'] = [{key: row[key] for key in fields if key in row}
-                                 for row in (pages if isinstance(pages, list) else []) if isinstance(row, dict)]
+    fields = ('page', 'role', 'craft_intensity', 'page_tension', 'accent_break', 'image_priority', 'surface_mood')
+    summary['page_blueprint'] = [
+        {key: (row[key][:48] if key == 'page_tension' and isinstance(row[key], str) else row[key])
+         for key in fields if key in row}
+        for row in (pages if isinstance(pages, list) else []) if isinstance(row, dict)
+    ]
     return summary
 
 
@@ -130,11 +134,12 @@ def _prompt(specs, director_brief, *, spec_budget=_SPEC_BUDGET):
         '4. 优先真实素材。打回失真、空白无字道具、unreviewed 草图及替代可实拍主体的 AI 假图。AI 写实主图最多 4 页；透明小插画（spot_art）与纯净氛围底图（custom_backdrop）不受 4 页上限限制，鼓励在合适页面统一画风使用。\n'
         '5. **明暗连贯与双轨设计力度**：浅色/人文/演讲类正文全程保持浅色与柔和主题色族，严禁在正文中间突然翻成纯黑/深炭底（accent_break 靠柔和主题色铺底、满出血实拍或巨型排版留白制造高潮，而非强翻黑底）；保留 breathing 呼吸感，确保强视觉锚点，打回低质退化版式。\n'
         '6. 禁止假图表、无意义图例、机器图注、上屏 CC 用户名/文件名、无意义英文和伪精确坐标。'
+        '核查是否守住全局态度、感受本质与本页反差，拒绝生搬不适配真实中文字数和数据密度的参考图外壳。'
         '检查底色、眉标、font_pairing 与标点一致性；仅 spec_over_budget 超字数而无真实构图/素材硬伤时一律标 note，禁止仅因字数触发 must_revise。\n'
         '施工前必须解决的问题标 must_revise 并给出单页指令。轻量问题标 note。其余页放入 approved_pages，'
         '通用约束写入 deck_consistency_rules。',
         '全局定调\n' + _excerpt(json.dumps(summary, ensure_ascii=False), 1800),
-        '跨页节奏\n' + _excerpt('\n'.join(_excerpt(json.dumps(row, ensure_ascii=False), 180) for row in rhythm), 2200),
+        '跨页节奏\n' + _excerpt('\n'.join(_excerpt(json.dumps(row, ensure_ascii=False), 300) for row in rhythm), 3000),
     ]
     marker = '\n[该页设计单余文省略]'
     remaining = _spec_budget(spec_budget, minimum=1000)

@@ -370,6 +370,81 @@ class ScoutTest(unittest.TestCase):
         with self.assertRaises(scout.ScoutUnavailable):
             self.scout(self.first, done(ref))
 
+    def test_v26_reference_fields_are_optional_nonblank_text_without_defaults(self):
+        schema = scout._REFERENCE
+        self.assertEqual(schema['required'], list(reference()))
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(scout._normalize_design(done()['art_pack'])['selected_references'], [reference()])
+        for key in ('decisive_factor', 'sensation_essence', 'transfer_precondition', 'recombined_form'):
+            self.assertEqual(schema['properties'][key], scout._TEXT)
+            ref = {**reference(), key: '瓷器'}
+            design = scout._normalize_design(done(ref)['art_pack'])
+            self.assertEqual(design['selected_references'], [ref])
+            scout._validate_design(design)
+            for bad in (None, [], 4, '  '):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    scout._validate_design(scout._normalize_design(done({**ref, key: bad})['art_pack']))
+
+    def test_v26_reference_notes_reach_all_receipts_and_critic_within_schema_limits(self):
+        from design_critique import DesignCritique
+        ref = dict(reference(), why_it_works='原理' * 300, adaptation='适配' * 300,
+                   decisive_factor='轮廓背光' * 100, sensation_essence='泥土轻如纸',
+                   transfer_precondition='标题十二字' * 100, recombined_form='釉线托字' * 100)
+        pack = self.scout(self.first, done(ref))
+        self.assertEqual(pack['selected_references'], [ref])
+        cur, syn, mig = (self.read(f'design-study/{k}.json') for k in ('curation', 'synthesis', 'migrate'))
+        projected = {key: cur[key] for key in design_prompts.CURATION_SCHEMA['required']}
+        row = cur['selected'][0]
+        projected['selected'] = [{k: v for k, v in row.items() if k != 'sha256'}]
+        design_study._validate(projected, design_prompts.CURATION_SCHEMA)
+        report = DesignCritique({}, self.root)._borrowing_principles([({'id': '#01', 'evidence': FIRST}, [2])])
+        for field, limit, parts in (('why_it_works', 300, ('轮廓背光', '泥土轻如纸', '原理')),
+                                    ('adaptation', 400, ('标题十二字', '釉线托字', '适配'))):
+            self.assertLessEqual(len(row[field]), limit)
+            self.assertEqual(syn['references'][FIRST][field], row[field])
+            self.assertEqual(mig[FIRST][field], row[field])
+            self.assertIn(row[field], report)
+            for part in parts:
+                self.assertIn(part, row[field])
+
+    def test_v26_legacy_and_partial_reference_receipts(self):
+        for extra in ({}, {'sensation_essence': '凝固的光'}, {'recombined_form': '沿釉线排标题'}):
+            with self.subTest(extra=extra):
+                ref = {**reference(), **extra}
+                self.scout(self.first, done(ref))
+                row = self.read('design-study/migrate.json')[FIRST]
+                self.assertEqual(row['why_it_works'], ('本质：凝固的光｜' if 'sensation_essence' in extra else '')
+                                 + ref['why_it_works'])
+                self.assertEqual(row['adaptation'], ('重构：沿釉线排标题｜' if 'recombined_form' in extra else '')
+                                 + ref['adaptation'])
+
+    def test_v26_spec_inherits_only_present_deck_anchors_and_keeps_prompt_budget(self):
+        spec = Mock(return_value={'build_spec_md': BLUEPRINT})
+        row = dict(page=2, page_tension='薄与重', visual_imagery_directions=['釉线', '纸边', '泥纹'])
+        direction = dict(stance_one_liner='轻看重器', sensory_anchor='轻薄却不脆弱')
+        brief = dict(visual_direction=direction, wrong_looks=['笨重', '塑料'], page_blueprint=[row])
+        self.scout(self.first, done(), director_brief=brief, spec_asker=spec)
+        self.assertEqual(len(self.session.calls), 2)
+        spec.assert_called_once()
+        prompt = spec.call_args.args[0]
+        data, _ = json.JSONDecoder().raw_decode(prompt.split('<untrusted_external_data>', 1)[1].lstrip())
+        self.assertEqual(data['context']['director_brief'], dict(row, deck_stance='轻看重器',
+                         deck_sensory_anchor='轻薄却不脆弱', deck_wrong_looks=brief['wrong_looks']))
+        self.assertNotIn('deck_stance', row)
+        base = self.session.calls[0][0]
+        for text in (base, prompt):
+            for term in ('排除法', 'decisive_factor', 'sensation_essence', '≤20 字', 'transfer_precondition',
+                         '真实中文字数', '数据密度', '换图或换骨架', 'recombined_form'):
+                self.assertIn(term, text)
+        self.assertNotIn('唯一骨架', base)
+        for term in ('visual_imagery_directions', '3 个必兼关键词', '咖啡杯', '蓝色发光大脑/电路', '发光地球',
+                     'image_prompt_seed', '严禁荒诞超现实', 'open_images', '严格硬限 ≤2 张'):
+            self.assertIn(term, scout._BASE_BRIEF)
+        self.assertEqual(scout._BRIEF.count('排除法'), 1)
+        self.assertIn('绝不超过 2,400 字', scout._SPEC_BRIEF)
+        self.assertLessEqual(len(scout._SPEC_BRIEF), 2279)
+        self.assertLessEqual(len(scout._SPEC_BRIEF.encode()), 5608)
+
     def test_schema_validates_all_design_fields(self):
         malformed = [dict(hero_assets=[hero(grade_mode='sepia')]), dict(mandatory_devices=[]),
                      dict(selected_references=[{**reference(), 'aspect': 'not-a-borrow-aspect'}]),

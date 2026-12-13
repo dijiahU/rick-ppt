@@ -1472,9 +1472,15 @@ class Execution:
                     prompt += '\nThe frozen image paths above identify source evidence. The attached sheets display it in labeled tiles.'
             if is_agy_cli and count >= 7 and not collage_mode:
                 model_images = list(dict.fromkeys(contacts + model_images))
+            has_director = (self.job / design_director.FILE).is_file()
+            brief_data = (design_director.read_director_brief(self.job) or {}) if has_director else {}
+            vd = brief_data.get('visual_direction') if isinstance(brief_data.get('visual_direction'), dict) else {}
+            anchor_bits = [f'{k}: {" ".join(vd[k].split())[:160]}' for k in ('stance_one_liner', 'sensory_anchor')
+                           if isinstance(vd.get(k), str) and vd[k].strip()]
+            deck_anchors = ('DECK SOUL ANCHORS (' + ' | '.join(anchor_bits) + ').') if anchor_bits else ''
             prompt += design_prompts.build_visual_review_addon(
-                page_count=count, has_director_brief=(self.job / design_director.FILE).is_file(), is_agy_cli=is_agy_cli,
-                collage_mode=collage_mode, incremental_summary=incremental_summary)
+                page_count=count, has_director_brief=has_director, is_agy_cli=is_agy_cli,
+                collage_mode=collage_mode, incremental_summary=incremental_summary, deck_anchors=deck_anchors)
         catalog=Path(self.cfg['plugin'])/'skills/pptx/assets/workflow-choices.json'
         require_design=role=='visual' and catalog.is_file() and json.loads(catalog.read_text())['version']>=3
         from design_completion import enabled as completion_enabled,comparison_input,schema as completion_schema,presentation_schema,presentation_enabled,craft_enabled,coverage_enabled,coverage_inventory,generated_look_enabled,reading_order_enabled

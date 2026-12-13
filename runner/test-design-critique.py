@@ -230,6 +230,45 @@ class Tests(unittest.TestCase):
                 reply = self.submit([1], wait=True)
             self.assertEqual('[HOST]' in reply['contentItems'][0]['text'], want)
 
+    def test_v26_round_one_blockers_override_positive_signals(self):
+        import claude_vision
+        blocked = (
+            'VERDICT: revise\nFIX_NOW: None', 'READY\n**Verdict**：REVISE',
+            'PASS\n- **FIX_NOW:**\n1. Reframe the hero.', '通过 | `FIX_NOW`：重构标题',
+            'PASS\nFIX_NOW\n移动主图', 'READY\nFIX_NOW: None\nFIX_NOW: 1) Move the label.',
+            'FIX_NOW: None\n1. Expand the crop.', 'PASS\nPAGE 1 (7/10)\nFIX_NOW: None',
+            'READY 6/10', '通过，评分：7/10', 'PASS\nScore: 7.0 / 10', 'PASS\nPAGE 1 (7.5/10)\nFIX_NOW: None',
+            'PASS\nFIX_NOW: Page 1: Move the title left.', 'PASS\nFIX_NOW 1. 缩小主图', 'PASS\n仅7/10\nFIX_NOW: None',
+            'READY 半成品打回',
+            '退回重构\nFIX_NOW: None', 'BLOCKER: clipping\nFIX_NOW: None', 'FIX_NOW: None\n必改',
+        )
+        accepted = ('**FIX_NOW:** `None`', '通过\nFIX_NOW：无。', 'PASS\nFIX_NOW:\nNone\nAHEAD_TIP: Next',
+                    'VERDICT: pass\nPAGE 1 (8/10)\n- FIX_NOW: None',
+                    'PASS\nno blockers\nFIX_NOW: None',
+                    'Prior FIX_NOW items resolved.\nPAGE 1 (8.5/10)\n- FIX_NOW: None', 'READY 10/10')
+        self.tool.cfg['design_critique_hard_cap'] = 2
+        for result in (*blocked, *accepted):
+            self.tool.started = 0
+            with self.subTest(result=result), patch.object(claude_vision, 'available', return_value=True), \
+                    patch.object(claude_vision, 'ask', return_value={'model': 'fixture', 'text': result}):
+                reply = self.submit([1], wait=True)
+                self.assertTrue(reply['success'])
+                self.assertEqual('[HOST]' in reply['contentItems'][0]['text'], result in accepted)
+
+    def test_v26_rejects_average_showcases_across_critique_and_visual_review(self):
+        prompts = dc.design_prompts
+        for prompt in (prompts.build_persistent_critique_prompt(pages='1'), prompts.CRITIQUE_PROMPT_TEMPLATE):
+            for term in ('零重叠零报错', 'stance_one_liner', 'sensory_anchor', 'sensation_essence',
+                         'over_copied', 'generic', '全网平均值', '封面/高潮/showcase', '半成品打回',
+                         '>= 8/10', 'FIX_NOW: None', '结构级改动', '秩序与克制'):
+                self.assertIn(term, prompt)
+        vr = prompts.build_visual_review_addon(page_count=1, deck_anchors='DECK SOUL ANCHORS (stance_one_liner: 真实克制).')
+        for term in ('零重叠零报错', 'stance_one_liner', 'sensory_anchor', 'sensation_essence',
+                     'over_copied', 'generic', '全网平均值', '封面/高潮/showcase', '半成品打回',
+                     'visual_expression >= 8', 'needs_revision', 'required finding', '秩序与克制', '真实克制'):
+            self.assertIn(term, vr)
+        self.assertNotIn('FIX_NOW: None', vr)
+
     def test_repair_grant_admits_exactly_one_additional_call(self):
         self.tool.cfg['design_critique_max_calls'] = 1
         args = {'images': ['r/page-1.png']}

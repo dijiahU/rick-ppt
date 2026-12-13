@@ -490,6 +490,13 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
     slide_meta = slides[page - 1] if 1 <= page <= len(slides) else {'id': f'page-{page}', 'title': f'Slide {page}'}
     bp_row = next((r for r in ((director_brief or {}).get('page_blueprint') or [])
                    if isinstance(r, dict) and r.get('page') == page), None)
+    direction = (director_brief or {}).get('visual_direction')
+    anchors = ''
+    if isinstance(direction, dict):
+        for key, label in (('stance_one_liner', '全局态度'), ('sensory_anchor', '感受锚点')):
+            value = direction.get(key)
+            if isinstance(value, str) and value.strip():
+                anchors += f"- {label} ({key}) {' '.join(value.split())}\n"
     prior_sheet = wave_context.get('contact_sheet')
     used_media = wave_context.get('used_media') or []
     used_summary = ', '.join(f"P{m['page']:02d}:{Path(m['file']).name}" for m in used_media[:24]) or 'none yet'
@@ -513,12 +520,17 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
         selected_files = [r.get('file') for r in (art_pack.get('selected_references') or []) if isinstance(r, dict) and r.get('file')]
         selected_note = ', '.join(f'`{f}`' for f in selected_files[:5]) or 'see `waves/art-pack.json`'
         primary_ref = art_pack.get('primary_layout_ref')
-        primary_line = f'Primary layout backbone reference: **`{primary_ref}`** (keep one unified skeleton; secondary refs contribute only their assigned dimension).\n' if primary_ref else ''
+        primary_line = (f'以主参考 **`{primary_ref}`** 的感受本质与重构机制为锚点，统一构图，禁抄外壳。'
+                        '其他参考仅借指定维度。\n') if primary_ref else ''
         compact_meta = {
             'primary_layout_ref': primary_ref,
             'surface_plan': art_pack.get('surface_plan'),
             'selected_references': [
-                {k: r.get(k) for k in ('id', 'file', 'aspect') if r.get(k) is not None}
+                {k: (r[k][:80] if k == 'sensation_essence' and isinstance(r[k], str)
+                     else r[k][:140] if k == 'recombined_form' and isinstance(r[k], str)
+                     else r[k])
+                 for k in ('id', 'file', 'aspect', 'sensation_essence', 'recombined_form')
+                 if r.get(k) is not None}
                 for r in (art_pack.get('selected_references') or []) if isinstance(r, dict)
             ],
             'hero_assets': art_pack.get('hero_assets') or [],
@@ -604,7 +616,8 @@ def _slide_prompt(*, page: int, total: int, wave: dict, outline: dict, director_
            'Use verified corrections there when the draft spec or outline differs.\n'
            if enrichment and not enrichment.get('skipped') else '')
         + f'\n## Shared Deck World & Prior-Slide Continuity\n'
-        f'- Start strictly from `./blank.pptx` (1-slide seed inheriting the locked deck slide size, master, and theme fonts). '
+        + anchors
+        + f'- Start strictly from `./blank.pptx` (1-slide seed inheriting the locked deck slide size, master, and theme fonts). '
         f'**Do NOT add a 2nd slide and do NOT change slide width/height or master theme!**\n'
         f'- Read `deck-style.json`, the local `design-brief.json` and `fonts/index.json`. '
         'When `source-notes.md` exceeds 10 KB, extract only the entries for this page and its sources.\n'
